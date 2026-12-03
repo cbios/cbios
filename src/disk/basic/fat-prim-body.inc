@@ -8,8 +8,8 @@
 ; cursor: physical sector I/O (dskio_calslt/read_sector/write_sector), mount,
 ; directory search (fat_find/name_cmp), cluster-chain walk (fat_open/
 ; fat_advance/fat_next_cluster/fat_read_file_sector), free-cluster allocation
-; and FAT12 write-back (fat_alloc_cluster/fat_write_fat_entry/
-; fat_write_buf_allfats/fat_total_clusters/fat_count_free/
+; and FAT12 write-back (fat_alloc_cluster/fat_write_fat_entry -- the image, written
+; back by disk/kernel.asm's img_flush since D-COPYSLOW step 3 S3 -- fat_total_clusters/fat_count_free/
 ; fat_flush_data_sector), and directory create/update (fat_dir_create/
 ; fat_dir_update). The BYTE-GRANULAR fat_io_* cursor (fat_io_open..
 ; fat_io_close) is NOT part of this file — it stays main-ROM-resident in both
@@ -111,6 +111,7 @@ read_sector:
                 call    rh_check        ; D-PUTCACHE: a held PUT sector -- served or
                                         ; written out first (disk/driver.asm)
 read_sector_nh:                         ; D-LOADHOLD: past the check (frs_to's entry)
+                call    dbuf_chk        ; D-WPFILE (a) S4: WRSEQ's held sector -- served, or written first
                 xor     a               ; drive 0 (ignored); also Cy = 0 = read
 rw_go:
                 ld      bc, $0100       ; B = one sector; C = 0: not a media ID -> DSKIO keeps the
@@ -137,13 +138,14 @@ dc_result:
                 ret
 dc_fail:
                 push    af
-                ld      c,70                ; not ready (2) -> Disk offline
-                cp      2
-                jr      z,dc_map
-                ld      c,68                ; write protected (0) -> Disk write protected
-                or      a
-                jr      z,dc_map
                 ld      c,69                ; anything else -> Disk I/O error
+                cp      2
+                jr      nz,dcf_nr
+                inc     c                   ; not ready (2) -> 70 Disk offline
+dcf_nr:
+                or      a
+                jr      nz,dc_map
+                dec     c                   ; write protected (0) -> 68 Disk write protected
 dc_map:
                 ld      a,c
                 ld      (DISKOP_ERR),a
@@ -203,28 +205,42 @@ dc_map:
 ; fat_mount — derive FAT12 geometry into scratch: from the media ID in the FAT's
 ; first byte (D-MEDIAID, disk/fat.asm fat_media -- what both references do), or,
 ; with no media ID there, from the boot sector's BPB.
-;   out: Cy = 0 ok (geometry valid), Cy = 1 error (FDC error / not 512 B per sec)
+;   out: Cy = 0 ok (geometry valid, the DPB filled, the FAT image loaded -- img_load,
+;        D-COPYSLOW step 3 S1), Cy = 1 error (FDC error / not 512 B per sec / a FAT of
+;        0 or over 3 sectors)
+; 🔨 D-COPYSLOW step 3 S2 (2026-12-01): THE CF-3300'S 2-SECOND SKIP FIRST. mnt_keep (disk/kernel.asm) selects
+; the drive (dsel_bdos: the swap prompt, which invalidates the image) and, when IMG_ST says A's image is loaded
+; and the last sector command is under 2 s old (DSKCHG's own rule), refills the geometry cells from drive A's
+; DPB and returns Cy = 0: NO READ AT ALL (M2: the CF's mount within the window reads nothing; past it, the media
+; sector, then the whole image). Otherwise it has invalidated the image (IMG_ST bit 0 := 0, so any failure below
+; leaves it invalid) and the full mount runs as S1's. fat_geom_read no longer selects the drive. The skip joins
+; at fm_keep: FAT_ALLOCHINT gets its per-operation reset on both paths.
+; 🔨 D-COPYSLOW step 3 S3 (2026-12-01): a DIRTY image (IMG_ST bit 7) survives the full mount -- mnt_keep clears
+; bit 0 only, and img_load then skips the image read: the media sector and the geometry only (M2: the CF-3300's
+; mount past the 2 s window with a dirty image reads the media sector and keeps the image).
 fat_mount:
-                call    fat_geom_read   ; FAT_DBUF = BPB fields (disk/fat.asm)
+                call    mnt_keep        ; drive select; Cy = 0: kept, the cells refilled
+                jr      nc, fm_keep     ; (a `jr` reaches: D-DISKCARVE 2026-12-02)
+                call    fat_geom_read   ; FAT_MBUF = BPB fields (disk/fat.asm)
                 ret     c
-                ; require 512 bytes per sector ($0200 LE) — matches FAT_DBUF
+                ; require 512 bytes per sector ($0200 LE) — matches FAT_MBUF
                 ; D-DISKREREAD (2026-11-26): one word load and `xor 2 / or l`, 4 B
-                ld      hl, (FAT_DBUF + BPB_BYTSPERSEC)
+                ld      hl, (FAT_MBUF + BPB_BYTSPERSEC)
                 ld      a, h
                 xor     2
                 or      l
-                jr      nz, fat_mount_bad   ; must be $0200 = 512
-                ld      a, (FAT_DBUF + BPB_SECPERCLUS)
+                jp      nz, fat_mount_bad   ; must be $0200 = 512 (S2: a `jr` no longer reaches)
+                ld      a, (FAT_MBUF + BPB_SECPERCLUS)
                 ld      (FAT_SECPERCLUS), a
                 ld      c, a                ; D-DISKREREAD (2026-11-26): C = SPC for fm_div, kept from
                                             ; here (nothing below touches C, hl_x32 included), 3 B
-                ld      hl, (FAT_DBUF + BPB_RSVDSECCNT)
+                ld      hl, (FAT_MBUF + BPB_RSVDSECCNT)
                 ld      (FAT_FATSTART), hl  ; first FAT sector = reserved sectors
                 ; first root sector = reserved + numFATs * secPerFAT
-                ld      a, (FAT_DBUF + BPB_NUMFATS)
+                ld      a, (FAT_MBUF + BPB_NUMFATS)
                 ld      (FAT_NUMFATS), a    ; cache for the write path's FAT sync
                 ld      b, a
-                ld      de, (FAT_DBUF + BPB_FATSZ16)
+                ld      de, (FAT_MBUF + BPB_FATSZ16)
                 ld      (FAT_SECPERFAT), de ; cache for per-copy sector stride
                 ; D-DISKREREAD (2026-11-26): HL still holds RSVDSECCNT (= FAT_FATSTART), so
                 ; accumulate onto it instead of from 0 and re-adding FATSTART, 8 B
@@ -234,7 +250,7 @@ fm_fatacc:
                 ld      (FAT_FIRSTROOT), hl
                 push    hl                  ; D-DISKREREAD: kept for FIRSTDATA below
                 ; root sectors = (rootEnts*32 + 511) / 512  (512 B per sector)
-                ld      hl, (FAT_DBUF + BPB_ROOTENTCNT)
+                ld      hl, (FAT_MBUF + BPB_ROOTENTCNT)
                 call    hl_x32              ; HL = rootEnts * 32 -- D-DISKREREAD (2026-11-26):
                                             ; the shared x32 (disk/driver.asm: HL and flags only), 2 B
                 ld      de, 511
@@ -250,11 +266,11 @@ fm_fatacc:
                 ; fat_total_clusters used to re-read the boot sector for it on every
                 ; call -- one READ per cluster a sequential write allocates
                 ; (scratchpad/fdcseq_run.out: `R0/1` before every allocation). The boot
-                ; sector is in FAT_DBUF now, and only this routine writes the geometry,
+                ; sector is in FAT_MBUF now, and only this routine writes the geometry,
                 ; so the count is as trustworthy across calls as FAT_FIRSTDATA. It
                 ; lives where FAT_ROOTSECS did: that one is FIRSTDATA - FIRSTROOT.
                 ex      de, hl              ; DE = first data sector
-                ld      hl, (FAT_DBUF + 19) ; total sectors 16-bit (BPB +19)
+                ld      hl, (FAT_MBUF + 19) ; total sectors 16-bit (BPB +19)
                 or      a
                 sbc     hl, de              ; HL = data sectors
                 ld      de, 2               ; DE accumulates 2 + dataSectors / secPerClus (D-DISKREREAD
@@ -273,8 +289,12 @@ fm_div:
                 jr      fm_div
 fm_divdone:                                 ; DE = + 2 (first data cluster is 2) already
                 ld      (FAT_TOTCLUS), de
-                xor     a
-                ld      (FAT_DEFER), a      ; D-WCACHE W3a: no FAT write deferred
+                call    dpb_mnt             ; D-COPYSLOW 2.4b-1b: the mounted drive's DPB (disk/kernel.asm)
+                call    img_load            ; D-COPYSLOW step 3 S1 (below); S2: before the resets, which
+                ret     c                   ; the skip shares from fm_keep (a failure: as before, Cy = 1)
+fm_keep:
+                ; (FAT_DEFER's reset -- "no FAT write deferred", D-WCACHE W3a -- went with the cell, D-COPYSLOW
+                ; step 3 S3: a dirty image is IMG_ST bit 7, and a mount keeps it -- M2)
                 ; 🔴 M30's hint RESET, and it must live here once the swap lands.
                 ; It currently sits in fat_mount_tail (disk/kernel.asm) -- which a
                 ; call-graph walk shows the swap ORPHANS, because the body's
@@ -287,11 +307,62 @@ fm_divdone:                                 ; DE = + 2 (first data cluster is 2)
                 ; resetting on the SUCCESS path gives the hint per-operation
                 ; lifetime with no free-invalidation surface
                 ; (tier2-m30-alloc-hint-spec.md §2/§3.2).
-                ld      hl, 2
-                ld      (FAT_ALLOCHINT), hl
-                ret                         ; Cy = 0 success: the `xor a` above (no flag-setting op
-                                            ; since) -- D-DISKREREAD (2026-11-26): its `or a` went, 1 B
+                ; (D-COPYSLOW step 3 S2: these resets now follow the DPB and the image load -- a refused
+                ; or failed load leaves them as they were until the next successful mount: the failing operation
+                ; ends there, and FAT_SECPERCLUS = 0 sends the mount-skipping paths back through a mount.)
+                xor     a                   ; (M30's FAT_ALLOCHINT := 2 is gone, D-COPYSLOW step 3 S5 / Q4)
+                ret                         ; A = 0, Cy = 0 (the `xor a`)
+; img_load -- 🔨 D-COPYSLOW step 3 S1 (2026-12-01): the disk's whole FAT, copy 0, into FAT_IMG at EVERY
+; mount, after the geometry and the DPB (Joost's Q2 ruling, "Eager, as the CF": its mount reads the media
+; sector, then the FAT sectors 2, 3, 4 -- AE_dosops.out Q5, AE_m2_dirty.out). ONE DSKIO call of SECPERFAT
+; sectors, as the CF issues them back to back: the driver's dskio takes a count (its loop is per sector
+; anyway), and dskio_calslt is the engine's own way in (bdos_dskio: DISKVE's Retry / Ignore / Abort under
+; MSX-DOS; dc_result's DISKOP_ERR mapping). Not through read_sector: no PUT-held sector can be one of these
+; (rh_check's case), and the media read just above already went through it. A FAT of 0 or over 3 sectors is
+; REFUSED here, as a bad geometry (M4: the CF-3300 never reads one; AE_m4_bigfat.out). Any failure zeroes
+; FAT_SECPERCLUS, so the paths that skip the mount when the geometry is there (wrblk_fcbstate, k47b2_seek)
+; mount again rather than use an image that does not hold this disk's FAT -- a write-back would put it on
+; the disk. Out: A = 0 / Cy = 0 as fat_mount always returned; Cy = 1 refused / the read failed.
+; 🔨 D-COPYSLOW step 3 S2 (2026-12-01): a CALL now (fat_mount's resets follow it, shared with the skip), and
+; on success IMG_ST bit 0 := 1, drive A or B (D-DRVBIMAGE step 1, 2026-12-02: B's was left 0, uncached) --
+; mnt_keep may then skip the next mount within dsk_aged's window (60 interrupts). IMG_ST bit 0 is already 0 here (mnt_keep cleared it before
+; the full mount), so a failure needs no clear of its own.
+; 🔨 D-COPYSLOW step 3 S3 (2026-12-01): a DIRTY image (bit 7) is not read over -- the geometry is checked as
+; before, then the read is skipped and the image kept (M2, AE_m2_dirty.out: the CF-3300's mount past 2 s with
+; a dirty image reads the media sector only). Only drive A's image is ever dirty (drive B writes through, and a
+; swap flushes and drops it first: img_inval), so the kept image is this drive's. Bit 0 is SET (no longer
+; stored), so bit 7 survives.
+img_load:
+                ld      hl, (FAT_SECPERFAT)
+                dec     hl                  ; 1..3 -> 0..2
+                ld      a, h
+                or      a
+                jr      nz, fat_mount_bad
+                ld      a, l
+                cp      3
+                jr      nc, fat_mount_bad   ; 0, or more than 3 sectors
+                inc     a
+                ld      b, a                ; B = SECPERFAT sectors
+                ld      a, (IMG_ST)
+                rla                         ; Cy = bit 7: dirty (D-COPYSLOW step 3 S3)
+                jr      c, il_kept          ; M2: a dirty image is KEPT -- no read over it
+                ld      de, (FAT_FATSTART)  ; from copy 0's first
+                ld      hl, FAT_IMG
+                xor     a                   ; drive 0, Cy = 0: read
+                ld      c, a                ; not a media ID: the mounted disk's seating (D-SIDES)
+                call    dskio_calslt        ; Cy, A = 0 / the DISKOP_ERR mapping (dc_result)
+                jr      c, fat_mount_bad
+il_kept:
+                or      a                   ; Cy = 0 (the dirty path arrives with Cy = 1)
+                ld      hl, IMG_ST
+                set     0, (hl)             ; D-COPYSLOW step 3 S2: the image loaded and valid -- D-DRVBIMAGE step 1
+                                            ; (2026-12-02): drive B's too; the span is the current drive's
+                ret
 fat_mount_bad:
+                push    af
+                xor     a
+                ld      (FAT_SECPERCLUS), a ; D-COPYSLOW step 3 S1: "not mounted" (above)
+                pop     af
                 scf
                 ret
 
@@ -305,13 +376,8 @@ fat_find:
                 ld      (FAT_NAMEPTR), hl
                 call    fat_dir_start       ; DIRSEC / DIRREM: the whole root
 ff_secloop:
-                call    dirrem_z
-                jr      z, ff_notfound      ; scanned every root sector
-                ld      de, (FAT_DIRSEC)
-                call    rs_dbuf
-                ret     c                   ; propagate FDC error
-                ld      hl, FAT_DBUF
-                ld      b, 16               ; 512 / 32 entries per sector
+                call    dir_ldm             ; the next root sector in FAT_MBUF (D-WPFILE (a) S1: $EB95, as the CF-3300),
+                ret     c                   ; HL / B for its 16 entries; Cy: every sector scanned (A 0) or an FDC error
 ff_entloop:
                 push    bc
                 push    hl
@@ -320,14 +386,10 @@ ff_entloop:
                 jr      z, ff_endmark       ; $00 = end of directory
                 cp      $E5
                 jr      z, ff_skip          ; deleted entry
-                push    hl
-                ld      de, 11
-                add     hl, de
-                ld      a, (hl)             ; attribute byte (+11)
-                pop     hl
+                call    nc_ptr              ; the name first (D-DISKCARVE 2026-12-02): a match leaves HL = the
+                jr      nz, ff_skip         ; entry + 11, its attribute -- no push / add / pop
+                ld      a, (hl)
                 and     $18                 ; volume-label | directory -> skip
-                jr      nz, ff_skip
-                call    nc_ptr
                 jr      z, ff_found
 ff_skip:
                 pop     hl
@@ -343,13 +405,25 @@ ff_endmark:
 ff_notfound:
                 scf
                 ret
+; dir_ldm -- D-DISKCARVE (2026-12-02): fat_find's and fat_dir_create's root-sector step, which stood twice. Cy = 1
+; when every root sector is scanned (dirrem_z: A 0, HL 0, Z -- what ff_notfound / fdcr_full returned) or the read
+; failed; else Cy 0, the sector FAT_DIRSEC in FAT_MBUF, HL = FAT_MBUF, B = 16 entries.
+dir_ldm:
+                call    dirrem_z
+                scf
+                ret     z
+                ld      de, (FAT_DIRSEC)
+                call    rs_mbuf
+                ret     c
+                ld      hl, FAT_MBUF
+                ld      b, 16
+                ret
 ff_found:
                 pop     hl                  ; HL = directory entry
                 pop     bc
                 ; record the entry's location (sector + byte offset) for fat_delete.
                 ; FWR_DIRSEC/FWR_DIROFF are write-side scratch the read path ignores
                 ; and the write path re-sets, so reusing them here is safe.
-                ld      de, FAT_DBUF
                 call    slot_rec            ; D-DISKREREAD (2026-11-26): shared with fdcr_useslot, 9 B net
                 push    hl
                 ld      de, 26
@@ -371,8 +445,8 @@ ff_found:
 ;   in HL = the slot, DE = its sector buffer; out HL kept, DE = FAT_DIRSEC, A kept
 slot_rec:
                 push    hl
-                or      a
-                sbc     hl, de              ; HL = the offset within the sector
+                ld      de, -FAT_MBUF       ; D-DISKCARVE (2026-12-02): both callers' buffer is FAT_MBUF,
+                add     hl, de              ; so it lives here; HL = the offset within the sector
                 ld      (FWR_DIROFF), hl
                 ld      de, (FAT_DIRSEC)
                 ld      (FWR_DIRSEC), de
@@ -460,94 +534,45 @@ fat_advance:
 
 ; fat_next_cluster — follow the FAT12 chain one link.
 ;   in:  HL = current cluster
-;   out: HL = next cluster (12-bit; >= $0FF8 means end-of-chain)
-; FAT12 packs 1.5 bytes per entry, so an entry can straddle a 512-byte sector
-; boundary; the high byte is then read from the following FAT sector.
-; (Microsoft FAT spec §3.2.)
+;   out: HL = next cluster (12-bit; >= $0FF8 means end-of-chain), Cy = 0. Clobbers A, DE; BC kept.
+; (Microsoft FAT spec §3.2: 1.5 bytes per entry, the low 12 bits of the word at cluster * 3/2 for an even
+; cluster, the high 12 for an odd one.)
+; 🔨 D-COPYSLOW step 3 S1 (2026-12-01): FROM THE IMAGE (FAT_IMG, loaded by every fat_mount): no sector read,
+; so no FAT_FATSEC tag, no straddle (the image is contiguous: an entry at a sector's last byte simply reads
+; the next byte), no FAT_B0 / B1 pair and no read error. It read the entry's FAT sector into FAT_DBUF on every
+; call -- a seek to track 0 per cluster the source of a COPY crossed -- and D-LOADFAT's FAT_DEFER bit 7 /
+; FAT_FCACHE cache (LOAD's: the sector into FAT_MBUF, read only when its number changed) is gone with it.
 fat_next_cluster:
-                call    fat_locate          ; 💰 D-DISKCARVE4: HL = the entry's FAT sector,
-                                            ; PARITY / BYTEIDX set (disk/kernel.asm; the
-                                            ; sub ROM no longer assembles this body)
-                ld      (FAT_FATSEC), hl
-                ex      de, hl              ; DE = the FAT sector
-                ; 🐌 D-LOADFAT (2026-11-06): LOAD read this FAT sector into FAT_DBUF
-                ; before EVERY cluster -- a seek to track 0 and a rotational wait
-                ; each time (scratchpad/fdccmd_run.out). While hk_dpload's
-                ; tokenised read has FAT_DEFER's bit 7 set, the sector goes into
-                ; FAT_MBUF instead and is read only when FAT_FCACHE's number
-                ; changes. Off everywhere else, so every other reader is unchanged.
-                ; 🔴 THE SWITCH IS A BIT OF FAT_DEFER, NOT FAT_FCACHE ITSELF: the first
-                ; cut tested FAT_FCACHE (0 = off) and cleared it in fat_mount -- under
-                ; MSX-DOS that byte is not ours, and p1dta-acceptance's BDOS SEQRD
-                ; came back $C9 with the record unread. FAT_DEFER is measured free
-                ; there and already zeroed by every mount; FAT_FCACHE is now written
-                ; only inside a BASIC LOAD.
-                ld      bc, FAT_DBUF
-                ld      a, (FAT_DEFER)
-                rla                         ; bit 7: LOAD's cache is on
-                jr      nc, fnc_read        ; off: as before
-                inc     d
-                dec     d
-                jr      nz, fnc_read        ; sector >= 256: never a FAT one, uncached
-                ld      bc, FAT_MBUF
-                ld      a, (FAT_FCACHE)
-                cp      e
-                jr      z, fnc_have         ; the sector FAT_MBUF already holds
-                ld      a, e
-                ld      (FAT_FCACHE), a     ; (sector 0 is the boot sector: never here)
-fnc_read:       ld      h, b
-                ld      l, c
-                push    bc
-                call    read_sector
-                pop     bc
-fnc_have:       ; byte0 = buf[byteidx]
-                call    fat_b01             ; B0 stored, A = byte1 -- unless the entry straddles (Z)
-                jr      nz, fnc_combine     ; D-DISKREREAD (2026-11-26): fat_b01 shared with fac, 16 B here
-fnc_straddle:
-                ld      hl, (FAT_FATSEC)
+                call    fat_entaddr         ; HL = the entry's low byte in the image, Cy = odd cluster
+                ld      a, (hl)
                 inc     hl
-                ex      de, hl
-                call    rs_dbuf
-                ld      a, (FAT_DBUF)
-fnc_combine:
-                ; D-DISKREREAD (2026-11-26): FAT_B0 / FAT_B1 are ADJACENT cells (disk/equates.inc), so the
-                ; odd case nibble-rotates them in place with two `rrd` and both cases end in ONE word
-                ; load -- 20 B. Out as before: HL = the entry, Cy = 0 (`and`); A = H now, not B0.
-                ; The rotation leaves B0/B1 changed: no reader after this (fcf writes its own B0).
-                ld      hl, FAT_B1
-                ld      (hl), a
-                ld      a, (FAT_PARITY)
-                or      a
-                jr      z, fnc_even
-                ; odd cluster: next = (B1 << 4) | (B0 >> 4)
-                xor     a
-                rrd                         ; (B1) := B1 >> 4; A low = B1 low
-                dec     hl
-                rrd                         ; (B0) := B1 low << 4 | B0 >> 4
+                ld      h, (hl)
+                ld      l, a                ; HL = the entry's two bytes (`ld` / 16-bit `inc` keep Cy)
+                jr      nc, fnc_even
+                ld      a, 4
+fnc_odd:
+                srl     h
+                rr      l
+                dec     a
+                jr      nz, fnc_odd         ; odd: the high 12 bits
 fnc_even:
-                ; even cluster: next = B0 | ((B1 & $0F) << 8)
-                ld      hl, (FAT_B0)        ; L = B0, H = B1
                 ld      a, h
-                and     $0F
+                and     $0F                 ; even: the low 12 bits (a no-op on the odd ones); Cy = 0
                 ld      h, a
                 ret
-
-; fat_b01 -- D-DISKREREAD (2026-11-26): the "B0 / byte1 / straddle?" fetch fnc_have and
-; fac_entry_from_wbuf each carried inline (22 B net). in BC = the FAT sector's buffer,
-; FAT_BYTEIDX = the entry's low byte (0..511). out FAT_B0 = buf[idx], A = buf[idx+1] (a
-; speculative read of buf[512] when idx = 511), HL = &buf[idx+1], Z = the entry straddles
-; (idx == 511); DE clobbered, BC kept.
-fat_b01:
-                ld      hl, (FAT_BYTEIDX)
-                add     hl, bc
-                ld      a, (hl)
-                ld      (FAT_B0), a
-                inc     hl
-                ld      a, (hl)
-                ld      de, (FAT_BYTEIDX)
-                inc     de
-                dec     d
-                dec     d                   ; idx + 1 == $0200 <=> idx == 511
+; fat_entaddr -- D-COPYSLOW step 3 S1: HL = a cluster -> HL = its entry's low byte in the image
+; (FAT_IMG + cluster * 3/2), Cy = cluster & 1. Clobbers A, DE. What fat_locate (disk/kernel.asm) did for
+; a sector + byte index, which is gone with it.
+fat_entaddr:
+                ld      a, l
+                ld      d, h
+                ld      e, l
+                srl     d
+                rr      e                   ; DE = cluster >> 1
+                add     hl, de              ; HL = cluster * 3/2
+                ld      de, FAT_IMG
+                add     hl, de
+                rra                         ; Cy = bit 0 of the cluster
                 ret
 
 ; fat_read_file_sector — read the open file's next data sector into FAT_DBUF.
@@ -570,11 +595,11 @@ frs_to:
                 ; 3.07 -> 3.47 s (scratchpad/loadhold_bisect.out, loadhold_after.out; bisected to 3c2709ad and
                 ; a6c09b83, which only moved where the misses fell). Safe here: the
                 ; held sector lives in FAT_MBUF, and this reads into FAT_DBUF or LOAD's
-                ; program area; FAT_MBUF readers (the FAT walk, GET, the directory)
-                ; still pass the check, so the hold is flushed before FAT_MBUF is
-                ; reused. The one read it skips -- the HELD sector itself into another
-                ; buffer -- needs one file open twice, which BASIC refuses ("File
-                ; already open").
+                ; program area; FAT_MBUF readers (GET, the directory -- the FAT walk
+                ; reads the RAM image since D-COPYSLOW step 3 S1) still pass the
+                ; check, so the hold is flushed before FAT_MBUF is reused. The one
+                ; read it skips -- the HELD sector itself into another buffer --
+                ; needs one file open twice, which BASIC refuses ("File already open").
                 call    read_sector_nh
                 ret     c
                 ld      hl, FAT_CLUSSEC
@@ -595,10 +620,8 @@ frs_head:
                 ld      hl, (FAT_CURCLUS)
                 dec     hl
                 dec     hl
-                ld      de, $0FF6
-                or      a
-                sbc     hl, de
-                ccf
+                ld      de, -$0FF6          ; Cy iff cluster - 2 >= $0FF6 (D-DISKCARVE 2026-12-02: was or / sbc / ccf)
+                add     hl, de
                 ret     c                   ; free (< 2) or end of chain (>= $0FF8)
                 ; sector = firstData + (cluster-2)*secPerClus + clussec: clus_sec's
                 ; arithmetic (disk/kernel.asm), which stood here a second time (D-DSKFMT
@@ -622,9 +645,10 @@ frs_head:
 ; create/update) realise the Microsoft FAT specification; the physical sector
 ; write goes through write_sector (cross-slot DSKIO with CY=1). Buffer discipline
 ; unchanged: the file DATA being accumulated lives in FAT_DBUF
-; (fat_flush_data_sector writes it out); the FAT/dir METADATA helpers use the
-; independent FAT_MBUF, so a cluster scan or dir stamp never disturbs the in-flight
-; data sector.
+; (fat_flush_data_sector writes it out); the dir METADATA helpers use the
+; independent FAT_MBUF, so a dir stamp never disturbs the in-flight data sector,
+; and the FAT is the RAM image (FAT_IMG, D-COPYSLOW step 3 S1), so a cluster scan
+; touches no buffer at all.
 ; ===========================================================================
 
 ; 🗑️ 2026-10-19 (D-ROMSIZE step 1): THIS WRITE HALF WAS `IF DISK_BUILD` FOR A FEW
@@ -635,105 +659,49 @@ frs_head:
 ; in the sub build. The READ half followed with BLOAD's disk load (disk.rom
 ; hk_dpbload), and sub/fatprim.asm's include went. The `IF SUB_BUILD` arms this
 ; half carried (the sub's own fat_write_fat_entry_hot and fat_write_buf_allfats --
-; disk.rom's are in disk/fat.asm's $47C1 fill -- ffds_full's D-ASAVEFULLSTAMP
+; disk.rom's were in disk/fat.asm's $47C1 fill until D-COPYSLOW step 3 S1 -- ffds_full's D-ASAVEFULLSTAMP
 ; stamp, the fixed 0821h date) went with the write half; so did the sub's own
 ; fat_dir_start / fat_rootsecs (below) with the read half.
-; fat_read_fat_sector — read FAT-copy-0 sector that holds cluster N's entry.
-;   in:  HL = cluster number
-;   out: FAT_MBUF holds that FAT sector; (FAT_FATSEC) = its absolute sector;
-;        (FAT_BYTEIDX) = byte index of the entry's low byte within the sector;
-;        (FAT_PARITY) = cluster & 1; Cy reflects the read.
-fat_read_fat_sector:
-                call    fat_locate          ; 💰 D-DISKCARVE4: HL = the entry's FAT sector,
-                                            ; PARITY / BYTEIDX set (disk/kernel.asm; the
-                                            ; sub ROM no longer assembles this body)
-                jp      rd_fatsec           ; D-DISKREREAD (2026-11-26): FAT_FATSEC := HL, read into
-                                            ; FAT_MBUF -- disk/kernel.asm's copy of these 3 lines, 4 B
+; (fat_read_fat_sector -- FAT copy 0's sector of cluster N into FAT_MBUF, tagged by FAT_FATSEC -- is GONE,
+; D-COPYSLOW step 3 S1 (2026-12-01): an entry is read and patched in the image, FAT_IMG.)
 
 ; fat_alloc_cluster — find a free ($000) cluster, mark it EOC, sync all FATs.
 ;   out: Cy = 0 ok, HL = the allocated cluster number; Cy = 1 = disk full / error
 ; (Microsoft FAT spec §3.2: $000 = free, $FF8-$FFF = end-of-chain.)
+; 🏗️ D-FATENG: M30's per-operation allocation hint -- the scan starts at FAT_ALLOCHINT,
+; reset to 2 by fat_mount (and wrblk_fcbstate) at the start of each BDOS operation and
+; advanced past each claimed cluster below, so it returns the SAME cluster sequence as a
+; from-2 scan, faster (tier2-m30-alloc-hint-spec.md §4). (Joost's Q4 ruling -- from the
+; caller's last cluster, no hint -- is step 3 S5's.)
+; 🔨 D-COPYSLOW step 3 S1 (2026-12-01): the scan reads the image (fat_free_from, below):
+; no FAT sector read, no FAT_WRTMP / WRTMP2 sector cache, no fac_cacheinit / fac_flushdirty
+; (S1's img_touch wrote a dirty sector when another one was patched; since S3 the claim
+; only dirties the image, img_flush writes it at the operation's end). The claim is
+; fat_write_fat_entry's; the _hot entry (D-WCACHE W2: "FAT_MBUF already holds the sector")
+; has nothing left to skip.
+; 🔨 D-COPYSLOW step 3 S5 / Q4 (2026-12-01; Joost "From the caller's last cluster"): in HL = the file's LAST
+; cluster (0 = a new file). The scan starts at HL + 1 (2 for a new file) and wraps to 2 -- MEASURED: the CF-3300
+; extends C past its own last cluster and leaves B's freed one behind (scratchpad/m5alloc_probe.py,
+; AE_m5_alloc.out: C 11 -> 12, 13; zerobas's first-free-from-2 gave 11 -> 10, 12). M30's FAT_ALLOCHINT (a
+; per-operation hint = first free from 2) is gone with it.
 fat_alloc_cluster:
-                call    fat_total_clusters  ; DE = total clusters (reads boot sector)
-                ret     c                   ; D-DISKFULL: a failed boot-sector read is
-                                            ; ITS code (70 at an empty drive), not 66 --
-                                            ; DE = 0 would scan nothing and say "full"
-                ld      (FAT_WRTMP), de
-                ; FAT_FATSEC tracks which FAT sector is in FAT_MBUF; -1 = none loaded.
-                call    fac_cacheinit       ; 🐌 D-RECSLOW: HL = $FFFF, or (FAT_FATSEC)
-                ld      (FAT_WRTMP2), hl    ; when FAT_MBUF is dirty (disk/fat.asm)
-                ; 🏗️ D-FATENG: M30's per-operation allocation hint, DISK-SIDE ONLY.
-                ; disk/fat.asm scans from FAT_ALLOCHINT instead of restarting at 2
-                ; every time; the hint is reset to 2 by fat_mount_tail
-                ; (disk/kernel.asm) at the start of each BDOS operation and
-                ; advanced past each claimed cluster by fac_found below, so it
-                ; returns the SAME cluster sequence as a from-2 scan, faster
-                ; (tier2-m30-alloc-hint-spec.md §4). Byte-size-neutral: `ld hl,2`
-                ; and `ld hl,(nn)` are both 3 bytes.
-                ; ⚠️ GATED, NOT ADOPTED WHOLESALE: basic-core has no FAT_ALLOCHINT
-                ; cell and giving it one is a RAM allocation, not a port. Each side
-                ; keeps exactly what it has today.
-                ; 🔴 AND WITHOUT THIS PORT THE SWAP WOULD HAVE LEFT DEAD STATE THE
-                ; GATES CANNOT SEE: fat_mount_tail keeps RESETTING FAT_ALLOCHINT in
-                ; disk/kernel.asm, which survives the swap -- a RAM write nothing
-                ; reads, which no dead-code sweep reports because it is not an
-                ; unreachable routine.
-                ld      hl, (FAT_ALLOCHINT) ; first candidate cluster
-fac_loop:
-                ld      de, (FAT_WRTMP)
-                push    hl
-                or      a
-                sbc     hl, de
-                pop     hl
-                jr      nc, fac_full        ; cluster >= total -> disk full
-                ; which FAT sector + byte index holds cluster HL's entry?
-                push    hl
-                call    fat_locate          ; 💰 D-DISKCARVE4: HL = the entry's FAT sector,
-                                            ; PARITY / BYTEIDX set (disk/kernel.asm; the
-                                            ; sub ROM no longer assembles this body)
-                ; is this sector already in FAT_MBUF? (cached-sector compare)
-                ld      de, (FAT_WRTMP2)
-                push    hl
-                or      a
-                sbc     hl, de
-                pop     hl
-                jr      z, fac_have_sec     ; already loaded -> no re-read
-                push    hl
-                call    fac_flushdirty      ; 🐌 D-RECSLOW: a dirty buffer goes out
-                pop     hl                  ; before another sector replaces it
-                jr      c, fac_rderr
-                ld      (FAT_WRTMP2), hl    ; remember the new cached sector
-                call    rd_fatsec           ; FAT_FATSEC := HL, read it into FAT_MBUF (Cy)
-                jr      c, fac_rderr
-fac_have_sec:
-                ; read the 12-bit entry from FAT_MBUF (handles straddle into next sec).
-                pop     hl                  ; HL = cluster
-                push    hl
-                call    fac_entry_from_wbuf ; DE = entry value
-                ld      a, d
-                or      e
-                pop     hl
-                jr      z, fac_found        ; $000 -> free
-                inc     hl
-                jr      fac_loop
-fac_rderr:
-                pop     hl
-                ret                         ; Cy set from read_sector
-fac_found:
-                ; claim it: write EOC into every FAT copy, return the cluster.
+                ld      a, h                ; D-DISKCARVE 2026-12-02: 0 -> 1, 1 stays: fac_next's `inc` makes both 2
+                or      l
+                jr      nz, fac_next        ; HL >= 1
+                inc     hl                  ; a new file (0): from 2
+fac_next:
+                inc     hl                  ; the cluster after the file's last
+                call    fat_free_from       ; HL = the first free one at or past it, Cy = none
+                jr      nc, fac_claim
+                call    fat_have_free_cluster ; wrap: the first free one from 2
+                jr      c, fac_full
+fac_claim:
+                ; claim it: EOC in the image (drive A dirty; B written through), return the cluster.
                 push    hl
                 ld      de, EOC
-                call    fat_write_fat_entry_hot ; HL = cluster, DE = value (W2: the
-                                            ; scan just loaded its sector)
-                pop     hl
-                ret     c                   ; write error propagates (Cy set)
-                ; M30: advance the scan hint past this claimed cluster WITHOUT
-                ; disturbing HL, which must return as the allocated cluster.
-                inc     hl
-                ld      (FAT_ALLOCHINT), hl
-                dec     hl                  ; D-DISKREREAD (2026-11-26): not a push / pop, 1 B
-                or      a                   ; Cy = 0 success, HL = cluster
-                ret
+                call    fat_write_fat_entry ; HL = cluster, DE = value
+                pop     hl                  ; Cy as fat_write_fat_entry's (its exits end `or a`: A / F the same as
+                ret                         ; the `or a` here gave -- D-DISKCARVE 2026-12-02); HL = cluster
 fac_full:
                 ; D-DISKFULL (2026-10-02): leave ERR 66 `Disk full` PENDING, the
                 ; way dc_fail leaves a DSKIO code, so `disk_error` raises it.
@@ -744,67 +712,55 @@ fac_full:
                 scf                         ; disk full
                 ret
 
-; fac_entry_from_wbuf — unpack cluster (FAT_BYTEIDX/FAT_PARITY already set) from
-; the FAT sector currently in FAT_MBUF; if the entry straddles the 512-byte boundary
-; (byteidx == 511) read the FOLLOWING FAT sector for the high byte.
-;   out: DE = 12-bit entry value; preserves nothing but DE
-fac_entry_from_wbuf:
-                ld      bc, FAT_MBUF        ; D-DISKREREAD (2026-11-26): fat_b01 (above), 24 B here;
-                call    fat_b01             ; BC is clobbered now on this path too (the straddle's
-                jr      nz, fac_comb        ; read always did) -- HL = &MBUF[idx+1] at fac_comb, as before
-fac_straddle:
-                ; read the next FAT sector into FAT_MBUF and cache it -- a dirty
-                ; buffer written out first (🐌 D-RECSLOW; B0 is already taken).
-                call    fac_flushdirty
-                ld      hl, (FAT_FATSEC)
-                inc     hl
-                ld      (FAT_WRTMP2), hl
-                call    rd_fatsec           ; D-DISKREREAD (2026-11-26): FAT_FATSEC := HL + the read, 4 B
-                ld      a, (FAT_MBUF)
-fac_comb:
-                ; the 12-bit unpack is fnc_combine's (above), with the result in DE --
-                ; this carried a byte-identical copy (D-WRZER's carve, 2026-11-09).
-                ; 🔴 HL IS KEPT, as the old copy's even path kept it: without the
-                ; push / pop, L5_journal's BSAVE ran 1.4 s of FDC work under DI
-                ; (programs-acceptance's gap bound; scratchpad/wz_bis5.out / wz_bis6.out
-                ; bisected it to HL) although no reader of HL was found -- filed.
+; fat_have_free_cluster -- M34: is there ANY free ($000) cluster? Cy = 0 yes, Cy = 1 none (disk
+; full), nothing claimed; always from cluster 2, NOT the hint, so "none free" is right even when the
+; hint has passed a since-deleted cluster. FAT_CURCLUS / CLUSSEC untouched (bdos_seqwrite_body calls it
+; mid-write). 🔨 D-COPYSLOW step 3 S1 (2026-12-01): HERE, falling into fat_free_from -- it was
+; disk/kernel.asm's own copy of the allocator's sector-cached scan (fac_cached_entry, FAT_WRTMP / WRTMP2).
+; fat_free_from -- D-COPYSLOW step 3 S1: HL = the first free ($000) cluster at or after HL and below
+; the total, Cy = 0; Cy = 1 none. Reads the image only. Clobbers A, DE; BC kept.
+fat_have_free_cluster:
+                ld      hl, 2
+fat_free_from:
+                call    fat_total_clusters  ; DE = total clusters (fat_mount's), Cy = 0
+                sbc     hl, de
+                add     hl, de              ; Cy = HL < total
+                ccf
+                ret     c                   ; past the last cluster: none free
                 push    hl
-                call    fnc_combine         ; HL = the entry
-                ex      de, hl
+                call    fat_next_cluster    ; HL = the entry
+                ld      a, h
+                or      l
                 pop     hl
-                ret
+                ret     z                   ; $000: free (Cy = 0 from `or`)
+                inc     hl
+                jr      fat_free_from
 
-; fat_write_fat_entry — set a cluster's 12-bit value in EVERY FAT copy on disk.
+; fat_write_fat_entry — set a cluster's 12-bit value in the FAT (drive A: the image, written
+; back later; drive B: every FAT copy on disk at once).
 ;   in:  HL = cluster, DE = 12-bit value to store
-;   out: Cy = 0 ok, Cy = 1 error
+;   out: Cy = 0 ok, Cy = 1 error (drive B's write only)
 ; (Microsoft FAT spec §3.2 packing; multi-FAT sync per BPB_NUMFATS.)
-; 🔴 D-WCACHE W2 (docs/spec-diskwcache.md): fat_write_fat_entry_hot -- the same,
-; for a caller whose LAST FAT operation loaded FAT_MBUF, so (FAT_FATSEC) names what
-; it holds: the read is skipped when the entry lives in that sector. Every FAT
-; routine keeps that pair together (fac's scan and straddle, this routine's own
-; straddle, fat_write_buf_allfats leaves both as they were); a caller with ANY
-; other FAT_MBUF user since -- a directory scan, a mount, another channel --
-; must take the plain entry. Two such callers: fac_found (straight after its
-; scan) and ffds_alloc's link (straight after the allocation). It was 3 reads of
-; one FAT sector per allocated cluster (scratchpad/fdcseq_w1.out).
-                ; (disk.rom's copy sits in disk/fat.asm's $47C1 fill: this region,
-                ; pinned at $75A5, had no room for it -- the first build assembled EMPTY.)
+; 🔨 D-COPYSLOW step 3 S3 (2026-12-01): THE CF-3300'S WRITE-BACK. The entry is patched in the
+; image (FAT_IMG) and, for drive A, the image is marked DIRTY (IMG_ST bit 7) -- NOTHING is
+; written here: img_flush writes the whole FAT, every copy, at the operation's end (M1: once per
+; WRBLK call; M2: PRINT# writes data only, CLOSE the directory then both copies). Drive B, which
+; has no image of its own until S4 (Joost: after D-DOSDRVBX), keeps the write-through: the image
+; sector(s) the entry touches -- two when its low byte is a sector's last (D-FATSTRAD) -- go to
+; every FAT copy at once, no read-back (fwe_b). What went: img_touch (S1's "a dirty OTHER sector
+; goes out first"), fat_write_buf_allfats, FAT_WSEC, and FAT_DEFER's deferral request / SAVE hold
+; (D-WCACHE W3a, D-RECSLOW, D-SAVEFAT, D-ASAVEFAT) -- write once at the end is the rule now, not
+; a hold a caller asks for. Callers: fac's claim, the links (ffds_alloc, frl_ext, wroe_ext),
+; fwfe_zero's frees (fdel, KILL, wrblk_shrink, fat_free_chain).
 fwfe_zero:                                    ; D-DISKROMHOST step 2b: the 3 sites' `ld      de, 0`, in front
                 ld      de, 0
 fat_write_fat_entry:
-                ld      (FAT_WRTMP), de     ; save the value
-                push    hl                  ; save cluster
-                call    fat_read_fat_sector ; FAT_MBUF = FAT sector 0; BYTEIDX/PARITY set
-fwe_have:
-                ; --- pack the low byte / shared nibble into FAT_MBUF[byteidx]
-                ld      hl, (FAT_BYTEIDX)
-                ld      de, FAT_MBUF
-                add     hl, de
-                push    hl                  ; HL = &buf[byteidx]
-                ld      de, (FAT_WRTMP)     ; DE = value
-                ld      a, (FAT_PARITY)
-                or      a
-                jr      nz, fwe_odd0
+                push    de
+                call    fat_entaddr         ; HL = the entry's low byte in the image, Cy = odd
+                pop     de
+                sbc     a, a                ; A = $FF odd / 0 even (Z = even)
+                push    af                  ; D-DISKCARVE (2026-12-02): the parity on the stack, not
+                jr      nz, fwe_odd0        ; FAT_PARITY -- `pop af` below brings A and Z back, 5 B
                 ; even: buf[byteidx] = value & $FF
                 ld      (hl), e             ; D-DISKREREAD (2026-11-26): not via A, 1 B
                 jr      fwe_byte1
@@ -821,57 +777,8 @@ fwe_odd0:
                 xor     (hl)                ; low nibble from buf[byteidx]
                 ld      (hl), a
 fwe_byte1:
-                pop     hl                  ; HL = &buf[byteidx]
-                ; the second byte may live in the next FAT sector.
-                ; D-DISKREREAD (2026-11-26): byteidx + 1 == $0200 <=> byteidx == 511, one
-                ; test instead of two (4 B) -- still the 9-bit test D-FATSTRAD demands:
-                ld      bc, (FAT_BYTEIDX)
-                inc     bc
-                dec     b
-                dec     b
-                jr      nz, fwe_b1_same     ; 🔴 D-FATSTRAD: byteidx is 9-bit (0..511),
-                                            ; so the straddle case 511 = $01FF has HIGH
-                                            ; BYTE 1 -- straddle iff (c==$FF AND b==1).
-                                            ; This said `or a` (b==0) until 2026-09-18,
-                                            ; which mis-read byteidx 255 as a straddle
-                                            ; and byteidx 511 as same-sector, packing
-                                            ; the entry into the WRONG SECTOR and
-                                            ; corrupting FAT entries at clusters
-                                            ; 170/341/682 on a 720 KB disk.
-                                            ; ⚠️ THE FIX LANDED IN disk/fat.asm ON
-                                            ; 2026-07-04, oracle-confirmed against stock
-                                            ; ("101 real disks straddle at 511"), AND
-                                            ; NEVER REACHED THIS COPY. tests/
-                                            ; test_fat_write_fat_entry.py found the
-                                            ; original, documents it, sets
-                                            ; STRADDLE_FIXED = True -- and drives the
-                                            ; DISK build, so it has been proving the
-                                            ; fixed half while this half shipped the
-                                            ; defect to every BASIC disk write.
-                                            ; Found by D-FATDIFF's engine differential
-                                            ; (scratchpad/fateng_diff.py), run before
-                                            ; Option 2's swap precisely to catch a
-                                            ; routine where disk's copy knew more.
-                ; straddle: byte1 is buf[0] of the NEXT FAT sector. First persist
-                ; this sector to all FATs, then load + patch the next sector.
-                call    fat_write_buf_allfats
-                jr      c, fwe_err
-                ld      hl, (FAT_FATSEC)
-                inc     hl
-                call    rd_fatsec           ; FAT_FATSEC := HL, read it into FAT_MBUF (Cy)
-                jr      c, fwe_err
-                ld      hl, FAT_MBUF           ; patch byte 0 of the next sector
-                ; D-FWESHARE (2026-11-11): the same even / odd store as the same-sector
-                ; path below -- it stood here a second time (~41 B), HL being the only
-                ; difference (FAT_MBUF here, &buf[byteidx+1] there).
-                jr      fwe_b1_store
-fwe_b1_same:
-                ; second byte is buf[byteidx+1] in the same sector.
-                inc     hl                  ; HL = &buf[byteidx+1]
-fwe_b1_store:                               ; (the straddle path joins with HL = FAT_MBUF)
-                ld      de, (FAT_WRTMP)
-                ld      a, (FAT_PARITY)
-                or      a
+                inc     hl                  ; the entry's second byte -- contiguous in the image
+                pop     af                  ; A / Z = the parity (pushed above; nothing between touches SP)
                 jr      nz, fwe_same_odd
                 ; even: buf[byteidx+1] = (buf[byteidx+1] & $F0) | ((value>>8)&$0F)
                 ; D-DISKREREAD (2026-11-26): the masked merge, no B, 3 B
@@ -894,34 +801,34 @@ fwe_same_odd:
                 rrca                        ; A = d.lo : e.hi
                 ld      (hl), a
 fwe_finish:
-                pop     hl                  ; discard saved cluster
-                ; persist the (current) FAT sector to all FAT copies -- unless the
-                ; caller ASKED for this write to wait (D-WCACHE W3a, FAT_DEFER = 1:
-                ; ffds_alloc, whose link to the previous cluster follows at once and
-                ; writes this sector with both entries). Then it is DIRTY (2), and
-                ; the next write of this buffer -- or fat_write_fat_entry_hot, before
-                ; it loads another sector -- takes it out.
-                ; 🐌 D-RECSLOW (2026-11-05): FAT_DEFER is two bits now -- bit 0 "the
-                ; caller asks this write to wait", bit 1 "FAT_MBUF is dirty" -- so a
-                ; held sector can take a second deferred patch (frnd_locate's
-                ; extension: 3 -> 2); W3a's 1 -> 2 and 2 -> write are unchanged.
-                ld      a, (FAT_DEFER)
-                rrca
-                jp      nc, fat_write_buf_allfats   ; no request: write now (it clears)
-                rlca                        ; A = FAT_DEFER again (bit 0 was 1)
-                and     $FE
-                or      2                   ; request -> dirty; D-SAVEFAT: bit 2 (a
-                ld      (FAT_DEFER), a      ; SAVE's hold) survives -- 1 / 3 -> 2 as before
-                ret                         ; Cy = 0 and NZ from the `or 2` -- D-DISKREREAD (2026-11-26):
-                                            ; the `or a` of the same A set the same flags, 1 B
-fwe_err:                                    ; (both entries are `jr c`: Cy = 1 already --
-                pop     hl                  ; discard saved cluster (keep stack sane)
-                ret                         ; D-DISKREREAD 2026-11-26: its `scf` went, 1 B)
-
-; (fat_write_buf_allfats -- FAT_MBUF back to (FAT_FATSEC) in every FAT copy -- and
-; the fat_write_fat_entry_hot entry above are disk.rom's in disk/fat.asm's $47C1
-; fill. The sub build's own copies stood here under `IF SUB_BUILD` and went on
-; 2026-10-19 with the sub-ROM's last writer, BSAVE's disk engine.)
+                ; D-COPYSLOW step 3 S3: drive A -- dirty, written back by img_flush; HL = the entry's
+                ; second byte in the image
+                ld      a, (DSK_CURDRV)
+                or      a                   ; Cy = 0
+                jr      nz, fwe_b
+                ld      hl, IMG_ST
+                set     7, (hl)             ; dirty: the image holds what the disk does not
+                ret
+fwe_b:
+                ; drive B (no image of its own: S4) -- write through, the sector(s) of the entry's two
+                ; bytes, s0 .. s1, to every FAT copy, as the one-sector engine wrote them
+                ld      de, -FAT_IMG
+                add     hl, de              ; HL = the second byte's offset in the image
+                ld      a, h
+                srl     a                   ; A = s1
+                dec     hl
+                ld      e, h
+                srl     e                   ; E = s0, the low byte's sector
+                sub     e
+                inc     a
+                ld      b, a                ; B = 1, or 2 on a straddle
+                ld      a, e
+                add     a, a
+                add     a, high FAT_IMG
+                ld      h, a
+                ld      l, low FAT_IMG      ; HL = image sector s0
+                ld      d, 0                ; DE = s0 -- Cy = 0, no read-back: `add a, high FAT_IMG` cannot carry (A <= 4
+                jp      img_wr              ; there; the loads keep the flags) -- D-DISKCARVE 2026-12-02, its `or a` gone
 
 ; fat_total_clusters — total cluster count of the volume (2 + data clusters).
 ;   out: DE = total clusters; preserves HL (Microsoft FAT spec §3.3).
@@ -934,129 +841,44 @@ fwe_err:                                    ; (both entries are `jr c`: Cy = 1 a
 ; fat_count_free — count free clusters (FAT entries == 0) over the data range
 ; [2, total). Mounts first. Used by DSKF.
 ;   out: DE = free cluster count (0 on mount error).
-; Reads each FAT sector ONCE (caching it in FAT_DBUF, keyed by FWR_FIRST) and
-; decodes the 12-bit entry for each cluster inline, counting the zeros. A naive
-; one-read-per-cluster scan is correct but ~700 cross-slot DSKIO reads — far too
-; slow on a real FDC; caching collapses it to a handful. Loop state lives in RAM
-; (the register file is clobbered by read_sector's CALSLT): FAT_WRTMP = total,
-; FAT_WRTMP2 = running count, FWR_CLUS = current cluster, FWR_FIRST = cached FAT
-; sector (all write-side scratch, dead during this read-only query); FAT_B0/FAT_B1
-; hold the entry's two bytes. Sources: Microsoft FAT spec (a 0 entry is free; the
-; 12-bit even/odd nibble packing).
-; 🏗️ D-FATENG Option 2: OMITTED FROM disk.rom, and not because it would not work.
-; disk/basic-resident-abi.inc already binds `fat_count_free` as a CALLBACK:
-; hk_dskf reaches MAIN's copy across the slot for DSKF, and main's is itself a
-; stub onto the sub-ROM tenant. Defining it here as well is a redefinition, which
-; the assembler refuses -- and it was the ONLY such clash between this body and
-; the disk ABI (checked: 1 of 29 ABI names).
-;  ✅ D-DSKFLOCAL (2026-09-29): THAT SEPARATE SLICE IS DONE -- the body is in
-; BOTH builds now, the callback is gone from the disk ABI, and hk_dskf counts
-; without leaving the slot. Main's 13 B stub onto the sub-ROM tenant had no
-; other caller and is deleted.
+; Sources: Microsoft FAT spec (a 0 entry is free; the 12-bit even/odd nibble packing).
+; 🔨 D-COPYSLOW step 3 S1 (2026-12-01): the count walks the IMAGE the mount just loaded
+; (fat_free_from), registers only. It read each FAT sector once into FAT_DBUF (keyed by
+; FWR_FIRST, the straddle's next sector into FAT_MBUF) with its loop state in FAT_WRTMP /
+; WRTMP2 / FWR_CLUS / FAT_B0 -- all gone with the sector reads; the limit rode in
+; FAT_BYTEIDX and is in BC now.
+; 🏗️ D-FATENG Option 2 / ✅ D-DSKFLOCAL (2026-09-29): the body is disk.rom's, and
+; hk_dskf counts without leaving the slot (main's stub onto the sub-ROM tenant is gone).
 fat_count_free:
                 ld      de, $FFFF           ; no limit: DSKF counts them all
 ; fat_count_upto -- the same count, STOPPING once DE free clusters are found
 ; (D-SAVEFULLSTAMP: fat_fits only asks "at least N?", and a full count before
 ; every SAVE/BSAVE made both slower -- 0.42x -> 0.70x the reference's time, and
-; namspc's SAVE + FILES rows overran their capture window). The limit rides in
-; FAT_BYTEIDX, the allocator's per-operation scratch, dead during a count.
+; namspc's SAVE + FILES rows overran their capture window).
 fat_count_upto:
-                ld      (FAT_BYTEIDX), de
+                push    de
                 call    fat_mount
+                pop     bc                  ; BC = the limit
                 jp      c, fcf_zero
-                call    fat_total_clusters  ; DE = total clusters (2 + data)
-                ld      (FAT_WRTMP), de
-                ld      hl, 0
-                ld      (FAT_WRTMP2), hl    ; free count = 0
-                ld      hl, $FFFF
-                ld      (FWR_FIRST), hl     ; cached FAT sector = none
+; fcf_count -- D-COPYSLOW step 3 S1: BC = a limit -> DE = the free clusters in [2, total), counted
+; up to that limit, from the image (getalloc_body's count too). Clobbers A, HL; BC kept.
+fcf_count:
+                ld      de, 0
                 ld      hl, 2
-                ld      (FWR_CLUS), hl
 fcf_loop:
-                ld      hl, (FWR_CLUS)
-                ld      de, (FAT_WRTMP)
-                or      a
-                sbc     hl, de              ; cluster - total
-                jp      nc, fcf_done        ; cluster >= total -> done
-                ; offset = cluster + cluster>>1 (= cluster * 3/2)
-                call    fat_wclus_x15
-                ; FAT sector = FAT_FATSTART + (offset>>9)
-                srl     a                   ; A = offset>>9
-                ld      e, a
-                ld      d, 0
-                ld      hl, (FAT_FATSTART)
-                add     hl, de              ; HL = absolute FAT sector
-                ld      de, (FWR_FIRST)
-                or      a
-                push    hl
-                sbc     hl, de
-                pop     hl
-                jr      z, fcf_have         ; already cached
-                ld      (FWR_FIRST), hl
-                ex      de, hl
-                call    rs_dbuf              ; cache this FAT sector
-fcf_have:
-                ; byteidx = offset & 511
-                call    fat_wclus_x15
-                and     1
-                ld      h, a                ; HL = byteidx (0..511)
-                ; D-DISKREREAD (2026-11-26): the straddle test FIRST, on a copy of the index, and
-                ; byte0 / byte1 fetched under its Z (`ld` / `add hl` / 16-bit `inc` leave Z), so
-                ; the same-sector case falls into fcf_haveb1 -- 11 B (was a push / pop of the
-                ; index, a two-byte compare and a `jr` round the same-sector fetch)
-                ld      d, h
-                ld      e, l
-                inc     de
-                dec     d
-                dec     d                   ; Z: byteidx + 1 == $0200, i.e. byteidx == 511
-                ld      de, FAT_DBUF
-                add     hl, de
-                ld      a, (hl)
-                ld      (FAT_B0), a         ; byte0 = FAT_DBUF[byteidx]
+                push    de
+                call    fat_free_from       ; HL = the next free cluster; Cy = none left
+                pop     de
+                ret     c                   ; (no caller reads the flag)
+                inc     de                  ; free++
                 inc     hl
-                ld      a, (hl)             ; byte1 = FAT_DBUF[byteidx+1] (a speculative read at 511)
-                jr      nz, fcf_haveb1
-                ; straddle: byte1 lives in the next FAT sector (read into FAT_MBUF).
-                ld      hl, (FWR_FIRST)
-                inc     hl
-                ex      de, hl
-                call    rs_mbuf
-                ld      a, (FAT_MBUF)
-fcf_haveb1:                                 ; A = byte1
-                ; the 12-bit entry is zero iff the relevant nibbles are all zero.
-                ; D-DISKREREAD (2026-11-26): byte1 kept in C (B / C are dead in this loop,
-                ; which reloads everything from RAM) instead of FAT_B1, one OR per case, 16 B
-                ld      c, a
-                ld      a, (FWR_CLUS)
-                rra                         ; Cy = odd cluster
-                ld      a, (FAT_B0)
-                jr      nc, fcf_even
-                and     $F0                 ; odd: zero iff (byte0 & $F0) | byte1 == 0
-                or      c
-                jr      fcf_test
-fcf_even:
-                ld      b, a                ; even: zero iff byte0 | (byte1 & $0F) == 0
-                ld      a, c
-                and     $0F
-                or      b
-fcf_test:
-                jr      nz, fcf_used
-fcf_free:
-                ld      hl, (FAT_WRTMP2)
-                inc     hl
-                ld      (FAT_WRTMP2), hl    ; free++
-                ld      de, (FAT_BYTEIDX)
-                or      a
-                sbc     hl, de
-                jr      z, fcf_done         ; the caller's limit is reached
-fcf_used:
-                ld      hl, (FWR_CLUS)
-                inc     hl
-                ld      (FWR_CLUS), hl
-                jp      fcf_loop
-fcf_done:
-                ld      de, (FAT_WRTMP2)
-                ret
+                ld      a, e
+                cp      c
+                jr      nz, fcf_loop
+                ld      a, d
+                cp      b
+                jr      nz, fcf_loop
+                ret                         ; the caller's limit is reached
 ; (fcf_zero -- MOVED by D-DISKCARVE6 step 4 to the pad in front of $43A4, disk/driver.asm.)
 
 ; fat_flush_data_sector — write FAT_DBUF (the current 512-byte data buffer) to
@@ -1067,23 +889,18 @@ fcf_done:
 fat_flush_data_sector:
                 ; zero-pad the unused tail of the buffer (bytes WRBUFLEN..511) so a
                 ; partial final sector writes 512 well-defined bytes.
-                ld      hl, 512
-                ld      de, (FWR_BUFLEN)
-                or      a
-                sbc     hl, de              ; HL = 512 - WRBUFLEN (pad count, 0..512)
-                jr      z, ffds_nopad       ; buffer already full -> no pad
-                jr      c, ffds_nopad       ; (defensive: WRBUFLEN > 512 never happens)
-                ld      b, h
-                ld      c, l                ; BC = pad count
-                ld      hl, FAT_DBUF
-                add     hl, de              ; HL = FAT_DBUF + WRBUFLEN = first pad byte
-ffds_padloop:                               ; D-DISKREREAD (2026-11-26): a do-while (the
-                ld      (hl), 0             ; count is >= 1 here: both 0 and "negative"
-                inc     hl                  ; left above), 2 B
-                dec     bc
-                ld      a, b
-                or      c
-                jr      nz, ffds_padloop
+                ld      hl, (FWR_BUFLEN)
+                ld      de, FAT_DBUF
+                add     hl, de              ; HL = FAT_DBUF + WRBUFLEN = the first pad byte
+ffds_padloop:                               ; D-DISKCARVE (2026-12-02): counts UP to the buffer's end, a
+                push    hl                  ; carry test -- none when WRBUFLEN >= 512 (as the old `z` / `c`
+                ld      de, -(FAT_DBUF + 512)   ; exits), all 512 when it is 0 -- 8 B
+                add     hl, de
+                pop     hl
+                jr      c, ffds_nopad
+                ld      (hl), 0
+                inc     hl
+                jr      ffds_padloop
 ffds_nopad:
                 ; ensure we have a data cluster to write into.
                 ld      hl, (FWR_CLUS)
@@ -1094,25 +911,24 @@ ffds_nopad:
                 ld      hl, FAT_SECPERCLUS
                 cp      (hl)
                 jr      c, ffds_haveclus    ; room in the current cluster
-                call    frl_defer           ; D-WCACHE W3a: a chain EXTENSION -- the
-                                            ; link below writes the mark's sector too
-                                            ; (frl_defer ORs bit 0: a SAVE's hold survives)
 ffds_alloc:
-                ; allocate a new cluster (first one, or chain extension).
-                call    fdh_rehold          ; 🐌 D-SAVEFAT: a held SAVE defers this mark
+                ; allocate a new cluster (first one, or chain extension). 🔨 D-COPYSLOW step 3 S3
+                ; (2026-12-01): the mark and the link only dirty the image (fat_write_fat_entry) --
+                ; FAT_DEFER's request (frl_defer, D-WCACHE W3a) and a SAVE's hold (fdh_rehold,
+                ; D-SAVEFAT) are gone, and a failure has nothing deferred to send out (ffds_undefer).
+                ld      hl, (FWR_CLUS)      ; Q4: from the file's last cluster (0: a new file)
+                push    hl                  ; (fat_alloc_cluster does not write FWR_CLUS: D-DISKCARVE 2026-12-02)
                 call    fat_alloc_cluster
-                jr      c, ffds_undefer     ; disk full / I/O: nothing may stay deferred
+                pop     de                  ; DE = the previous cluster (it was re-read below)
+                ret     c                   ; disk full / I/O
                 ; HL = new cluster. Link it: if a previous cluster exists, point it
                 ; at HL; else record HL as the file's first cluster.
-                ld      de, (FWR_CLUS)
                 ld      a, d
                 or      e
                 jr      z, ffds_first       ; no previous cluster -> this is first
                 ex      de, hl              ; HL = previous cluster, DE = new cluster (value to
                 push    de                  ; link) -- D-DISKREREAD (2026-11-26): one `ex`, 2 B
-                call    fdh_rehold          ; D-SAVEFAT: ... and this link
-                call    fat_write_fat_entry_hot ; previous -> new (12-bit link; W2:
-                                            ; the allocation just left FAT_MBUF/FATSEC)
+                call    fat_write_fat_entry ; previous -> new (12-bit link; in the image)
                 pop     hl                  ; HL = new cluster
                 ret     c
                 jr      ffds_setclus
@@ -1128,16 +944,26 @@ ffds_haveclus:
                 ld      hl, (FWR_CLUS)
                 ld      a, (FWR_SECIDX)
                 call    clus_sec            ; DE = sector
+                ; D-WPFILE (a) S4: WRSEQ (wrseq_flush) marks DBUF_DIRTY $FFFF -- HOLD the sector instead of
+                ; writing it (the CF-3300's), and the buffer's tag names it (srd_load serves it from there)
+                ld      hl, (DBUF_DIRTY)
+                inc     hl
+                ld      a, h
+                or      l
+                jr      nz, ffds_wr
+                ld      (DBUF_DIRTY), de
+                ld      (DBUF_TAG), de
+                jr      ffds_inc            ; (Cy = 0: the `or`)
+ffds_wr:
                 ld      hl, FAT_DBUF
                 call    fatprim_write_sector
                 ret     c
+ffds_inc:
                 ld      hl, FWR_SECIDX      ; D-DISKREREAD (2026-11-26): `inc (hl)`, 4 B -- Cy = 0
                 inc     (hl)                ; still (the `ret c` above; `inc` keeps it); A / HL
                 ret                         ; differ, and all 6 callers test Cy only
-ffds_undefer:
-                jp      frl_xfail           ; D-SAVEFAT: a HELD FAT sector reaches the
-                                            ; disk first (what was linked, as before);
-                                            ; a bare W3a request just dies (disk/kernel.asm)
+; (ffds_undefer -- "a HELD FAT sector reaches the disk first" through frl_xfail -- is gone, D-COPYSLOW step 3
+; S3: nothing is held; a failure leaves the image dirty and the operation's end, or the next, writes it.)
 
 ; fat_dir_create — find/make a root-directory slot for an 8.3 name and write a
 ; fresh entry; record the slot's sector + offset in FWR_DIRSEC/FWR_DIROFF.
@@ -1148,13 +974,8 @@ fat_dir_create:
                 ld      (FAT_NAMEPTR), hl
                 call    fat_dir_start       ; DIRSEC / DIRREM: the whole root
 fdcr_secloop:
-                call    dirrem_z
-                jr      z, fdcr_full        ; no slot in any root sector
-                ld      de, (FAT_DIRSEC)
-                call    rs_mbuf
+                call    dir_ldm             ; Cy: no slot in any root sector, or an FDC error
                 ret     c
-                ld      hl, FAT_MBUF
-                ld      b, 16               ; 16 entries per 512-byte sector
 fdcr_entloop:
                 push    bc
                 push    hl
@@ -1177,7 +998,6 @@ fdcr_useslot:
                 pop     hl                  ; HL = dir entry slot in FAT_MBUF
                 pop     bc
                 ; record the slot's sector + byte offset for fat_dir_update.
-                ld      de, FAT_MBUF
                 call    slot_rec            ; D-DISKREREAD (2026-11-26): ff_found's too (above), 9 B net
                 ; write the 11-byte name, UPPER-CASED here: the caller's name keeps
                 ; the typed case since 2026-10-28 (OPEN twice), and the CF-3300
@@ -1205,9 +1025,6 @@ fdir_wrback:                                ; (fat_dir_update's tail too: carve 
                 jp      fws_mbuf            ; D-DISKREREAD (2026-11-26): a tail jump, 3 B -- dc_result's
                                             ; success exit is `xor a` (A = 0, Z, Cy = 0), exactly what
                                             ; the `or a` made; its error exit is the same Cy = 1
-fdcr_full:
-                scf
-                ret
 
 ; dir_stamp_date — a directory entry's +22..25 := time 0, date 0821h. 🔴 Joost
 ; 2026-10-01, "Stamp as 3300": 0821h is 1984-01-01, MSX-DOS's default date -- the
@@ -1223,7 +1040,6 @@ dir_stamp_date:
                 push    hl
                 call    date_fat_word       ; DE = the DOS date (trashes AF, BC, HL)
                 pop     hl
-                push    hl
                 ld      bc, 22
                 add     hl, bc
                 xor     a
@@ -1234,15 +1050,33 @@ dir_stamp_date:
                 ld      (hl), e
                 inc     hl
                 ld      (hl), d             ; +24..25 date
-                pop     hl
-                ret
+                inc     hl                  ; D-DISKCARVE (2026-12-02): out HL = the entry + 26 (both callers:
+                ret                         ; fat_dir_patch goes on there, fdcr's fws_mbuf loads HL), 5 B
 
 ; fat_dir_update — rewrite the open-for-write file's directory entry at Close with
 ; its true byte count (DIRENT_FILESIZE) and first cluster (DIRENT_FIRSTCLUS), and
 ; date it as the CF-3300 dates a written file (dir_stamp_date).
 ;   out: Cy = 0 ok, Cy = 1 = I/O error
+; 🔨 D-COPYSLOW step 3 S3 (2026-12-01): THEN THE FAT -- img_flush writes a dirty image back
+; (every copy, each read back) right after the entry, the CF-3300's order at a CLOSE and a SAVE
+; (M1 / M2: the directory sector, then FAT copy 1, then copy 2). Every caller is an operation's
+; end: CLOSE (hcc_entry), SAVE / BSAVE / SAVE ,A (fat_io_close; sav_full; dwr_fail's disk-full
+; stamp), COPY (hkc_fin), FCLOSE (cr_dir). img_flush reads back into SECTOR_BUF only, so the
+; directory sector stays in FAT_MBUF for the callers that patch it again (close_read, hkc_fin).
+; A failed entry write skips the FAT (the image stays dirty: the next flush writes it).
 ; (Microsoft FAT spec §3.4.)
 fat_dir_update:
+                ; 🔨 D-WPFILE (b) (2026-12-02): split into the PATCH (fat_dir_patch, no write) and the WRITE
+                ; (fdu_write: the sector, then the FAT). BDOS FCLOSE (close_read, via cr_copy2) patches, adds the
+                ; FCB's own time / date, and writes ONCE -- it wrote the entry twice, the CF-3300 once
+                ; (scratchpad/AE_wpfile_steps.out, AE_wpfile_fdc_rw.out). Room: D-DISKCARVE moved dskio_ext out.
+                call    fat_dir_patch
+                ret     c
+fdu_write:
+                call    fdir_wrback         ; write the dir sector back (carve step 4)
+                ret     c
+                jp      img_flush           ; D-COPYSLOW step 3 S3: then the FAT (disk/kernel.asm)
+fat_dir_patch:
                 ld      de, (FWR_DIRSEC)
                 call    rs_mbuf
                 ret     c
@@ -1250,10 +1084,8 @@ fat_dir_update:
                 ld      hl, (FWR_DIROFF)
                 ld      de, FAT_MBUF
                 add     hl, de
-                call    dir_stamp_date      ; a written file is dated as the CF-3300's
+                call    dir_stamp_date      ; a written file is dated as the CF-3300's; HL = +26 (D-DISKCARVE)
                 ; +26 first cluster (LE) = FWR_FIRST
-                ld      de, DIRENT_FIRSTCLUS
-                add     hl, de
                 ld      de, (FWR_FIRST)
                 ld      (hl), e
                 inc     hl
@@ -1263,5 +1095,4 @@ fat_dir_update:
                 inc     hl
                 ex      de, hl              ; DE = &entry+28
                 ld      hl, FWR_BYTES
-                call    copy4               ; D-DISKREREAD (2026-11-26): copy4, 2 B
-                jr      fdir_wrback         ; write the dir sector back (carve step 4)
+                jp      copy4               ; D-DISKREREAD (2026-11-26): copy4, 2 B (Cy = 0: LDIR keeps it)

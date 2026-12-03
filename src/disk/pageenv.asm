@@ -68,27 +68,85 @@ lpe_loop:
 ; (docs/tier2-m22-cpmver-spec.md §4.1). The table's $0030 entry now points
 ; DIRECTLY at callf_body_body (label reference, position-free); moving the
 ; table or deleting the veneer changes nothing about lay_page0_env's own loop.
-; srd_same -- 🔴 D-SEQMIX3 (2026-11-14), srd_pos's "is the iterator there already?": Z only
-; when BDOS_SEQREC is this record AND the iterator's file is this FCB's (its first
-; cluster, +26, = FAT_FIRSTCLUS; two files never share one). The iterator is one: with A
-; and B open, SEQREAD A after FOPEN B saw CR 0 = BDOS_SEQREC 0 and read on from B's --
-; $AA / $BB where the CF-3300 gives A's $11 / $22 (scratchpad/seqmix_inter1.out); the
-; re-position (rrnd_pos_hl) finds this FCB's file (D-RDRNDMULTI). In: HL = the record,
-; IX = the FCB. Out: Z / NZ, HL kept; DE clobbered. The second `sbc` needs no `or a`:
-; the `add hl,de` before it ran on HL = 0, so it cannot carry.
-srd_same:
-                ld      de, (BDOS_SEQREC)
-                or      a
-                sbc     hl, de
-                add     hl, de              ; (Z from the sbc survives `add hl`)
-                ret     nz
-                push    hl
-                ld      l, (ix+26)
-                ld      h, (ix+27)
-                ld      de, (FAT_FIRSTCLUS)
-                sbc     hl, de
-                pop     hl
+; (srd_same -- D-SEQMIX3's "is SEQREAD's iterator there already?", BDOS_SEQREC = this
+; record and FAT_FIRSTCLUS = this FCB's +26 -- went with D-COPYSLOW 2.4b-2 S2: SEQREAD
+; keeps no iterator, and the test was unsound besides -- an FSIZE or SFIRST in between
+; left FIRSTCLUS and SEQREC alone while overwriting SECTOR_BUF.)
+; srd_load -- D-COPYSLOW 2.4b-2 S2 (2026-11-30), srd_pos's tail (kernel.asm), here for
+; room: SECTOR_BUF := the sector at (FAT_CURCLUS, FAT_CLUSSEC), unless DBUF_TAG already
+; names it -- the tag is set only here, after a good read, and every DSKIO clears it
+; (dbt_clr), so a hit means no transfer of any kind has happened since SEQREAD loaded
+; this sector. Out: Cy = 1 no data cluster there, or the read failed; Cy = 0 loaded.
+srd_load:
+                call    frs_head            ; DE = the sector; Cy: no data cluster
+                ret     c
+                ld      hl, (DBUF_TAG)
+                sbc     hl, de              ; (Cy = 0: clus_sec's)
+                ret     z                   ; SECTOR_BUF holds it: no DSKIO
+                push    de
+                ld      hl, SECTOR_BUF
+                call    read_sector_nh      ; (dskio clears the tag first)
+                pop     de
+                ret     c
+                ld      (DBUF_TAG), de      ; SECTOR_BUF holds this sector
                 ret
+; din_fetch -- A = an INPUT channel's next record byte, +6 moved onto it; at the record's last index (255, or
+; (size - 1) mod 256 once the random record has reached the size: the file's last record) the next record is
+; loaded first (din_fill, disk/fat.asm). CF = none (the end, a failed read). IX = the row. Clobbers BC, DE, HL.
+; D-COPYSLOW step 1a slice 4: the CF-3300's +6, the INDEX of the last byte fetched; sited here for room.
+din_fetch:
+                call    rr_at_size          ; Z = the file's last record (kernel.asm)
+                ld      c, 255
+                jr      nz, dft_cmp
+                ld      c, (ix+16)
+                dec     c                   ; its last index: (size - 1) mod 256
+dft_cmp:
+                call    dout_pos
+                ld      a, (hl)
+                cp      c
+                jr      z, dft_fill
+                inc     a
+                ld      (hl), a
+                jr      dft_get
+dft_fill:
+                call    din_fill            ; the next record, +6 = 0
+                ret     c
+                xor     a                   ; index 0
+dft_get:
+                ld      e, a
+                ld      d, 0
+                call    rnd_rec             ; HL = the record (block+9)
+                add     hl, de
+                ld      a, (hl)
+                or      a                   ; CF clear
+                ret
+; wzp_seed -- D-WRBLK0STALE (2026-12-02): the end of every WRBLK with HL = 0 (wrblk_zero_path,
+; disk/kernel.asm), grow, hold or shrink: BDOS_WRFIRST := FAT_FIRSTCLUS (wrblk_set_wrfirst), and
+; the FCB's cluster cache +28/+29 := that first cluster, +30/+31 := 0 -- what the VG-8020 + NMS 1200
+; and the CF-3300 both leave (measured 2026-12-02). WRBLK_CURVALID := 0, so wrblk_fcb_keep, next,
+; keeps its hands off +28..+31 (a grow's positioning set it). IX = the FCB. Clobbers A, HL.
+wzp_seed:
+                call    wrblk_set_wrfirst   ; HL = FAT_FIRSTCLUS
+                ld      (ix+28), l
+                ld      (ix+29), h
+                xor     a
+                ld      (ix+30), a
+                ld      (ix+31), a
+                ld      (WRBLK_CURVALID), a
+                ret
+; wzg_pos -- wzp_grow's tail (disk/fat.asm, for room). In BC = the sector-in-file of the new
+; size's last byte. The walk to it is the record path's own (wrblk_position_sec -> wrblk_seek /
+; the empty file's head walk -> wrblk_read_or_extend_sector -> wroe_ext): it allocates the
+; clusters the chain lacks, the first one into FAT_FIRSTCLUS, in the FAT image (img_flush writes
+; it at the call's end, rrnd_finish). WRBLK_REC := 0 and WRBLK_CNT := $FFFF are wroe_read's
+; "this pass writes whole sectors" -- so no data sector is READ on the way, and none is written
+; (the new clusters keep whatever the disk held, as the references' do). Out Cy = 1 disk full / I/O.
+wzg_pos:
+                ld      hl, 0
+                ld      (WRBLK_REC), hl     ; on a sector boundary
+                dec     hl
+                ld      (WRBLK_CNT), hl     ; >= 512 bytes "to write"
+                jp      wrblk_position_sec
                 ds      $41EF - $, $00      ; pad (frees the old table tail + callf_body jp)
 k_41EF:
                 jp      cpmver_body         ; $41EF: BDOS $0C CPMVER canonical entry (M22a)
@@ -104,20 +162,8 @@ hkn_up:
                 ret
                 ds      $41FD - $, $00      ; anchor the canonical address
                 jp      k_41FD              ; $41FD: COMMAND.COM-load kernel veneer
-; 🐌 D-SAVEFAT (2026-11-06), in this hole because the SAVE engine's region had 11 B:
-; a tokenised SAVE is ONE call, so it holds the FAT sector across every cluster's
-; mark and link (bit 2 of FAT_DEFER, set by disk_write_begin) and writes it once --
-; D-RECSLOW's W3b-within-one-call. The mark's fwe_finish turns bit 0 into "dirty",
-; so fdh_rehold re-asserts bit 0 before each mark and link while the hold is on. Any
-; flush ends the hold (frl_flush / fat_write_buf_allfats clear the byte): a
-; FAT-sector change costs speed, never correctness. A only.
-fdh_rehold:
-                ld      a, (FAT_DEFER)
-                bit     2, a
-                ret     z
-                or      1
-                ld      (FAT_DEFER), a
-                ret
+; (fdh_rehold -- D-SAVEFAT's (2026-11-06) re-assertion of FAT_DEFER bit 0 before each mark and link while a
+; SAVE held the FAT sector -- is gone, D-COPYSLOW step 3 S3 (2026-12-01): every FAT patch waits for img_flush.)
 ; wrblk_off24 -- (MOVED here by D-DISKCARVE6, 2026-11-17) WRBLK_REC (24 bits) := RR x RS, its low three bytes: the same product.
 ; 💰 D-DSKFMT carve 36 (2026-11-10): it had its own RAM shift-and-add loop.
 wrblk_off24:
@@ -125,6 +171,19 @@ wrblk_off24:
                 ld      (WRBLK_REC), hl
                 ld      a, e
                 ld      (WRBLK_REC + 2), a
+                ret
+; (moved here from the $607B..$75A5 region by D-DISKCARVE, 2026-12-02 -- D-WPFILE (a) S4's room; this pad is entered by nothing: scratchpad/AE_dc_padwatch.out)
+; (p1_patch moved in front of the $77B8 pin by D-DISKCARVE for D-WPFILE (a) S4, 2026-12-02: room before $75A5)
+; ram_p1bits -- A = the RAM's subslot in page-1 position (bits 3-2): page 3's, where the stack lives
+; (set_ramad's rule), from the expander of page 3's primary.
+ram_p1bits:
+                ld      a, ($FFFF)
+                cpl
+                rrca
+                rrca
+                rrca
+                rrca
+                and     $0C
                 ret
                 ds      $4217 - $, $00      ; pad to rdslt_h (net-zero: stays $4217)
 
@@ -163,10 +222,7 @@ WA_SEG          equ     BR2_RAM + (br2_end - br2_tmpl)  ; the $F368 hook bodies:
 WA_SEG_ROM      equ     WA_SEG + (wa_seg_rom_tmpl - wa_seg_rom_tmpl)   ; = WA_SEG
 WA_SEG_RAM      equ     WA_SEG + (wa_seg_ram_tmpl - wa_seg_rom_tmpl)
 WA_SEG_SET      equ     WA_SEG + (wa_seg_set_tmpl - wa_seg_rom_tmpl)   ; A = page-1 bits; [bc][af] pushed
-BR3_RAM         equ     WA_SEG + (wa_seg_end_tmpl - wa_seg_rom_tmpl)
-BR_BDOS         equ     BR3_RAM + (br_bdos_tmpl - br3_tmpl)
-BR_P1SV         equ     BR3_RAM + (br_p1sv_tmpl - br3_tmpl)
-BR5_RAM         equ     BR3_RAM + (br3_end - br3_tmpl)
+BR5_RAM         equ     WA_SEG + (wa_seg_end_tmpl - wa_seg_rom_tmpl)  ; (br3 / BR_BDOS gone: D-COPYSLOW 2.1)
 BR_GO           equ     BR5_RAM + (br_go_tmpl - br5_tmpl)
 BR_FRAME        equ     BR5_RAM + (br_frame_tmpl - br5_tmpl)
 BR_TGT          equ     BR5_RAM + (br_tgt_tmpl - br5_tmpl)

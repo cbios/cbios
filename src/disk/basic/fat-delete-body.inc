@@ -20,7 +20,8 @@
 ; file's header for the full FAT12/DSKIO provenance / oracle citations).
 
 ; fat_delete — delete the file named in DISK_FCB_NAME: free its FAT cluster chain
-; and mark its directory entry deleted ($E5). Mounts first.
+; and mark its directory entry deleted ($E5). Mounts first. 🔨 D-COPYSLOW step 3 S3
+; (2026-12-01): the frees dirty the image; the FAT goes out after the entry (img_flush).
 ;   out: Cy = 0 deleted; Cy = 1 not found / mount / I-O error.
 ; Composed from fat_find (which now records the entry location in FWR_DIRSEC /
 ; FWR_DIROFF), fat_next_cluster, and fat_write_fat_entry. Sources: Microsoft FAT
@@ -49,25 +50,24 @@ fdl_marked:
                 add     hl, bc
                 ld      (hl), $E5           ; deleted-entry marker
                 ld      hl, FAT_DBUF
-                jp      fatprim_write_sector ; tail: returns the write's CY (renamed,
-                                            ; see fat-prim-body.inc's write_sector
-                                            ; header for why)
+                call    fatprim_write_sector ; the write's CY (renamed, see
+                ret     c                   ; fat-prim-body.inc's write_sector header)
+                jp      img_flush           ; 🔨 D-COPYSLOW step 3 S3 (2026-12-01): the freed
+                                            ; chain, after the entry (the CF-3300's order)
 
-; fat_free_chain -- write 0 to every FAT entry of the chain from HL (in every
-; FAT copy), stopping at a non-data cluster. Cy = 1 on an I/O error. Split out
+; fat_free_chain -- write 0 to every FAT entry of the chain from HL (in the image:
+; written back by the caller's img_flush since D-COPYSLOW step 3 S3), stopping at a
+; non-data cluster. Cy = 1 on an I/O error (drive B's write-through). Split out
 ; of fat_delete for D-PRINTFULLSTAMP (2026-10-06): disk.rom releases an OUTPUT
 ; channel's chain when its CLOSE fails, as the CF-3300 never commits it.
 fat_free_chain:
 fdl_free:
                 ; stop on a non-data cluster (clus < 2, or >= $FF8 end-of-chain).
-                ld      a, h
-                or      a
-                jr      nz, fdl_hi
                 ld      a, l
-                cp      2
-                jr      c, fdl_done         ; cluster 0/1 -> nothing more to free
-                jr      fdl_isdata          ; 2..255 -> data cluster
-fdl_hi:
+                and     $FE
+                or      h
+                jr      z, fdl_done         ; cluster 0/1 -> nothing more to free
+                ld      a, h                ; (D-BLKIOPERCALL's room, 2026-12-02: 4 B)
                 cp      $0F
                 jr      c, fdl_isdata       ; high < $0F -> data (clus < $F00)
                 ld      a, l

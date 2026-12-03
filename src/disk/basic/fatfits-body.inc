@@ -16,8 +16,11 @@
 ; For the writers the CF-3300 REFUSES WHOLE -- BSAVE and tokenised SAVE: when the
 ; image cannot fit it writes only the head and closes (scratchpad/bsvfull_stamp.out,
 ; savefull_probe.py), so the writer must know BEFORE the data. Call it right
-; after the create: the count borrows FAT_DBUF (still empty there) and
+; after the create: the count borrowed FAT_DBUF (still empty there) and
 ; FWR_CLUS/FWR_FIRST, which are re-zeroed here so the stream starts as created.
+; (D-COPYSLOW step 3 S1, 2026-12-01: the count walks the RAM FAT image in
+; registers now and borrows neither; the re-zeroing stays, harmless, as the
+; created stream's state.)
 fat_fits:
                 ld      a,h
                 rra                         ; A = (bytes - 1) >> 9

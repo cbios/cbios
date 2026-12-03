@@ -23,25 +23,8 @@
 ; br_mainin_tmpl directly and the 3-byte veneer is gone. The contract above is
 ; br_mainin_tmpl's.
 
-; 💰 D-DISKCARVE3 (2026-11-08; here since D-DISKCARVE5): fac_cached_entry -- the step fat_have_free_cluster and
-; getalloc_body both carried verbatim: cluster HL's FAT entry, its sector read into
-; WBUF only when it is not the one FAT_WRTMP2 says is cached (FAT_FATSEC follows).
-;   in: HL = the cluster ; out: DE = the 12-bit entry, CF = 1 on a read error
-;   (HL / A / BC clobbered; fac_entry_from_wbuf reads FAT_BYTEIDX / FAT_PARITY, which
-;   fat_locate set, not HL)
-fac_cached_entry:
-                call    fat_locate          ; 💰 D-DISKCARVE: HL = the entry's FAT sector, PARITY / BYTEIDX set
-                ld      de, (FAT_WRTMP2)
-                push    hl
-                or      a
-                sbc     hl, de
-                pop     hl
-                jr      z, fce_have         ; already loaded -> no re-read
-                ld      (FAT_WRTMP2), hl    ; remember the new cached sector
-                call    rd_fatsec           ; FAT_FATSEC := HL, read it into FAT_MBUF (Cy)
-                ret     c
-fce_have:
-                jp      fac_entry_from_wbuf ; DE = entry value
+; (fac_cached_entry -- D-DISKCARVE3: fat_have_free_cluster's and getalloc_body's sector-cached FAT entry read,
+; FAT_WRTMP2 the cached sector -- is GONE, D-COPYSLOW step 3 S1 (2026-12-01): both scan the RAM image.)
 
 ; (pg0_mainrom_out is in disk/kernel.asm in front of the $75A5 pin since D-WRRNDEXT,
 ; whose wrapper needed this region's bytes.)
@@ -112,6 +95,7 @@ conout_body:
 ; 2026-07-04). The dispatch preamble above is byte-stable. Contract: char in E, A:=E.
 conout_not_dispatch:
                 pop     hl                  ; restore caller's HL; caller AF stays on the stack
+                call    co_ctl              ; D-CTLOUTPUT: a pending ^C / ^S under MSX-DOS (disk/kernel.asm)
                 ld      a, (PRN_ECHO)       ; D-BUFINCTL: Ctrl-P's printer echo -- the char to the
                 dec     a                   ; printer too. EXACTLY 1: under BASIC the cell keeps
                 call    z, lstout_body      ; the RAM fill $FF (M27). lstout_body keeps BC/DE/HL.
@@ -251,7 +235,7 @@ conin_line_body:
                 xor     a
                 ld      (CONIN_COUNT), a    ; running fill count starts at 0
 cinl_getchar:
-                call    cinl_key            ; A = the key read
+                call    innoe_body          ; A = the key read
                 cp      $0D                 ; CR -> line done
                 jr      z, cinl_cr
                 cp      $08                 ; BS -> edit back one char
@@ -312,16 +296,8 @@ cinl_done:
                 pop     hl
                 pop     bc
                 ret
-; cinl_key -- one key through CHGET ($009F), the BIOS paged in and out around it. Out: A = B = the key.
-cinl_key:
-                di                          ; no interrupt while the BIOS is half-mapped
-                call    br_mainin_tmpl
-                call    $009F               ; CHGET - wait for + return a char in A
-                ld      b, a                ; B = the char (pg0_mainrom_out clobbers A)
-                call    pg0_mainrom_out     ; restore page 0
-                ei
-                ld      a, b
-                ret
+; (cinl_key -- one key through CHGET -- went with D-DOSDRVBX2 (2), 2026-12-02: innoe_body does the same and keeps
+; BC / DE / HL; no caller read B as the key. 14 B.)
 ; (cinl_bs -- BackSpace's un-echo -- moved in front of $543C by D-F37DCONIN, for the A = $0D above)
 
 ; --- int_h_body - REMOVED 2026-09-09 (D-INTHDEAD) ---------------------------------
@@ -658,10 +634,9 @@ hd_rest:        ld      (FREAD_LEFT),hl
 ; the misses was the ~3 ms keyboard-scan interrupt, fixed in C-BIOS (D-KEYSKIP).
 hd_full:        ld      hl,(FREAD_LEFT)     ; every full sector: in place
                 ld      a,h
-                cp      2
+                sub     2
                 jp      c,hd_last
-                dec     h
-                dec     h
+                ld      h,a                 ; (2026-12-03: sub's result, 1 B)
                 ld      (FREAD_LEFT),hl
                 push    de
                 ex      de,hl
@@ -770,54 +745,40 @@ fpl_split:
                 ld      c, e
                 ret
 ; (moved here from kernel.asm by the D-DSKFMT defrag)
-; wrseq_wr_writeback — Item 5 (spec-diskbasic-option-closure.md): the WRITE-side
-; twin of wrseq_writeback. Mirrors the SAME FCB-position field set the read
-; branch advances, into the FCB in IX (the fixed $DA40 until D-BDOSFCB stage B),
-; after a WRITTEN sequential record (wrseq_body calls this only on A=$00). K = BDOS_SEQREC after this
-; call's increment (records written so far, 1-based).
-;   copy+32 (CR)      := K mod 128
-;   copy+12 (EX)      := K div 128            (floppy -> fits a byte, §2.2)
-;   copy+28/29 (word) := BDOS_WRCLUS          (the WRITE iterator's current cluster;
-;                        NOT FAT_CURCLUS -- that is the READ iterator's cluster)
-;   copy+30           := (K-1) div recPerClus, recPerClus = FAT_SECPERCLUS*RECPERSEC
-; Placement/register discipline differ deliberately from wrseq_writeback: this
-; lives in the $607B-$75A5 free-region corridor (the `ds $75A5 - $` pad below
-; absorbs its size -> net-zero canonical addresses), and it is FULLY
-; register-transparent -- preserves AF/BC/DE/HL so wrseq_body_write returns
-; bdos_seqwrite's exact registers unchanged (keeps the BDOSX3/BDOSX4 WRSEQ
-; register snaps byte-identical; only the FCB position memory moves). The
-; source cluster is the ONLY logic difference from the read twin; the CR/EX/+30
-; arithmetic is identical (deliberate duplication over sharing: the proven read
-; routine stays byte-for-byte untouched, and the corridor has ample slack).
+; wrseq_wr_writeback — Item 5 (spec-diskbasic-option-closure.md): the FCB (IX) after a
+; WRITTEN sequential record (wrseq_body calls this only on A=$00). FULLY register-
+; transparent -- preserves AF/BC/DE/HL so wrseq_body returns bdos_seqwrite's exact
+; registers (the BDOSX3/BDOSX4 WRSEQ register snaps; the kernel mirrors H := B, L := A).
+; 🔨 D-COPYSLOW 2.4b-2 S3 (2026-11-30): from THIS FCB and this call alone -- it took K
+; from BDOS_SEQREC, ONE counter for every FCB and both directions (a copy loop's writer
+; got CR one too high; two writers counted each other's records):
+;   +32 CR / +12 EX   := R + 1, R = this FCB's own EX * 128 + CR (fcb_rec / fcb_setrec)
+;   +20..23, +24      := fcb_mark_written (BDOSX8)
+;   +16..19           := BDOS_WRBYTES, the size so far (FMAKE zeroed it; stock keeps it)
+;   +26/27            := BDOS_WRFIRST (bsw_first sets it on the first record)
+;   +28/29, +30/31    := BDOS_WRCLUS, the cluster just written, and ITS index in the chain:
+;                        WRBLK_CURSEC = n, the sector swr_pos placed the record in, through
+;                        wfk_cache (spc_div(n)). It was seq_k30's (K - 1) / recPerClus, from
+;                        the shared K: with K wrong, (+28, +30) disagreed, and a later
+;                        RDBLK / WRBLK walked from the wrong base through ci_cache.
 wrseq_wr_writeback:
                 push    af
                 push    bc
                 push    de
                 push    hl
-                ; K := BDOS_SEQREC + 1
-                call    seq_k_adv           ; HL = K (+32 CR, +12 EX set; D-DSKFMT defrag)
-                push    hl
-                ; copy+28/29 := BDOS_WRCLUS (word) -- the write iterator's cluster
-                ld      hl, (BDOS_WRCLUS)
-                ld      (ix+28), l
-                ld      (ix+29), h
+                call    fcb_rec
+                inc     hl
+                call    fcb_setrec          ; CR / EX := R + 1
                 push    ix
                 pop     hl
                 call    fcb_mark_written    ; +20..23 date/time, +24's 40h cleared (BDOSX8)
-                ; copy+30 := (K-1) div recPerClus, recPerClus = FAT_SECPERCLUS*RECPERSEC
-                pop     hl                  ; HL = K
-                call    seq_k30             ; +30 := (K-1)'s cluster index
-                ; copy+16..19 := BDOS_WRBYTES (running file size, 4-byte LE). Stock
-                ; maintains the in-memory FCB size on every written record (proven
-                ; by the pre-FCLOSE fcbsnap differential, BDOSX8); the read twin
-                ; never needed this (FOPEN loads +16..19 from the dirent), but FMAKE
-                ; zeroes it, so the write session must grow it here.
                 call    fcb_size_keep       ; +16..19 (D-DSKFMT carve 12: runtime.asm)
-                ; copy+26/27 := BDOS_WRFIRST (file's first cluster). Also maintained
-                ; per stock's post-WRSEQ FCB, and also zero after FMAKE.
                 ld      hl, (BDOS_WRFIRST)
                 ld      (ix+26), l
                 ld      (ix+27), h
+                ld      hl, (BDOS_WRCLUS)
+                ld      (FAT_CURCLUS), hl   ; wfk_cache's source: the cluster just written
+                call    wfk_cache           ; +28/29 := it, +30/31 := spc_div(WRBLK_CURSEC)
                 pop     hl
                 pop     de
                 pop     bc
@@ -829,6 +790,11 @@ wrseq_wr_writeback:
 ; the $F368 hook bodies to WA_SEG, and $F368 / $F368+3 pointed at them. Built here
 ; and not at INIT: WA_SEG and INT_H_HIRAM are BASIC's RAM until MSX-DOS starts.
 install_dos_env:
+                ld      hl, $0000           ; page 0 zeroed first (D-BOOTP0, below)
+                ld      de, $0001
+                ld      bc, $003F
+                ld      (hl), l
+                ldir
                 ld      hl, int_h_hiram_tmpl
                 ld      de, INT_H_HIRAM
                 ld      bc, int_h_hiram_end - int_h_hiram_tmpl
@@ -842,9 +808,13 @@ install_dos_env:
                 ld      a, $C3
                 ld      (WA_JMPTAB), a
                 ld      (WA_JMPTAB + 3), a
-                ld      ($0000), a          ; D-BOOTREGS: the warm boot goes on into the
-                ld      hl, $0005           ; BDOS with the caller's C, as on the CF-3300
-                ld      ($0001), hl         ; before MSXDOS.SYS (scratchpad/wboot_run.out)
+                ; 🔴 D-BOOTP0 (2026-11-27): page 0 is ZERO before the RST vectors go in, as on the CF-3300 at
+                ; the boot code's entry ($0000-$003F: vectors at $000C/$0014/$001C/$0024/$0030/$0038 only,
+                ; every other byte 0 -- scratchpad/AE_bootp0_page0.out). D-BOOTREGS laid `jp $0005` at $0000
+                ; and `jp BR_BDOS` at $0005 "as on the CF-3300", read from a PC trace: the CF-3300's `jp 0`
+                ; NOP-slides through the zeros. CALCULUS reads $0006 as its TPA top ($0000 there, $DECD here:
+                ; "Not enough TPA-memory"). CLEAN-ROOM: page-0 RAM read as RAM on the CF-3300; own code.
+                ; (the zero fill is the routine's first act: 2026-12-03, its push / pop de gone, 2 B)
                 ld      hl, WA_SEG_ROM
                 ld      (WA_JMPTAB + 1), hl
                 ld      hl, WA_SEG_RAM
@@ -852,10 +822,7 @@ install_dos_env:
                 ld      hl, wa_seg_rom_tmpl ; ... and the hook bodies right after br2
                 ld      bc, wa_seg_end_tmpl - wa_seg_rom_tmpl   ; (DE runs on: = WA_SEG)
                 ldir
-                ld      hl, br3_tmpl        ; ... then br3 (D-BOOTREGS)
-                ld      bc, br3_end - br3_tmpl
-                ldir
-                ld      hl, br5_tmpl        ; ... and br5
+                ld      hl, br5_tmpl        ; ... then br5 (br3, BR_BDOS, went with D-COPYSLOW 2.1's door)
                 ld      bc, br5_end - br5_tmpl
                 ldir
                 jp      wa_patch            ; the hook bodies' subslots (D-DISKMSX2HOST), then br6
@@ -912,15 +879,12 @@ ce_col:
                 jr      z, cec_dec          ; DEL: -1
                 cp      $20
                 jr      nc, cec_inc         ; printable: +1
-                cp      $0D
-                jr      z, cec_zero         ; CR
-                cp      $0C
-                jr      z, cec_zero         ; FF
-                cp      $0B
-                jr      z, cec_zero         ; HOME
                 cp      $08
                 jr      z, cec_dec          ; BS
-                cp      $1D
+                sub     $0B
+                cp      3
+                jr      c, cec_zero         ; HOME, FF, CR ($0B .. $0D; below $0B wraps high: 2026-12-03, 6 B)
+                cp      $1D - $0B
                 jr      nz, cec_done        ; other control codes: unchanged
 cec_dec:        dec     (hl)                ; BS, cursor-left, DEL
                 jr      cec_done
@@ -933,6 +897,86 @@ cec_done:       ld      a, (hl)
                 pop     bc
                 ret
 ; (conout_dirio_out: in front of $75A5, disk/kernel.asm -- this region is full)
+; wroe_read -- wrblk_read_or_extend_sector's last step (disk/kernel.asm), here in front of the $7F7C
+; pin for room. D-COPYSLOW (2026-12-01): the whole-sector write skips its pre-read. When WRBLK's pass
+; starts on a sector boundary (WRBLK_REC AND 511 = 0) with at least 512 bytes still to write
+; (WRBLK_CNT >= 512), every byte of the sector is the caller's, so the read is wasted: only the
+; iterator moves on (FAT_CLUSSEC + 1, what fat_read_file_sector does after its read -- the cluster
+; is valid and FAT_CLUSSEC < FAT_SECPERCLUS here, so its head would pass straight through). A pass
+; that starts mid-sector or ends before the sector's end still reads it, a freshly allocated sector
+; included (its bytes outside the record stay whatever the disk held, as before). The test is the
+; TARGET's, so a walk of several steps (an empty file's head walk, an extension's gap) skips the
+; reads of the sectors it passes too: nothing uses them. SECTOR_BUF and DBUF_TAG are left as they
+; are; wrblk_body fills SECTOR_BUF from the DTA (dta_chunk) and writes it -- a whole sector in the call, a part-
+; written one HELD (DBUF_DIRTY, D-BLKIOPERCALL 2026-12-03) -- and the write's DSKIO clears the tag (dbt_clr) before any
+; transfer, so no stale tag outlives the copy.
+; Out: Cy = 0 positioned (skip), or fat_read_file_sector's.
+wroe_read:
+                ld      hl, (WRBLK_REC)
+                ld      a, h
+                and     1
+                or      l
+                jp      nz, fat_read_file_sector ; starts mid-sector: read it
+                ld      a, (WRBLK_CNT + 1)
+                cp      2
+                jp      c, fat_read_file_sector ; under 512 bytes left: read it
+                ld      hl, FAT_CLUSSEC
+                inc     (hl)                ; Cy = 0 from the cp
+                ret
+; wrblk_size_max — BDOS_WRBYTES(32) := max(FAT_FILESIZE, WRBLK_MULACC). Simple 32-bit unsigned compare
+; (MSB byte first); copies the winner into BDOS_WRBYTES. MOVED here from disk/kernel.asm with to_wrbytes /
+; copy4 by D-COMLOAD (2026-12-02), for k47b2_run's room.
+wrblk_size_max:
+                call    mulacc_cmp
+                ld      hl, WRBLK_MULACC
+                jr      nc, to_wrbytes      ; MULACC >= FILESIZE: the new size
+                ld      hl, FAT_FILESIZE    ; MULACC < FILESIZE: the old size wins
+; to_wrbytes -- BDOS_WRBYTES := the 4 bytes at HL; copy4 -- (DE) := the 4 bytes at HL.
+; Clobber BC; HL / DE end past the copy. 💰 D-DSKFMT carve 23 (2026-11-10): the 4-byte
+; LDIR stood inline at eleven sites, five of them into BDOS_WRBYTES.
+to_wrbytes:
+                ld      de, BDOS_WRBYTES
+copy4:
+                ld      bc, 4
+                ldir
+                ret
+; dc_unk -- dskchg_body's reading answer (D-DSKCHG; R-DC-READ, docs/disk/DSKCHG.md): the DPB at HL brought up to date
+; (getdpb reads the boot sector; DE = the entry HL + 19, dpb_copy's ldir), then A = the disk's media byte, C as
+; entered, and B $FF -- CHANGED -- when that media byte differs from C, else B 0. 🔨 D-DSKCHGFF / D-DSKCHGREGS
+; (2026-12-03): it answered B 0 and A / C working values; both references (the VG-8020 + NMS 1200, the CF-3300:
+; scratchpad/XDENT3_run1.out, XDENT3_cf3300.out XE3 0) answer B $FF for C $F8 on the $F9 disk. An unreadable disk:
+; getdpb's Cy / A, B 0. (HL: the DPB's media cell; the references' HL is a working value of their own.)
+dc_unk:
+                push    bc
+                call    getdpb
+                pop     bc                  ; C = the entry's
+                ld      b, 0
+                ret     c
+                ld      hl, -18
+                add     hl, de              ; HL = the entry HL + 1: the DPB's media byte
+                ld      a, (hl)
+                cp      c
+                ret     z                   ; the same: B 0, unknown (Z: Cy = 0)
+                dec     b                   ; B $FF, changed
+                or      a                   ; Cy = 0 (a media byte is never 0)
+                ret
+; gdp_ext -- the $4016 GETDPB entry: getdpb with DSK_STAMP kept. D-DSKCHGTIME (2026-12-03): a GETDPB does not restart
+; DSKCHG's count on either reference (XE3 7: the DSKCHG right after one reads); getdpb's boot-sector read stamps it
+; (fdc_prep). Every register and flag getdpb returns is returned (ex (sp) / ld / pop keep F).
+; fmt_key_nl -- DSKFMT's "strike a key" wait, then CR LF (D-SWAPCRLF, 2026-12-03: dsl_text_2 stops at "ready").
+fmt_key_nl:
+                call    fmt_key
+                ld      hl, dsl_text_nl
+                jp      fmt_pr
+gdp_ext:
+                push    hl
+                ld      hl, (DSK_STAMP)
+                ex      (sp), hl            ; [the stamp], HL = the caller's
+                call    getdpb
+                ex      (sp), hl            ; HL = the stamp, [getdpb's HL]
+                ld      (DSK_STAMP), hl
+                pop     hl
+                ret
                 ds      $7F7C - $, $00
 k_7F7C:         jp      disk_show_banner    ; $7F7C: emit "zerobas Disk BASIC"
                 IF ($ > $7F80)
@@ -988,4 +1032,25 @@ conout_emit_e:
                                             ; loader (D-CONCOL's corpus run, scratchpad/AE_concol_diskcorpus.out)
 
 ; --- pad to a full 16 KB page ($4000-$7FFF) --------------------------------
+; f0_fill -- 🔨 D-COPYSLOW 2.4b-5 S6b (2026-12-01): FCB #0 (dout_slot0) for the file a LOAD / SAVE-family
+; statement just found or made, as the CF-3300 fills it in every one of them (SAVE, SAVE ,A, LOAD, ASCII
+; LOAD, MERGE, BSAVE, BLOAD: scratchpad/AE_bfiles_kind2.out; Joost 2026-12-01 "Yes, match footprint"):
+; dop_fill's drive / name / zeros / RS = 1, and +25 the root index of the entry fat_find /
+; fat_dir_create left in FWR_DIRSEC / DIROFF (dout_dirpos). No reader yet: the size and clusters come
+; with the channel #0 reader / writer (S6c / S6d). Every register kept but AF.
+f0_fill:
+                push    ix
+                push    hl
+                push    de
+                push    bc
+                call    dout_slot0
+                push    hl
+                pop     ix                  ; IX = FCB #0
+                call    dop_fill
+                call    dout_dirpos         ; +25
+                pop     bc
+                pop     de
+                pop     hl
+                pop     ix
+                ret
                 ds      $8000 - $, $00

@@ -26,9 +26,10 @@
 ; +$13, +$16, +$19, +$1C, +$1F boundaries. The `ds` guard is a compile-time
 ; assert that the header above is exactly 16 bytes (pasmo errors if $ > $4010).
                 ds      $4010 - $, $00
-                jp      dskio           ; +$10  sector read/write    ($4010)
+                jp      dskio_ext       ; +$10  sector read/write    ($4010) -- a write invalidates
+                                        ; the FAT image first (D-COPYSLOW step 3 S2, disk/kernel.asm)
                 jp      dskchg_body          ; +$13  disk-change status   ($4013)
-                jp      getdpb          ; +$16  build DPB from BPB   ($4016)
+                jp      gdp_ext         ; +$16  build DPB from BPB   ($4016; the stamp kept: D-DSKCHGTIME)
                 jp      choice          ; +$19  format-choice string ($4019)
                 jp      dskfmt_body          ; +$1C  format disk          ($401C)
                 jp      mtoff           ; +$1F  motors off           ($401F)
@@ -148,16 +149,8 @@ init:
 ; init_p2 -- PHASE 2, entered from the H.RUNC handler `hrunc_h` (disk/kernel.asm, in
 ; the corridor: this region before the $41EF pin has 1 B left).
 init_p2:
-                ; D-FATENG: the FAT engine reads its buffer bases from RAM, so they
-                ; must exist before any FAT call. Inline (11 B) since D-DISKROMHOST:
-                ; the corridor needed fat_bufinit's 13 B for the H.RUNC handler. WBUF
-                ; is SECTOR_BUF + 512 (asserted in disk/disk.asm), hence the two
-                ; `inc h`.
-                ld      hl, SECTOR_BUF
-                ld      (DBUF_PTR), hl
-                inc     h
-                inc     h
-                ld      (MBUF_PTR), hl
+                ; (D-COPYSLOW 2.4a: the DBUF_PTR / MBUF_PTR stores went -- the FAT engine
+                ; addresses SECTOR_BUF / WBUF directly again, and nothing read them.)
 
                 ; --- publish the BDOS entry as an executable JP vector ---------
                 ; $F37D (SYSTEM) is the disk system's BDOS-call jump vector. The
@@ -175,8 +168,8 @@ init_p2:
                 ; FAT; see basic/sysvars.inc), so the JP form is free to install.
                 ld      a, $C3              ; JP opcode
                 ld      (SYSTEM), a
-                ld      hl, F37D_STUB       ; D-BDOSBASIC slice 2: via the page-3 stub
-                ld      (SYSTEM + 1), hl    ; $F37D = C3 <stub lo> <hi> (install_f37d)
+                ld      hl, F37D_DOOR       ; D-COPYSLOW 2.1: the CF-3300's $F331 door
+                ld      (SYSTEM + 1), hl    ; $F37D = JP $F331 (install_f37d lays the CALLF)
                 ; default the settable DTA to the MSX-DOS default ($0080) so a
                 ; SeqRead before any $1A behaves as MSX-DOS does.
                 call    dta_init            ; both DTA cells := $0080 (disk/driver.asm)
@@ -228,20 +221,25 @@ CHPUT           equ     $00A2   ; MSX BIOS: emit the character in A (MSX2 TH)
 BOOT_LOAD       equ     $C000   ; standard boot-sector load address (MSX2 TH ch.3)
 BOOT_ENTRY      equ     $C01E   ; custom-boot-program entry (BOOT_LOAD + $1E)
 ; page-0 RAM-swap scratch (transient, used only during INIT's boot bridge).
-BOOT_SV_A8      equ     $ED6D   ; saved $A8 primary-slot config (1 B)
-BOOT_SV_SEC     equ     $ED6E   ; saved slot secondary ($FFFF) live value (1 B)
+BOOT_SV_A8      equ     $F2F9   ; saved $A8 primary-slot config (1 B)
+BOOT_SV_SEC     equ     $F2FA   ; saved slot secondary ($FFFF) live value (1 B)
 ; $E92C..$E935 held the page-1 CALLF / CALSLT handlers' register stash until
 ; D-TPAP1 (2026-10-23) replaced both with page-3 bridges into the main BIOS; free.
 ; BDOS $27 (Random Block Read) scratch — transient within one RDBLK call. Own-choice
 ; free page-3 RAM after the step-6 block. Only the DOS-boot path (on a real-BIOS host)
 ; calls $27, so this never collides with the zerobas-BASIC host buffers (which use
 ; the standard DSKIO path, not bdos_entry). (disk/PROVENANCE.md §BDOS interface)
-RDBLK_REQ       equ     $ED79   ; records requested (HL on entry) (word)
-RDBLK_RECSIZE   equ     $ED7B   ; record size from FCB+14 (word)
-RDBLK_DONE      equ     $ED7D   ; records delivered so far (word; = HL on return)
-RDBLK_CNT       equ     $ED7F   ; bytes left in the current record (word)
-RDBLK_BUFPOS    equ     $ED81   ; byte offset into SECTOR_BUF (word, 0..512)
-RDBLK_DST       equ     $ED83   ; current DTA write pointer (word; from BDOS_DTA)
+; 🔨 D-COPYSLOW 2.4b-5 S6e (2026-12-01): the RDBLK block ($F2CD-$F2DB) REORDERED so the sequential
+; writer's block (BDOS_WR* / FWR_* + BDOS_DIRSEC / DIROFF, disk/equates.inc) can overlay it -- every cell
+; of both is per call, and no call holds a writer cell and a reader cell live at once (the read-only
+; sweep, scratchpad/copyslow_s6e_overlay.md). DIRSEC / DIROFF lie over DONE / DST, never RECSIZE / CNT /
+; BUFPOS: OPEN FOR INPUT keeps the entry across din_fill, which writes those three (disk/disk.asm asserts).
+RDBLK_RECSIZE   equ     $F2CD   ; record size from FCB+14 (word)
+RDBLK_CNT       equ     $F2CF   ; bytes left in the current record (word)
+RDBLK_BUFPOS    equ     $F2D4   ; byte offset into SECTOR_BUF (word, 0..512)
+RDBLK_REQ       equ     $F2D6   ; records requested (HL on entry) (word)
+RDBLK_DONE      equ     $F2D8   ; records delivered so far (word; = HL on return)
+RDBLK_DST       equ     $F2DA   ; current DTA write pointer (word; from BDOS_DTA)
 ; --- the tokenised-LOAD stream cursor, ALIASED ONTO THE RDBLK SCRATCH ---------
 ; D-DPLPORT (spec-diskcode-eviction.md §6.6f). `basic/fatio-body.inc` is now
 ; assembled into THIS ROM too, and its cursor needs 6 bytes of state that survive
@@ -263,19 +261,26 @@ RDBLK_DST       equ     $ED83   ; current DTA write pointer (word; from BDOS_DTA
 ;
 ; ⚠️ WRITTEN AS ALIASES, NOT LITERALS, so they cannot drift from the cells they
 ; share if the RDBLK block ever moves.
-FREAD_OFF       equ     RDBLK_BUFPOS    ; byte index within FAT_DBUF (0..512) (word)
-FREAD_LEFT      equ     RDBLK_REQ       ; file bytes undelivered (4-byte LE:
-                                        ; RDBLK_REQ + RDBLK_RECSIZE, $E76C..$E76F)
+; 🔨 D-COPYSLOW 2.4b-5 S6e (2026-12-01): per call since S6c (ASCII LOAD / MERGE read through channel #0) --
+; tokenised LOAD and BLOAD use them within their one hook call -- so they take the CF-3300's free kernel
+; working cells $F2E6-$F2EB (between WRBLK_NEXTCLUS and FAT_PARITY: disk/disk.asm asserts). They were
+; $ED79 / $ED81, inside the CF's file-data buffer span. (The aliasing story above is history.)
+FREAD_OFF       equ     $F2EA   ; byte index within FAT_DBUF (0..512) (word)
+FREAD_LEFT      equ     $F2E6   ; file bytes undelivered (4-byte LE) (4 B)
 ; M31 (tier2-m31-rdblk-randrecord-spec.md §3.1): k_47B2's own entry-RR cell, for
 ; the RR := entry-RR + HL write-back to FCB+33..35 at return. A 24-bit FCB field
 ; needs 3 bytes; parked in the last of the $E7E8-$E7FF free tail (now $E57A-$E591,
 ; D-BUFMERGE moved the whole block with its layout; the gap
 ; currently ends at FAT_ALLOCHINT=$E7FB word -> $E7FD-$E7FF free). Per-call
 ; lifetime only (like the other RDBLK_* cells above).
-RDBLK_RRSTART   equ     $ED9C   ; k_47B2 entry RR, FCB+33..35 (24-bit, 3 bytes)
+RDBLK_RRSTART   equ     $F2D1   ; k_47B2 entry RR, FCB+33..35, $F2D1..$F2D3 (S6e: reordered)
 ; page-1 transfer bounce scratch (a3 §8.35; free page-3 RAM after RDBLK_DST)
-P1_DEST         equ     $ED85   ; saved page-1 destination word (dskio bounce path)
+P1_DEST         equ     $F2F7   ; saved page-1 destination word (dskio bounce path)
 P1_BLIT         equ     $EFFE   ; installed blit routine (27 B, D-TPAPTAIL (b); D-IFFREAD2) -- declared
+                                ; D-COPYSLOW 2.2 (2026-11-28): NOT $F24F -- $F24E-$F2B7 is the CF-3300's RET-stub
+                                ; table (RES_STUBS below; the MSX-DOS kernel CALLs ~18 entries in it), which the
+                                ; RAM atlas shows only as INIT writes: rdblk_rt never reached its anchor. Its new
+                                ; home is open (D-COPYSLOW).
                                 ; because the map otherwise DERIVES 54 B, the
                                 ; old blit+bodies size from when they were
                                 ; contiguous, and claims past this 36 B run
@@ -385,8 +390,9 @@ W50A9_RET_HL    equ     $F359   ; HL on return: disk work-area pointer (DRVTBL+$
 ; `F7 <slot> <lo> <hi> C9` (RST 30h inter-slot call; MSX2 TH §2) -- into our own
 ; $4010-region BIOS entries, never the stock's $EF95 kernel bytes. DRV_TRAMP holds
 ; them in reserved page-3 RAM past the $4030 work area (free, gated DOS path only).
-DRV_TRAMP       equ     $ED9F   ; 4 CALLF trampolines, 5 bytes each ($ED9F-$EDB2;
-                                ; was $E800, inside main's FWBUF -- D-BUFMERGE)
+; (DRV_TRAMP -- the 4 CALLF trampolines at $ED9F-$EDB2 -- is GONE, D-COPYSLOW step 2.5 (2026-12-01): on the
+; CF-3300 DRVTBL +5 / +7 / +9 hold its three BUFFER addresses, not driver entries, so nothing calls through
+; them (scratchpad/AE_drvtbl.out); the table is now the CF's on every host, set_ramad.)
 ; Reserved top-of-RAM advertised in DRVTBL+1 (the stock's HIMEM value). NOTE: this is
 ; NOT the kernel-placement lever -- §8.20 ruled out HIMEM, §8.23 ruled out DRVTBL+1,
 ; and §8.24 proved the lever is DRVTBL+3 (the $4030 work-area pointer, GETWRK_AREA
@@ -396,7 +402,8 @@ DOS_RESV_TOP    equ     $DF93   ; top-of-reserved-RAM advertised in DRVTBL+1 (no
 boot_disk:                              ; (the BASENT test is in init, above)
 boot_disk_go:
                 call    boot_rd         ; drive A's sector 0 -> $C000, its signature
-                ret     c               ; no disk / read error -> BASIC
+                jp      c, bd_ask_date  ; no disk / read error -> the DATE, then BASIC (D-NODISKHIMEM:
+                                        ; the CF-3300 and the VG-8020 + NMS 1200 both ask it then)
                 jp      nz, boot_date    ; not a boot disk -> the date, then BASIC
                                         ; (Z: falls into boot_sig_ok, A / F as before)
 boot_sig_ok:
@@ -422,7 +429,7 @@ boot_sig_ok:
                 ; sector PRESERVES IX from $C01E to the MSXDOS.SYS jump (measured), so
                 ; setting it here propagates to entry. $F195 is built by build_resident
                 ; (above, this same INIT) before boot_disk runs.
-                ld      ix, DRVA_DPB    ; IX = $F195 = drive-A DPB the kernel expects
+                ld      ix, (DPBLIST)   ; IX = the drive-A DPB the kernel expects ($F195; D-CLAIM473: $F194 at N = 473)
                 ; --- step 7: CY-set $C01E -- "load the system" -----------------
                 ; A real DOS disk's boot code now loads MSXDOS.SYS at $0100 and JPs
                 ; in (no return). A non-system / data disk's $1E stub (D0 C9) takes
@@ -602,8 +609,7 @@ set_ramad:
                 ; (scratchpad/slotcalls_nowaste.out, scratchpad/masters_cells.out).
                 ; Only the slot byte: the rest of the table points at page-3
                 ; trampolines that are free on the DOS host only.
-                ld      a, (HOOK_SLOT)
-                ld      (DRVTBL), a
+                ; (D-CLAIM473: HOOK_SLOT IS DRVTBL+0 now -- INIT's first store put the slot there)
                 call    install_res_print   ; (D-STROUT, above) -- and D-DRVINT's copy,
                                             ; which needs DRVCNT and DRVTBL+0 set first
                 ld      a, $F9              ; D-SIDES: DSKIO's seating until a disk is
@@ -615,6 +621,8 @@ set_ramad:
                 ld      (DK_FCB_DRV), a     ; power-on RAM until BASIC parses a name; a boot
                                             ; loader that mounts before then must not meet a
                                             ; stray 2 there and wait for a key
+                ld      (IMG_ST), a         ; D-COPYSLOW step 3 S2: no FAT image (power-on RAM) --
+                                            ; before INIT's getdpb, whose mount must not skip
                 ; --- RAMAD: ALWAYS filled (D-RAMAD, 2026-10-21) --------------------
                 ; Both references hold their RAM slot here in plain Disk BASIC, before
                 ; any DOS: the CF-3300 83 83 83 83 (slot 3-0), the VG-8020 + NMS 1200
@@ -652,6 +660,30 @@ sr_store:
                 ld      (RAMAD0 + 1), a     ; page 1
                 ld      (RAMAD0 + 2), a     ; page 2
                 ld      (RAMAD0 + 3), a     ; page 3
+                ; --- the $F348 DRVTBL +1..+15 on EVERY host (D-COPYSLOW step 2.5, 2026-12-01) -----
+                ; It was built only under the $FF gate below (the CF-3300-BIOS host), so on C-BIOS
+                ; +1..+8 / +11..+12 / +15 stayed power-on $C9 (scratchpad/AE_drvtbl.out). The CF's own
+                ; values: +1 the reserved top, +3 the $4030 work area, +5 / +7 / +9 its three buffers
+                ; ($EF95 / $ED95 / $EB95), +11 0, +15 $AA. zerobas keeps no buffer at $EF95 (Joost
+                ; 2026-12-01: "No buffer; BASIC cells there"), so +5 is 0; +7 / +9 are SECTOR_BUF / WBUF
+                ; (+9 is DSKBUF_PTR, H.RUNC sets it to the same WBUF). +13 is ig_dpb's (D-CLAIM473).
+                push    de                  ; D: the $F368 table's gate
+                ld      bc, (CLAIM_D)       ; D-CLAIM473: CLAIM_D IS DRVTBL+3 -- the LDIR below writes it
+                push    bc
+                ld      hl, drvtbl_tmpl
+                ld      de, DRVTBL + 1
+                ld      bc, 12              ; +1..+12 (+13 is the DPB pointer)
+                ldir
+                ld      a, $AA              ; +15 sentinel (the CF-3300's)
+                ld      (DRVTBL + 15), a
+                ; D-DISKROMHOST 4 (d) scheme D: +3 and +1 follow a foreign claim of N bytes, as the
+                ; CF-3300's $F34B does (scratchpad/AE_wasize.md: $DD0E - N).
+                pop     hl                  ; GETWRK_AREA - N
+                ld      (DRVTBL + 3), hl
+                ld      de, DOS_RESV_TOP - GETWRK_AREA
+                add     hl, de
+                ld      (DRVTBL + 1), hl    ; DOS_RESV_TOP - N
+                pop     de
                 ld      a, d
                 or      a
                 ret     nz                  ; the host had RAMAD set: no table (as before)
@@ -685,59 +717,9 @@ bwt_loop:
                 ; Slots 0/1 ($F368 ROM in, $F368+3 RAM in) get their real bodies at
                 ; every DOS entry since D-TPAP1 (install_dos_env): the bodies are DOS-
                 ; only RAM, so until then all seven are wa_stub here.
-                ; fall through to build the $F348 DRVTBL (same $FF gate)
-; build_drvtbl — synthesise the four CALLF trampolines in page-3 RAM, then lay the
-; $F348 DRVTBL pointing at them + our slot + reserved-top + the $4030 work area.
-; Mirrors the disk ROM's own build (§8.22 write-watch: stock builds it from page 1);
-; clean-room — every pointer aims at our own code, the stock $EF95/$DFxx bytes are
-; never read. Runs only under set_ramad's $FF gate (the real-CF-3300 DOS host).
-build_drvtbl:
-                ; --- four CALLF trampolines: F7 <slot> <target-lo> 40 C9 ---------
-                ; D-DISKREREAD (2026-11-26): HL is the RAM destination now (`ld (hl),n`
-                ; for the two constant bytes), DE walks drv_targets -- 3 B.
-                ld      de, drv_targets ; ROM: low byte of each $40xx driver entry
-                ld      hl, DRV_TRAMP   ; RAM: where the stubs are laid
-                ld      b, DRV_NTRAMP
-bdt_tramp:
-                ld      (hl), $F7       ; RST 30h (CALLF) opcode
-                inc     hl
-                ld      a, (HOOK_SLOT)  ; this ROM's slot byte
-                ld      (hl), a
-                inc     hl
-                ld      a, (de)         ; target low byte (e.g. $10 = DSKIO)
-                ld      (hl), a
-                inc     hl
-                ld      (hl), high DSKIO_ENTRY ; $40: all driver entries are in page 1
-                inc     hl
-                ld      (hl), $C9       ; RET
-                inc     hl
-                inc     de
-                djnz    bdt_tramp
-                ; --- the DRVTBL itself at $F348 ---------------------------------
-                ; D-DISKREREAD (2026-11-26): +1..+15 are assembly-time constants, so
-                ; they are one LDIR from drvtbl_tmpl (which follows drv_targets: DE
-                ; already points at it) -- 23 B. +0 (the slot id) is NOT rewritten
-                ; here: set_ramad stored it above the $FF gate and nothing since
-                ; touches it.
-                ex      de, hl                      ; HL = drvtbl_tmpl
-                ld      de, DRVTBL + 1
-                ld      bc, 15
-                ldir
-                ; D-DISKROMHOST 4 (d) scheme D (2026-11-26): +3 and +1 follow a foreign claim of N
-                ; bytes, as the CF-3300's $F34B does (scratchpad/AE_wasize.md: $DD0E - N). +3 is
-                ; $4030's value; +1 the HIMEM MSX-DOS runs with, the same N below DOS_RESV_TOP.
-                ; CLEAN-ROOM: the published DRVTBL words, read as a black box; own code.
-                ld      hl, (CLAIM_D)               ; GETWRK_AREA - N
-                ld      (DRVTBL + 3), hl
-                ld      de, DOS_RESV_TOP - GETWRK_AREA
-                add     hl, de
-                ld      (DRVTBL + 1), hl            ; DOS_RESV_TOP - N
-                ; --- DRVCNT ($F347, M17) + CURDRV ($F247, M18) are now seeded
-                ; UNCONDITIONALLY in the set_ramad prologue (above the $FF gate), because
-                ; MSX-DOS reads them on EVERY host that boots DOS -- including C-BIOS, where
-                ; this gated plumbing is skipped and they used to leak garbage ($F347=$C9
-                ; -> LOGIN $18 = $FF). See the prologue + tier2-cbios-bdos-login-f347.md.
-                ; The kernel's $50D5 SELDSK / $50C4 CURDRV read pins (M17/M18) are unchanged.
+                ; fall through to install the resident routines (same $FF gate)
+; (build_drvtbl -- the four CALLF trampolines and the DRVTBL behind the $FF gate -- is gone: the table is
+; laid above the gate since D-COPYSLOW step 2.5, and the trampolines with it.)
                 ; fall through to install the resident work-area routines (§8.28)
 ; build_resident — install the disk system's resident RAM ROUTINES the kernel CALLs
 ; from fixed work-area addresses (a3 §8.28). After $50A9 the kernel CALLs $F1C9, a
@@ -787,10 +769,12 @@ build_resident:
                 ; DSKIO is already callable here. On a boot-sector read error GETDPB
                 ; returns Cy=1 having written nothing past the id, so a not-ready disk
                 ; cannot leave garbage. Our own code/data; never the stock $F1xx bytes.
-                xor     a
-                ld      (DRVA_DPB), a           ; $F195 +0 = drive-A id ($00)
-                ld      hl, DRVA_DPB            ; GETDPB: HL = DPB base (fills base+1 on)
-                call    getdpb
+                xor     a                       ; A = 0: drive A -- GETDPB's input too (D-CLAIM473: dropping
+                                                ; this `xor a` broke BDOSXE on the CF-3300-BIOS host)
+                ld      hl, (DPBLIST)           ; D-CLAIM473: the DPB's published address ($F195 / $F194)
+                ld      (hl), a                 ; +0 = drive-A id ($00)
+                call    getdpb                  ; GETDPB: HL = DPB base (fills base+1 on)
+                call    nc, dpb_boot_b          ; D-COPYSLOW 2.4b-1b: and drive B's at $F1AA, as the CF-3300
                 ; --- p1_blit: page-3-resident routine for page-1 bounce (§8.35) --------
                 ; Installed into P1_BLIT ($EE40) so dskio can CALL it from page-1 ROM
                 ; while page 1 is temporarily remapped to RAM. Own-choice free page-3
@@ -822,30 +806,20 @@ DRVCNT          equ     $F347   ; DRVTBL-1: logical-drive count ($02); read by $
 CURDRV_CELL     equ     $F247   ; current-drive index ($00=A:); read by $50C4 (M18) (1 B)
 RES_PRINT       equ     $F1C9   ; resident $-string print routine the kernel CALLs (§8.28)
 F365_STUB       equ     $F365   ; fixed disk-work-area slot-read stub (IN A,($A8);RET; M15 §7.1)
-DRV_NTRAMP      equ     4       ; number of CALLF trampolines
-; drv_targets — low byte of each $40xx driver entry the trampolines call. Order
-; matches the stock DRVTBL's non-zero pointer slots (+5/+7/+9/+13): the hot pointer
-; is sector I/O (DSKIO), then DSKCHG/GETDPB, then DSKFMT. (Standard disk-ROM jump
-; table, MSX2 TH; refined by re-trap if a driver pointer's contract differs.)
-drv_targets:
-                db      $10     ; DSKIO  ($4010)
-                db      $13     ; DSKCHG ($4013)
-                db      $16     ; GETDPB ($4016)
-                db      $1C     ; DSKFMT ($401C)
-; drvtbl_tmpl — DRVTBL+1..+15, LDIR'd by build_drvtbl; MUST follow drv_targets.
+; drvtbl_tmpl — DRVTBL+1..+12, LDIR'd by set_ramad (D-COPYSLOW step 2.5: drv_targets and the
+; trampolines it fed are gone).
 drvtbl_tmpl:
                 dw      DOS_RESV_TOP        ; +1  reserved top-of-RAM
                 dw      GETWRK_AREA         ; +3  $4030 work-area pointer
-                dw      DRV_TRAMP + 0       ; +5  DSKIO  trampoline
-                dw      DRV_TRAMP + 5       ; +7  DSKCHG trampoline
-                dw      DRV_TRAMP + 10      ; +9  GETDPB trampoline
+                dw      0                   ; +5  the CF's media-check buffer ($EF95): none here (Joost 2026-12-01)
+                dw      SECTOR_BUF          ; +7  the file-data buffer (the CF's $ED95)
+                dw      WBUF                ; +9  the directory / FAT buffer, $EB95 (= DSKBUF_PTR)
                 dw      0                   ; +11 unused (stock = $0000)
-                dw      DRV_TRAMP + 15      ; +13 DSKFMT trampoline (NOTE: stock +13 =
-                                            ; $F195 = the drive-A DPB pointer, not a
-                                            ; trampoline — §8.22's "driver pointers"
-                                            ; reading of +5/+7/+9/+13 needs revisiting;
-                                            ; but +13 is NOT the IX source, §8.30)
-                db      $AA                 ; +15 sentinel (stock = $AA)
+                ; +13 is NOT copied (D-CLAIM473, 2026-11-27): it is $F355, the drive-A DPB pointer -- the
+                ; stock's +13 = $F195 (this note said so); init_gate's ig_dpb publishes it. It held the
+                ; DSKFMT trampoline here, which the LDIR then wrote over ig_dpb's value, and IX / GETDPB's
+                ; base read the trampoline's address (BDOSXE on the CF-3300-BIOS host). The trampoline
+                ; itself stays installed (DRV_NTRAMP); +15's sentinel is written after the copy.
 ; (wa_stub is page0_ram_out's RET, above.)
 
 ; res_print_tmpl now lives in the free tail (kernel.asm, next to p1_blit_tmpl /

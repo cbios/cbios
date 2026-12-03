@@ -79,18 +79,27 @@ DISK_BUILD      equ     1   ; D-FATENG Option 2: the shared FAT body
     IF FAT_SECPERCLUS < WBUF + 512
                 db      DISK_CELL_BLOCK_OVERRAN_INTO_THE_SHARED_BUFFER
     ENDIF
-    IF SECTOR_BUF + 512 - WBUF
-                db      DISK_SHARED_BUFFERS_ARE_NOT_ADJACENT
+    ; D-COPYSLOW step 2 B4 / B6 (2026-12-01): the CF-3300's two buffers, in its order -- WBUF the directory / FAT
+    ; sector at $EB95, SECTOR_BUF the file data right above it at $ED95 -- clear of the drive-A FAT image span step
+    ; 3 needs ($E595-$EB94), and below P1_BLIT ($EFFE; the B5 cells sit in between, $EF95-$EFEB).
+    IF WBUF - $EB95
+                db      DISK_WBUF_IS_NOT_THE_CF_DIRECTORY_BUFFER
+    ENDIF
+    IF WBUF + 512 - SECTOR_BUF
+                db      DISK_SECTOR_BUF_MUST_FOLLOW_WBUF
     ENDIF
                 ; step 2b (2026-10-13): the cell block lives on the diskless FLOOR,
                 ; under main's TXTMAX_NODISK -- program RAM on a diskless machine,
                 ; where no disk ROM runs -- and so under EVERY basic-core cell. It
                 ; overlapped the persistent DRAW cells until then (D-DSCALEDISK).
-    IF FAT_DEFER + 1 > TXTMAX_NODISK
+    IF RND_HSEC + 2 > TXTMAX_NODISK                 ; (FAT_DEFER / FAT_ALLOCHINT until D-COPYSLOW step 3 S3 / S5)
                 db      DISK_CELL_BLOCK_ABOVE_THE_DISKLESS_CEILING
     ENDIF
-    IF FAT_FCACHE + 1 > TXTMAX_NODISK       ; D-LOADFAT: the cache cell is in the block too
-                db      DISK_CELL_BLOCK_ABOVE_THE_DISKLESS_CEILING
+    ; D-COPYSLOW step 3 S1 (2026-12-01): the FAT image ends where WBUF begins (3 sectors, the CF-3300's span), and
+    ; the cells that left it -- RND_HSEC .. FAT_ALLOCHINT -- sit between the B5 cells and P1_BLIT (asserted below
+    ; the includes, where P1_BLIT is known). (FAT_FCACHE's assert went with the cell.)
+    IF FAT_IMG + 3 * 512 - WBUF
+                db      DISK_FAT_IMAGE_IS_NOT_THREE_SECTORS_BELOW_WBUF
     ENDIF
                 include "init.asm"
                 include "pageenv.asm"
@@ -100,8 +109,27 @@ DISK_BUILD      equ     1   ; D-FATENG Option 2: the shared FAT body
                 include "runtime.asm"
                 ; D-IFFREAD2 (2026-11-14): the two RAM templates that grew by a second
                 ; `ld a,i` -- here, below every label they use (D-PASMO053).
+    IF SECTOR_BUF + 512 > P1_BLIT                       ; D-COPYSLOW step 2 B6: the data buffer ends below the blit
+                db      DISK_SECTOR_BUF_RUNS_INTO_P1_BLIT
+    ENDIF
+    IF (RND_HSEC < FILES_ENTIDX + 1) or (RND_HSEC + 2 > P1_BLIT)  ; D-COPYSLOW step 3 S1: $EFEC..$EFFD
+                db      DISK_FAT_CELLS_OUTSIDE_EFEC_EFFD
+    ENDIF
     IF P1_BLIT + (p1_blit_end - p1_blit_tmpl) > FLD_END ; $EFFE..$F018: FLD_END is at $F019
                 db      DISK_P1_BLIT_OVERRUNS_ITS_RAM_RUN
+    ENDIF
+    ; (FAT_B1 - FAT_B0 = 1, fnc_combine's: gone with both cells, D-COPYSLOW step 3 S1.)
+    IF (BDOS_WRCLUS - RDBLK_RECSIZE) or (BDOS_WRBYTES + 4 - BDOS_DIRSEC)  ; S6e: the writer block over RDBLK's
+                db      DISK_WRITER_BLOCK_MUST_OVERLAY_THE_RDBLK_BLOCK
+    ENDIF
+    IF (BDOS_DIRSEC - RDBLK_DONE) or (BDOS_DIROFF - RDBLK_DST)   ; S6e: never RECSIZE / CNT / BUFPOS (din_fill)
+                db      DISK_DIRSEC_DIROFF_MUST_ALIAS_DONE_DST_ONLY
+    ENDIF
+    IF (RDBLK_DST + 2 - WRBLK_REQ) or (FREAD_LEFT - WRBLK_NEXTCLUS - 2) or (FREAD_OFF + 2 - FAT_PARITY)
+                db      DISK_S6E_CELLS_OVERRUN_THEIR_NEIGHBOURS
+    ENDIF
+    IF WRBLK_RECSEC - WRBLK_REC - 3                     ; COPY_STAMP (= WRBLK_REC) is copy4-written: 4 B
+                db      DISK_WRBLK_RECSEC_MUST_BE_REC_PLUS_3
     ENDIF
     IF BR6_RAM + (br6_end - br6_tmpl) > DOS_RESV_TOP    ; the page-3 bridges' reservation
                 db      DISK_SLOT_BRIDGES_OVERRUN_DOS_RESV_TOP
