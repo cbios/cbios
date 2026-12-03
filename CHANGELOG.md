@@ -8,6 +8,8 @@ date.
 
 ## [Unreleased]
 
+## [0.33] - 2026-12-03
+
 ### Added
 - openMSX configurations with a disk drive: a C-BIOS_*_DISK machine beside each of the 12 others
 
@@ -197,7 +199,8 @@ date.
 
 Older releases are described in `doc/cbios.txt` and `doc/changelog-old.txt`.
 
-[Unreleased]: https://github.com/cbios/cbios/compare/v0.32...master
+[Unreleased]: https://github.com/cbios/cbios/compare/v0.33...master
+[0.33]: https://github.com/cbios/cbios/compare/v0.32...v0.33
 [0.32]: https://github.com/cbios/cbios/compare/v0.31a...v0.32
 [0.31a]: https://github.com/cbios/cbios/compare/v0.31...v0.31a
 [0.31]: https://github.com/cbios/cbios/compare/v0.30...v0.31
