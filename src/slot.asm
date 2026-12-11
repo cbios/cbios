@@ -128,10 +128,18 @@ calslt:
                 pop     af              ; A = slot ID: E000SSPP
                 push    ix
                 pop     hl              ; HL = address to call
-                ld      d,a             ; init D in case call is not made
+                ld      d,a             ; D = slot ID
                 and     a               ; expanded slot?
-                call    m,select_subslot
+                jp      p,calslt_prim
+                ; The frame under the target is the references': 3 words (the
+                ; caller's return, PSL, CLPRIM's call), 7 for an expanded slot.
+                call    select_subslot
                 push    de              ; D = slot ID, E = saved SSL
+                push    de              ; two pad words
+                push    de
+                ld      hl,calslt_restore
+                push    hl
+calslt_prim:
 
 ; Calculate primary slot select value:
                 ld      a,d             ; A = slot ID: E000SSPP
@@ -155,8 +163,6 @@ calslt_sh1:
 calslt_sh2:
 
 ; Select primary slot of target and perform call:
-                ld      hl,calslt_restore
-                push    hl
                 in      a,(PSL_STAT)
                 push    af
                 and     c               ; C = mask (shifted)
@@ -170,6 +176,8 @@ calslt_restore:
 
 ; Restore secondary slot, with interrupts off while page 3 is switched;
 ; afterwards the interrupt state is the target's.
+                pop     de              ; the pad words
+                pop     de
                 pop     de              ; D = slot ID, E = saved SSL
                 ld      a,i             ; P/V: the target's interrupt state
                 jp      pe,calslt_iff

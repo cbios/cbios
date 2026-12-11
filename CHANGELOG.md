@@ -9,6 +9,7 @@ date.
 ## [Unreleased]
 
 ### Fixed
+- CALSLT and CALLF leave 3 words on the stack under the called routine, 7 for an expanded slot, which Disk BASIC's function hooks count on
 - TAPOUT returns with interrupts on or off as they were on entry
 
 ## [0.33] - 2026-12-03
