@@ -68,10 +68,10 @@ MODEL_MSX:      equ     MODEL_SUBROM
 ; $0020 DCOMPR
                 ds      $0020 - $,0
                 ld      a,h
-                cp      d
+                sub     d
                 ret     nz
                 ld      a,l
-                cp      e
+                sub     e
                 ret
 
 ; $0028
