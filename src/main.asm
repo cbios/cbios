@@ -2944,6 +2944,23 @@ KEY_REPEAT:     equ     1
         ENDIF
         ENDIF
 
+; The trap at HL (a TRPTBL entry), when on, had its event: when it is not
+; stopped or in its handler either, BASIC runs the handler (ONGSBF := 1).
+; Changes: AF
+trap_event:
+                ld      a,(hl)
+                rrca
+                ret     nc
+                set     2,(hl)
+                rrca
+                ret     c
+                ld      a,1
+                ld      (ONGSBF),a
+                ret
+
+; TRGFLG's bits of STRIG 0-4, in TRPTBL's order.
+trg_trap:       db      $01,$10,$40,$20,$80
+
 keyint:
                 push    hl
                 push    de
@@ -2965,9 +2982,23 @@ keyint:
                 jp      p,int_end       ; exit if this is not the VDP int
                 call    H_TIMI
 
-                ; TODO: (BASIC related stuff)
-                ;       Check sprite collision
-                ;       Update INTCNT
+                ; BASIC's traps: SPRITE on a collision, INTERVAL when INTCNT,
+                ; counted down every frame, runs out (then it starts again
+                ; from INTVAL).
+                ld      hl,TRPTBL + 11*3
+                ld      a,(STATFL)
+                and     $20
+                call    nz,trap_event
+                ld      hl,(INTCNT)
+                dec     hl
+                ld      a,h
+                or      l
+                jr      nz,int_cnt
+                ld      hl,TRPTBL + 17*3
+                call    trap_event
+                ld      hl,(INTVAL)
+int_cnt:
+                ld      (INTCNT),hl
 
                 ld      hl,(JIFFY)
                 inc     hl
@@ -3016,7 +3047,26 @@ keyint:
                 call    gttrig_space    ; $FF: space pressed, else 0; keeps BC
                 inc     a               ; bit 0: 1 = released
                 or      b
-                ld      (TRGFLG),a
+                ; STRIG 0-4: a trigger pressed now and released at the last
+                ; scan raises its trap.
+                ld      hl,TRGFLG
+                ld      c,(hl)
+                ld      (hl),a
+                cpl
+                and     c
+                ld      c,a             ; C = the triggers just pressed
+                ld      de,trg_trap
+                ld      hl,TRPTBL + 12*3
+                ld      b,5
+int_strig:
+                ld      a,(de)
+                and     c
+                call    nz,trap_event
+                inc     de
+                inc     hl
+                inc     hl
+                inc     hl
+                djnz    int_strig
 
                 call    key_in
                 ; Check whether KEYBUF is empty and if so, decrement REPCNT to
@@ -3180,16 +3230,7 @@ put_key_fnk_run:
                 add     a,(TRPTBL - FNKFLG) & $FF
                 ld      l,a
                 inc     h               ; (always a carry)
-                ; Trap on: the event happened. Its handler not running yet:
-                ; ONGSBF := 1.
-                ld      a,(hl)
-                rrca
-                jr      nc,key_ascii_done
-                set     2,(hl)
-                rrca
-                jr      c,key_ascii_done
-                ld      a,1
-                ld      (ONGSBF),a
+                call    trap_event
                 jr      key_ascii_done
 put_key_fnk_type:
                 add     a,a
