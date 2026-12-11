@@ -8,6 +8,9 @@ date.
 
 ## [Unreleased]
 
+### Fixed
+- TAPOUT returns with interrupts on or off as they were on entry
+
 ## [0.33] - 2026-12-03
 
 ### Added

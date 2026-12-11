@@ -39,8 +39,6 @@ CAS_VERIFY:     equ     128
 
 CASW_1:         equ     $0B             ; PPI bit set/reset: port C bit 5 := 1
 CASW_0:         equ     $0A             ; PPI bit set/reset: port C bit 5 := 0
-BREAKX_ENTRY:   equ     $00B7           ; TAPOUT calls BREAKX through its entry:
-                                        ; the JP there is part of CAS_BYTECOMP
 CASBAUD:        equ     WINWID          ; the write rate for this session, set by
                                         ; TAPOON: 0 = 1200, $FF = 2400 (WINWID is
                                         ; a read cell, idle while writing)
@@ -70,8 +68,8 @@ CAS_LHALF24:    equ     CAS_HHALF       ; 2400 baud, low tone: 1200's high tone
 CAS_DUTY:       equ     5               ; every low half: ret + the caller's call
 CAS_BITCOMP:    equ     13              ; a 1 bit, and the stop bits
 CAS_BITCOMP0:   equ     14              ; a 0 bit
-CAS_BYTECOMP:   equ     CAS_BITCOMP + 8 ; the byte boundary, with TAPOUT's BREAKX
-                                        ; test (113 T: eight iterations)
+CAS_BYTECOMP:   equ     CAS_BITCOMP + 9 ; the byte boundary, with TAPOUT's BREAKX
+                                        ; test (123 T: nine iterations)
 CAS_STARTCOMP:  equ     12              ; the start bit: TAPOUT's way to bit 0
 CAS_LEADCOMP:   equ     23              ; the leader's end: a byte boundary's tail
                                         ; plus TAPOON's own exit and its caller
@@ -470,16 +468,19 @@ tapoon_emit:
 ; Remark   : A start bit (0), 8 data bits LSB first and 2 stop bits (1); a 0
 ;            is one cycle of the low tone, a 1 two cycles of the high tone.
 ;            CTRL+STOP is tested before each byte, as on the VG-8020; STOP
-;            alone does not break.
+;            alone does not break. Returns with interrupts on or off as on
+;            entry.
 tapout:
+                ld      l,a             ; the byte
+                call    breakx          ; C: CTRL+STOP
+                ret     c
+                ld      a,i             ; P/V: interrupts on; C clear (BREAKX)
                 di
                 push    af
-                call    BREAKX_ENTRY    ; C: CTRL+STOP
-                jr      c,tapout_brk
                 call    cas_long        ; the start bit: a 0
                 ld      e,CAS_STARTCOMP
                 call    cas_cycle_last
-                pop     af
+                ld      a,l
                 ld      b,8
 tapout_bit:
                 rra                     ; the next bit -> C
@@ -507,10 +508,9 @@ tapout_next:
                 ; end and the next TAPOUT's start up to its first cycle.
                 ld      e,CAS_BYTECOMP
                 call    cas_cycle_last
-                or      a               ; C clear
-                ret
-tapout_brk:
-                pop     de              ; the byte, not written (C kept)
+                pop     af              ; C clear
+                ret     po
+                ei
                 ret
 
 ;--------------------------------
