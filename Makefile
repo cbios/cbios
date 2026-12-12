@@ -146,7 +146,9 @@ dist: all
 		&& shasum -a1 $(ROMS_FULLPATH) | sed -nf tools/subst_sha1.sed > $$SCRIPT \
 		&& sed -i'~' -f $$SCRIPT \
 			derived/dist/$(PACKAGE_FULL)/configs/openMSX/*.xml \
-		&& rm $$SCRIPT derived/dist/$(PACKAGE_FULL)/configs/openMSX/*~
+			derived/dist/$(PACKAGE_FULL)/configs/openMSX/extensions/*.xml \
+		&& rm $$SCRIPT derived/dist/$(PACKAGE_FULL)/configs/openMSX/*~ \
+			derived/dist/$(PACKAGE_FULL)/configs/openMSX/extensions/*~
 	@mkdir -p derived/dist/$(PACKAGE_FULL)/roms
 	@cp $(ROMS_FULLPATH) derived/dist/$(PACKAGE_FULL)/roms
 	@cd derived/dist ; zip -9 -X -D -r $(PACKAGE_FULL).zip $(PACKAGE_FULL)

@@ -9,6 +9,7 @@ date.
 ## [Unreleased]
 
 ### Added
+- openMSX extension C-BIOS_Disk: C-BIOS's disk ROM as a disk drive cartridge for any machine: MSX-DOS 1, and Disk BASIC on a machine with MSX BASIC
 - The interrupt routine raises BASIC's SPRITE, INTERVAL and STRIG traps, and counts INTCNT down every frame
 
 ### Changed
