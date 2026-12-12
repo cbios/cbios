@@ -8,6 +8,8 @@ date.
 
 ## [Unreleased]
 
+## [0.34] - 2026-12-12
+
 ### Added
 - openMSX extension C-BIOS_Disk: C-BIOS's disk ROM as a disk drive cartridge for any machine: MSX-DOS 1, and Disk BASIC on a machine with MSX BASIC
 - The interrupt routine raises BASIC's SPRITE, INTERVAL and STRIG traps, and counts INTCNT down every frame
@@ -211,7 +213,8 @@ date.
 
 Older releases are described in `doc/cbios.txt` and `doc/changelog-old.txt`.
 
-[Unreleased]: https://github.com/cbios/cbios/compare/v0.33...master
+[Unreleased]: https://github.com/cbios/cbios/compare/v0.34...master
+[0.34]: https://github.com/cbios/cbios/compare/v0.33...v0.34
 [0.33]: https://github.com/cbios/cbios/compare/v0.32...v0.33
 [0.32]: https://github.com/cbios/cbios/compare/v0.31a...v0.32
 [0.31a]: https://github.com/cbios/cbios/compare/v0.31...v0.31a
