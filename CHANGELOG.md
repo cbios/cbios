@@ -18,6 +18,7 @@ date.
 - cbios_disk.rom is zerobas tag cbios-disk-rom-4: the drive motor stays on between disk accesses and stops 2 s after the last one, instead of stopping after every access
 
 ### Fixed
+- The sub-ROM's DCOMPR returned A from CP instead of the difference, unlike the main ROM's
 - A 32 KB COPY from a disk whose interface sits in a non-expanded slot wrote 16 KB wrong (cbios-disk-rom-4)
 - CALSLT and CALLF leave 3 words on the stack under the called routine, 7 for an expanded slot, which Disk BASIC's function hooks count on
 - TAPOUT returns with interrupts on or off as they were on entry
