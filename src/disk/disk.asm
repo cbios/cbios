@@ -3,15 +3,17 @@
 
 ; zerobas-disk — disk.asm
 ; ===========================================================================
-; A clean-room MSX1 disk-interface ROM. Standalone 16 KB ROM that lives in an
-; internal expansion slot (slot 3-1, page 1, $4000-$7FFF) on a built-in-disk
-; MSX1. See README.md and disk/PROVENANCE.md.
+; A clean-room MSX1 disk-interface ROM: one 16 KB image assembled at
+; $4000-$7FFF (page 1) and padded to a full page. It is built for an MSX1 with a
+; built-in disk interface (the target machines carry it in an internal
+; expansion slot); INIT learns its slot from the BIOS scan, not from a
+; constant. See README.md and zerobas's disk/PROVENANCE.md.
 ;
 ; CLEAN-ROOM DISCIPLINE: every constant, address, and algorithm here traces to
 ; an allowed source (MSX2 Technical Handbook, the FDC datasheet, Microsoft FAT
 ; spec, ECMA-107, openMSX/C-BIOS sources, or this project's own black-box
 ; oracle observations). Nothing is derived from any disk-ROM or MSX-BASIC
-; disassembly. See disk/PROVENANCE.md.
+; disassembly. See zerobas's disk/PROVENANCE.md.
 ;
 ; FDC NOTE: the CF-3300's actual FDC is the Fujitsu MB8877A; it is WD179x-family
 ; compatible, so the WD2793 datasheet is a faithful compatible-family reference
@@ -19,29 +21,38 @@
 ; byte-identical to the real CF-3300). openMSX models this FDC as a WD2793.
 ; "WD2793" below refers to that compatible interface, not a different chip.
 ;
-; Runtime model: this is an "AB" disk-interface ROM. At boot the BIOS finds the
-; header at $4000 and calls INIT, which (1) installs the standard HPHYD ($FFA7)
-; -> DSKIO ($4010) inter-slot hook so a real MSX-BASIC / MSX-DOS host can drive
-; us via PHYDIO (the Phase-1.5 PROVIDER surface), and (2) publishes the BDOS
-; entry point via the SYSTEM ($F37D) sysvar (and seeds the default DTA), then
-; returns. (Since D-DISKROMHOST INIT only claims HIMEM and the hooks -- (1), and
-; H.RUNC; (2), the rest of the set-up and the DOS boot run from the host's first
-; H.RUNC call, as on a stock disk ROM -- disk/init.asm.) zerobas-BASIC itself reaches the file layer
-; through that SYSTEM-vector BDOS entry across slots with CALSLT (the internal
-; path) — NOT through the H.* / HPHYD chain; HPHYD exists for FOREIGN hosts. The
-; disk subsystem reaches the physical driver through the six fixed-offset entry
-; points at $4010..$401F.
+; Runtime model: an "AB" ROM that serves two kinds of caller.
 ;
-; STATUS: INIT installs the HPHYD->DSKIO hook (provider direction) and publishes
-; the BDOS entry + DTA default (internal direction). The FDC driver is
-; implemented (WD2793, National memory-mapped register map, polled sector read
-; AND polled sector write — physical write primitive). The FAT12 read layer is
-; implemented (BPB parse, cluster-
-; chain walk, root-directory 8.3 search, sequential file-sector read) as
-; internal helpers. The BDOS/FCB layer is implemented (bdos_entry dispatches
-; Open $0F / Sequential Read $14 / Close $10 on top of the FAT12 helpers); it is
-; reached through the SYSTEM vector and is the bridge zerobas's BLOAD path
-; calls. GETDPB ($4016) is REAL: it builds a Drive Parameter Block from the
+;   Provider face. A host MSX-BASIC or MSX-DOS finds the standard disk-ROM
+;   entries: six jumps at $4010..$401F (DSKIO, DSKCHG, GETDPB, CHOICE, DSKFMT,
+;   MTOFF), BASENT at $4022, FORMAT at $4025, and the kernel entries MSX-DOS
+;   calls at $402D and $4030. The ROM also installs the standard HPHYD hook
+;   (HPHYD -> DSKIO) so a foreign host can drive the sector engine, and it
+;   supplies the MSX-DOS-1 kernel entry addresses a booted MSXDOS.SYS expects.
+;
+;   Host face. zerobas-BASIC reaches the file layer through the BDOS entry
+;   behind the SYSTEM vector ($F37D), called across slots with CALSLT -- not
+;   through the H.* / HPHYD chain. This ROM also claims the BASIC-extension
+;   hooks (install_basic_hooks, disk/kernel.asm) so the disk statements and
+;   functions (FILES, KILL, NAME, COPY, FIELD, LSET/RSET, DSKF, DSKI$/DSKO$,
+;   MKI$/CVI and friends, file channels, CALL FORMAT, CALL SYSTEM, the disk
+;   error texts) run from here.
+;
+; INIT is init_gate (disk/kernel.asm): SHIFT held at power-on keeps the ROM out.
+; Otherwise INIT is the first of two phases: it records the slot byte the scan
+; passes in A, lowers HIMEM, claims the hooks (including H.RUNC) and returns.
+; The second phase, init_p2 (disk/init.asm), runs from the host's first H.RUNC
+; call: it publishes the BDOS entry at SYSTEM, seeds the DTA, fills the RAM-slot
+; and drive tables, and runs the DOS-boot bridge.
+;
+; Contents, by layer: the WD2793 FDC driver (National memory-mapped registers,
+; polled sector read and write); the FAT12 layer (geometry from the media
+; byte / BPB, cluster chains, root-directory search and update, allocation,
+; write-back through a RAM image of the FAT); the BDOS/FCB layer (dispatch
+; table bdos_tab: open, close, create, delete, rename, sequential, random and
+; block I/O, directory search, date and console functions); the BASIC hook
+; bodies; and the page-0 environment, RAM templates and bridges the MSX-DOS
+; boot path needs. GETDPB ($4016) is REAL: it builds a Drive Parameter Block from the
 ; on-disk BPB for a foreign host (provider direction), field-for-field confirmed
 ; against a black-box CF-3300 GETDPB trace (see getdpb / disk/PROVENANCE.md §DPB).
 ; End-to-end disk I/O is implemented and the read + BDOS paths are differentially
@@ -63,13 +74,10 @@ DISK_BUILD      equ     1   ; D-FATENG Option 2: the shared FAT body
                 ; shift cannot leave us calling stale addresses; `make
                 ; diskrom-abi-check` is the standing assert.
                 include "basic-resident-abi.inc"
-                ; D-BUFMERGE: ONE shared buffer pair (Joost, 2026-09-24). The two
-                ; maps are separate assembly units, so the equality is asserted
-                ; here, where both names are in scope; the cell block moved out of
-                ; the buffers must also stay clear of them. D-FATFLOOR put the
-                ; buffers at the diskless floor and the cells ABOVE them, so the
-                ; old `MBUF_PTR + 2 > SECTOR_BUF` (cells below) became the wrong
-                ; test: the block runs FAT_SECPERCLUS (its lowest cell) .. MBUF_PTR.
+                ; Both ROMs share one buffer pair. The two maps are separate assembly
+                ; units, so the equality is asserted here, where both names are in
+                ; scope. The cell block sits above the buffers, from FAT_SECPERCLUS
+                ; (its lowest cell) up, and must stay clear of them.
     IF SECTOR_BUF - FSECTOR_BUF
                 db      DISK_SECTOR_BUF_IS_NOT_MAIN_FSECTOR_BUF
     ENDIF
@@ -79,9 +87,9 @@ DISK_BUILD      equ     1   ; D-FATENG Option 2: the shared FAT body
     IF FAT_SECPERCLUS < WBUF + 512
                 db      DISK_CELL_BLOCK_OVERRAN_INTO_THE_SHARED_BUFFER
     ENDIF
-    ; D-COPYSLOW step 2 B4 / B6 (2026-12-01): the CF-3300's two buffers, in its order -- WBUF the directory / FAT
-    ; sector at $EB95, SECTOR_BUF the file data right above it at $ED95 -- clear of the drive-A FAT image span step
-    ; 3 needs ($E595-$EB94), and below P1_BLIT ($EFFE; the B5 cells sit in between, $EF95-$EFEB).
+    ; The CF-3300's two buffers, in its order: WBUF the directory / FAT sector at $EB95, SECTOR_BUF the file
+    ; data right above it at $ED95. Both sit clear of drive A's FAT image (FAT_IMG, $E595-$EB94) and below
+    ; P1_BLIT ($EFFE; other cells sit in between, $EF95-$EFEB).
     IF WBUF - $EB95
                 db      DISK_WBUF_IS_NOT_THE_CF_DIRECTORY_BUFFER
     ENDIF
@@ -105,18 +113,50 @@ DISK_BUILD      equ     1   ; D-FATENG Option 2: the shared FAT body
                 include "pageenv.asm"
                 include "driver.asm"
                 include "fat.asm"
+    ; The kernel, in ROM address order: a routine sits where its bytes fit around the pinned entries, so
+    ; one topic can span several files. Where each topic lives:
+    ;   MSX-DOS kernel entries at fixed addresses   kernel, kernel-console, kernel-date, kernel-errtext
+    ;   BDOS functions                              kernel, kernel-console, kernel-wrblk, kernel-rdblk,
+    ;                                               kernel-dirsearch
+    ;   date and time                               kernel-date, kernel-chanrand, kernel-dskfmt
+    ;   BASIC disk hooks and the hook table         kernel-console, kernel-date, kernel-rdblk, kernel-hooks,
+    ;                                               kernel-filecmd, kernel-basent, kernel-errtext
+    ;   OUTPUT / INPUT channels                     kernel-chanout
+    ;   RANDOM channels and the record engine       kernel-chanrand, kernel-basent, kernel-date,
+    ;                                               kernel-filecmd, kernel-errtext
+    ;   start-up (INIT, H.RUNC, BASENT)             kernel-basent, kernel-hooks, kernel-errtext
+    ;   formatting (DSKFMT, CALL FORMAT)            kernel-dskfmt, kernel-basent
+    ;   shared FAT engine bodies (basic/*.inc)      kernel-hooks
                 include "kernel.asm"
+                include "kernel-console.asm"
+                include "kernel-date.asm"
+                include "kernel-chanout.asm"
+                include "kernel-chanrand.asm"
+                include "kernel-basent.asm"
+                include "kernel-wrblk.asm"
+                include "kernel-rdblk.asm"
+                include "kernel-hooks.asm"
+                include "kernel-filecmd.asm"
+                include "kernel-dskfmt.asm"
+                include "kernel-errtext.asm"
+                include "kernel-binio.asm"
+                include "kernel-dirsearch.asm"
                 include "runtime.asm"
                 ; D-IFFREAD2 (2026-11-14): the two RAM templates that grew by a second
                 ; `ld a,i` -- here, below every label they use (D-PASMO053).
-    IF SECTOR_BUF + 512 > P1_BLIT                       ; D-COPYSLOW step 2 B6: the data buffer ends below the blit
-                db      DISK_SECTOR_BUF_RUNS_INTO_P1_BLIT
+    IF (P1_BLIT < RES_PRINT + 13) or (P1_BLIT + (p1_blit_end - p1_blit_tmpl) > $F22C)  ; $F1D6-$F22B, nothing else's
+                db      DISK_P1_BLIT_OUTSIDE_ITS_FIXED_AREA_RUN
     ENDIF
-    IF (RND_HSEC < FILES_ENTIDX + 1) or (RND_HSEC + 2 > P1_BLIT)  ; D-COPYSLOW step 3 S1: $EFEC..$EFFD
-                db      DISK_FAT_CELLS_OUTSIDE_EFEC_EFFD
+    IF XFER + (xb_end - xb_blk) > $F155                 ; the transfer block within its declared $F0C5..$F154
+                db      DISK_XFER_BLOCK_PAST_F154
     ENDIF
-    IF P1_BLIT + (p1_blit_end - p1_blit_tmpl) > FLD_END ; $EFFE..$F018: FLD_END is at $F019
-                db      DISK_P1_BLIT_OVERRUNS_ITS_RAM_RUN
+    ; RND_HSEC is read by every read_sector, under MSX-DOS too: the block copied over it made the next read write
+    ; FAT_MBUF to a garbage sector.
+    IF RND_HSEC + 2 > XFER && RND_HSEC < XFER + (xb_end - xb_blk)
+                db      DISK_XFER_BLOCK_OVER_RND_HSEC
+    ENDIF
+    IF (DBUF_DIRTY < $F1AA + 19) or (DBUF_DIRTY + 2 > MOTOR_CNT)  ; past drive B's DPB, below the motor count
+                db      DISK_DBUF_DIRTY_OUTSIDE_F1BD_F1BE
     ENDIF
     ; (FAT_B1 - FAT_B0 = 1, fnc_combine's: gone with both cells, D-COPYSLOW step 3 S1.)
     IF (BDOS_WRCLUS - RDBLK_RECSIZE) or (BDOS_WRBYTES + 4 - BDOS_DIRSEC)  ; S6e: the writer block over RDBLK's
