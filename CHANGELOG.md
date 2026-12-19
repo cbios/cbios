@@ -11,6 +11,9 @@ date.
 ### Changed
 - cbios_disk.rom is zerobas tag cbios-disk-rom-5: MSX-DOS writes runs of sectors at once, keeps its last sector and the root sector between calls, and gains console, FCB and disk-error fixes
 
+### Fixed
+- CHGET showed no cursor while it waited with CSRSW = 0, so MSX-DOS's prompts had none
+
 ## [0.34] - 2026-12-12
 
 ### Added

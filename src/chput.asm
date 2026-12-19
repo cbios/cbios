@@ -512,6 +512,7 @@ chput_remove_cursor:
                 ld      a,(CSRSW)               ; Cursor visible?
                 cp      1
                 ret     nz
+chput_undraw_cursor:
                 ld      a,(SCRMOD)              ; Are we in text mode?
                 cp      2
                 ret     nc
@@ -526,6 +527,7 @@ chput_restore_cursor:
                 ld      a,(CSRSW)               ; Cursor visible?
                 cp      1
                 ret     nz
+chput_draw_cursor:
                 ld      a,(SCRMOD)
                 cp      2
                 ret     nc

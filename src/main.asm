@@ -1950,8 +1950,20 @@ chget_wait:
                 ld      de,(PUTPNT)
                 rst     $20
                 jr      nz,chget_char
+                ; Waiting: with CSRSW = 0 the cursor shows, with 1 CHPUT's does.
+                push    bc
+                ld      a,(CSRSW)
+                or      a
+                push    af
+                call    z,chput_draw_cursor
+chget_halt:
                 ei
                 halt
+                call    chsns
+                jr      z,chget_halt
+                pop     af
+                call    z,chput_undraw_cursor
+                pop     bc
                 jr      chget_wait
 chget_char:
                 ld      d,(hl)          ; HL = (GETPNT); the code waits in D
