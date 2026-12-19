@@ -16,7 +16,7 @@ widen_fac_to equ 038F5H
 round_single_and_pack equ 03575H
 round_and_finalize equ 03525H
 pu_deref_body equ 02C55H
-subrom_call equ 03C23H
+subrom_call equ 03C24H
 ARGA equ 0F806H   ; operand A / working result, FPNUM record (18)
 ZB_HOST equ 0FD09H   ; (2 B) ZB_HOST_SIG while zerobas BASIC hosts the disk ROM: slot 0's own SLTWRK
 ZB_HOST_SIG equ 0425AH   ; NOT-A-CELL: "ZB", little-endian
@@ -52,7 +52,7 @@ ENDPTR equ 0F7BEH   ; final load address  (2 bytes) -- SWPTMP+2
 BL_OFS equ 0F69FH   ; 2 B: main -> tenant, BLOAD's offset (0 = none) -- the reference's TEMP8
 COPY_SRC equ 0EFD5H   ; DISK-ONLY: the source's 11-byte 8.3 name field
 COPY_CLUS equ 0EFE0H   ; DISK-ONLY: the source's first cluster (word)
-COPY_LEFT equ 0EFE2H   ; DISK-ONLY: bytes still to copy (4-byte LE)
+COPY_LEFT equ 0EFE2H   ; DISK-ONLY: bytes still to copy (3-byte LE; a floppy file is under 16 MB)
 FILES_ENTIDX equ 0EFEBH   ; DISK-ONLY: FILES: dir entry index 0..15 within a sector (1)
 LPTPOS equ 0F415H   ; printer head column, 0-based (1)
 FCH_ACTIVE equ 0F733H   ; channel live in the engine globals, 0 = none (1)
@@ -60,7 +60,6 @@ FCH_MODES equ 0F71CH   ; 16 B ($F71C..$F72B)
 FCH_CEIL equ 0000FH   ; the reference's MEASURED ceiling (exactly 15)
 LPT_MODE equ 00005H   ; FCH_MODES value: channel open to the LPT: printer device
 DOUT_MODE equ 00003H   ; FCH_MODES value: disk OUTPUT through disk.rom's FCB
-DOUT_BLK equ 00025H   ; its row: +0..36 the FCB, +37..38 the channel's
 FCH_RECMAX equ 00100H   ; the largest record (the OPEN LEN= domain is 1..256)
 DOUT_FLG equ 00027H   ; 265 B block, +39 flags (DOUT_RFULL / DOUT_DEAD)
 DOUT_RFULL equ 00000H   ; bit: the record is full and not yet written
@@ -93,7 +92,7 @@ SUBROM_IDX_FORMAT equ 0000AH   ; format_tenant (sub/format.asm): CALL FORMAT's s
 fname_expr equ 06D20H
 pdfcb_resume equ 06D19H
 parse_disk_fcb equ 0668BH
-eval equ 04A89H
+eval equ 04A76H
 fch_check equ 06F83H
 fch_mode_class equ 06C25H
 tgt_store_desc equ 05BAEH
@@ -103,7 +102,7 @@ tgt_parse_req equ 052A9H
 tgt_desc equ 0477DH
 skip_eq equ 0426BH
 req_operand equ 04138H
-str_eval equ 048EFH
+str_eval equ 048DCH
 type_mismatch_error equ 04296H
 stmt_error equ 04288H
 fch_ctx_addr equ 06F08H

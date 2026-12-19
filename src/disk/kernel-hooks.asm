@@ -6,21 +6,22 @@
 ; or a black-box oracle probe; nothing is derived from disassembly. See zerobas's disk/PROVENANCE.md.
 
 ; --- layout_rebuild: HIMEM := HL, and MS-BASIC's layout under it ---
-; Cells: MSX2 TH work-area map. Own code; the values are measured (oracle: scratchpad/AE_diskhost2_ref.out;
+; Cells: MSX2 TH work-area map. Own code; the values are measured (oracle: evidence/AE_diskhost2_ref.out;
 ; disk/docs/overview/boot-and-init.md, "INIT"). The file area sits on top: FCB #1 at HIMEM - 265, FCB #0 at
 ; HIMEM - $212, the pointer table FILTAB = FCB #0 - 4 holding the two, NULBUF = FCB #0 + 9; then
 ; MEMSIZ = FILTAB - 2, STKTOP = MEMSIZ - 200, SAVSTK = STKTOP - 2. FRETOP is left alone (BASIC's next
 ; CLEAR sets it); MAXFILES is 1. The main ROM recomputes the same cells at its next clear_vars, so this
 ; only moves a foreign MS-BASIC host's layout.
 ; in:  HL = HIMEM - GETWRK_AREA. The HIMEM stored is HL + CLAIM_D (= GETWRK_AREA - N), so every claim
-;      step lands N below the constant, as both references do (scratchpad/AE_wasize.md).
+;      step lands N below the constant, as both references do (evidence/AE_wasize.md).
 ; out: DE = FCB #1. FCB #0's mode byte is 0: MS-BASIC's start-up closes a non-0 one
-;      (scratchpad/AE_bootgap_vg.out). Clobbers F, BC, DE, HL; A is kept.
+;      (evidence/AE_bootgap_vg.out). Clobbers F, BC, DE, HL; A is kept.
 ; CLEAN-ROOM: HIMEM and the MS-BASIC layout cells (MSX2 TH work area), measured as a black box.
 ; Evidence: disk/docs/overview/basic-hooks.md.
 layout_rebuild:
                 ld      de, (CLAIM_D)
                 add     hl, de              ; the HIMEM of this claim step, N below the constant
+lr_abs:
                 ld      (HIMEM), hl
                 ld      bc, 9               ; (B = 0: FCB #0's mode below)
                 ld      de, -265
@@ -51,7 +52,7 @@ layout_rebuild:
 
 ; --- sltwrk_pub: our SLTWRK entry, then INIT ---
 ; CLEAN-ROOM: SLTWRK ($FD09, MSX2 TH work area: 2 B per primary x secondary slot x page) and the value
-; the references keep in their own page-1 entry, read as RAM cells only (scratchpad/AE_wasize_ref.out,
+; the references keep in their own page-1 entry, read as RAM cells only (evidence/AE_wasize_ref.out,
 ; AE_wasize_claimN.out): the CF-3300 $F1BF - N, written at its INIT (already there at its first H.RUNC).
 ; In: HL = CLAIM_D (GETWRK_AREA - N), the INIT's AF on the stack (A = our slot byte, F000SSPP).
 sltwrk_pub:
@@ -102,12 +103,12 @@ init:
 ; open, DSKI$ would read a raw sector over the channel's staged data and DSKO$ would write the channel's data over whatever
 ; sector it is given (DSKO$ 0,0 wrote the open file's records over sector 0). This is the reference's own geometry: the
 ; CF-3300 answers the same cell with $EB95, its directory/raw sector buffer, disjoint from its file-data buffer at $ED95
-; (scratchpad/refbuf_*.out); FWBUF is our directory/metadata buffer. Nothing pins the value: every probe and gate row
+; (evidence/refbuf_*.out); FWBUF is our directory/metadata buffer. Nothing pins the value: every probe and gate row
 ; reaches the buffer through `PEEK(&HF351)+256*PEEK(&HF352)`, the MSX idiom. The buffer stays volatile across a later disk
 ; operation (a re-stage may re-read the FAT through FWBUF), as the reference's raw buffer is across directory work.
 install_basic_hooks:
                 ; The claim is in two steps, as the stock disk ROMs make it, and each step rebuilds MS-BASIC's layout under the new HIMEM
-                ; (layout_rebuild). Measured black box (scratchpad/diskhost2_ref.py -> AE_diskhost2_ref.out): the CF-3300's INIT
+                ; (layout_rebuild). Measured black box (evidence/diskhost2_ref.py -> AE_diskhost2_ref.out): the CF-3300's INIT
                 ; lowers HIMEM $F380 -> $F195 (the VG-8020 + HBD-F1's $F196) and its H.RUNC handler to $DF93 (/ $DF94), and both rewrite
                 ; MEMSIZ / STKTOP / SAVSTK / FILTAB + its table / NULBUF by MS-BASIC's rule at each step. This INIT step reserves our
                 ; cells from INIT_HIMEM up (DRVA_DPB $F195 is the lowest); hrunc_h makes the second, to the CF-3300's $DE77 (CTRL held:
@@ -115,7 +116,7 @@ install_basic_hooks:
                 ; GETWRK_AREA; layout_rebuild adds CLAIM_D (= GETWRK_AREA - N).
                 ; set_ramad (the drive count, DRVINT $FB21, DSKIO's seating, the RAMAD / DRVTBL cells) runs here in phase 1 too: C-BIOS
                 ; calls H.STKE before H.RUNC, and a cartridge whose INIT points H.STKE at its own code found DRVINT 0 / 0 (no disk) where
-                ; the CF-3300's disk ROM under the same C-BIOS has 2 / $87 (scratchpad/stkedrv_before.out). init_p2 still calls it on
+                ; the CF-3300's disk ROM under the same C-BIOS has 2 / $87 (evidence/stkedrv_before.out). init_p2 still calls it on
                 ; the first H.RUNC.
                 call    set_ramad
                 ld      hl, INIT_HIMEM - GETWRK_AREA
@@ -159,7 +160,7 @@ ibh_lp:
 ; (fdc_prep); each interrupt counts it down, and the one that reaches 0 turns the motor off (mtoff), one write,
 ; as the CF-3300 does 2.0 s after its last command. Then whatever held H.TIMI before this ROM claimed it runs
 ; (TIMI_SAVE), with A and every register as the interrupt passed them.
-; Evidence: scratchpad/AE_motorram.out.
+; Evidence: evidence/AE_motorram.out.
 ms_timi:
                 push    af
                 push    hl
@@ -202,114 +203,130 @@ st_de:
                 ; resolves any path containing "/" from the repo root, so a "../" path would silently drop
                 ; the body from the disk closure.
                 include "basic/fat-prim-body.inc"
-                ; --- fat_delete, for the KILL loop below ----------------
-                ; (disk/docs/overview/fat-engine.md) Its callees (fat_mount, fat_find, fat_next_cluster, fat_write_fat_entry,
-                ; read_sector, fatprim_write_sector) are all in the block above.
+                ; --- the chain freer: ff_free, ffr_first, fat_free_chain -------
+                ; (disk/docs/overview/fat-engine.md) Its callees (fat_find, fat_next_cluster, fwfe_zero) are in
+                ; the block above.
                 include "basic/fat-delete-body.inc"
 
-                ; --- the FAT STREAM layer, the primitives' caller ----
-                ; (disk/docs/overview/fat-engine.md) The tokenised LOAD loop calls fat_io_getbyte once per
-                ; byte, and an inter-slot crossing per byte costs 1.72x the whole load, so the stream layer
-                ; is assembled here too. It names FAT_DBUF, the buffer this ROM fills, never FSECTOR_BUF
-                ; (disk/docs/overview/fat-engine.md). Its 6 bytes of cursor state are FREAD_OFF/FREAD_LEFT, aliased onto the RDBLK
-                ; scratch in init.asm (disk/docs/overview/ram-sharing.md).
-                include "basic/fatio-body.inc"
-
-; ms_bins -- H.BINS, SAVE tokenised. Contract: disk/docs/hooks/H.BINS.md. The file is $FF, then the text from
-; TXTTAB up to VARTAB (its $0000 end link included). HL kept.
-ms_bins:
-                ei
-                push    hl
-                ld      hl,(PTRFIL)
-                call    ms_row
-                ld      a,$FF               ; the tokenised file's marker
-                ld      hl,(TXTTAB)
-msb_lp:
-                push    hl
-                call    dout_put
-                pop     hl
-                ld      de,(VARTAB)
-                or      a
-                sbc     hl,de
-                add     hl,de
-                ld      a,(hl)
-                inc     hl
-                jr      c,msb_lp
-                call    msc_fin
-                call    ms_close
-                pop     hl
-                jp      ms_iy2              ; BASIC's return word: past its own code for a device it lacks
-
-; ms_binl -- H.BINL: LOAD of a tokenised file, after ms_nulo opened it (DISK_FCB_NAME; +7 = $80 sent BASIC
-; here). The program goes to TXTTAB and VARTAB := its end, then the statement ends through a direct-mode
+; ms_binl -- H.BINL: LOAD of a tokenised file, after ms_nulo opened it (its row's FCB, record size 1; +7 = $80
+; sent BASIC here). The program goes to TXTTAB and VARTAB := its end, then the statement ends through a direct-mode
 ; line (hd_line): `:CLEAR` for LOAD (FILNAM+0 = 0), `:RUN` for LOAD ,R (FILNAM+0 = $FF). Why not the
 ; reference's return for `,R`: disk/docs/hooks/H.BINL.md, Differences.
-; The bytes come through the FAT stream (fat_io_find from the start, then the marker), as the sectors
-; land in place in hdl_direct: the loop that keeps the load at the CF-3300's speed.
+; As the CF-3300's Disk BASIC reads it: past the $FF marker, ONE RDBLK of the rest straight into TXTTAB
+; (evidence/AE_loadregs.out); RDBLK reads its whole sectors in place, several to a DSKIO call. A file that does
+; not end below STKTOP is Out of memory and nothing is read; a failed read is its disk error.
 ms_binl:
-                ei                          ; the hook arrives DI; the load runs unmasked between sectors
+                ei                          ; the hook arrives DI; the load runs unmasked
                 call    dc_ok               ; only this load's failure is pending
-                call    fat_io_find         ; the file ms_nulo found: only a read can fail here
-                jp      c, hkd_chk
-                call    fat_io_getbyte      ; the $FF marker
-                ld      de, (TXTTAB)
-                jp      c, hd_end           ; nothing after it: an empty program
-; hdl_direct -- the program in place, as the CF-3300 loads it: its read commands land each FULL sector
-; straight at its final address, one command per sector, and only the first sector (the marker's) and
-; the last partial one pass through a buffer (scratchpad/fdccmd_cf1107.out). Reading every sector into
-; FAT_DBUF instead misses a revolution 11 times in 28 sector gaps (scratchpad/fdccmd_direct.out).
-; Entered with the marker read: FAT_DBUF holds the first sector, FREAD_OFF = 1, FREAD_LEFT = the bytes
-; after the marker. A file that does not end below STKTOP is Out of memory and nothing is read. A read
-; that fails ends the program at that sector.
-                ld      hl,(FREAD_LEFT+2)
-                ld      a,h
-                or      l
+                ld      hl,(PTRFIL)
+                call    ms_row              ; IX = the file's FCB
+                ld      a,(ix+18)
+                or      (ix+19)
                 jp      nz,hdl_oom          ; 64 KB or more
-                ld      bc,(FREAD_LEFT)
+                ld      c,(ix+16)
+                ld      b,(ix+17)
+                dec     bc                  ; BC = the program: the file less its marker
                 ld      hl,(TXTTAB)
-                add     hl,bc               ; the file's end in memory
+                add     hl,bc
                 jp      c,hdl_oom
                 ld      de,(STKTOP)
-                sbc     hl,de
+                sbc     hl,de               ; (CF = 0: the add's)
                 jp      nc,hdl_oom          ; at or past STKTOP: out of memory, nothing read
-                ; the first sector's rest: min(511, LEFT) from the buffer
-                ld      hl,(FREAD_LEFT)
-                ld      bc,511
-                or      a
-                sbc     hl,bc
-                jr      nc,hd_rest
-                add     hl,bc
-                ld      b,h
-                ld      c,l                 ; BC = LEFT, all of it
-                ld      hl,0
-hd_rest:        ld      (FREAD_LEFT),hl
-                ld      hl,FAT_DBUF+1
-                ld      de,(TXTTAB)         ; DE = the destination, throughout
-                ld      a,b
-                or      c
-                jp      z,hd_end            ; the marker alone: an empty program
-                ldir
-; One DSKIO a sector, on purpose. One multi-sector DSKIO per run of consecutive
-; clusters measured slower (14 KB: 3.45 s against 3.07 s one call a sector,
-; scratchpad/loadclock_keyskip.out / loadclock_ab_persec.out): the driver's own
-; per-sector path is no shorter than this call's, so a run only moves the FAT walk.
-; The CF-3300's LOAD DSKIO count is not visible (BC holds $7FBC there); its "B
-; counts down from $1B" is its SAVE.
-; The misses came from the ~3 ms keyboard-scan interrupt, fixed in C-BIOS.
-hd_full:        ld      hl,(FREAD_LEFT)     ; every full sector: in place
-                ld      a,h
-                sub     2
-                jp      c,hd_last
-                ld      h,a
-                ld      (FREAD_LEFT),hl
+                ld      a,1
+                call    rr_set              ; past the marker
+                ld      h,b
+                ld      l,c
+                ld      de,(TXTTAB)
                 push    de
-                ex      de,hl
-                call    frs_to
+                ld      a,h
+                or      l
+                call    nz,rd_blk           ; HL = the bytes read (0 for the marker alone)
+                call    rd_chk
                 pop     de
-                jp      c,hd_end
-                inc     d
-                inc     d
-                jr      hd_full
+                add     hl,de
+                ex      de,hl               ; DE = the program's end
+                jp      hd_end
+; rd_blk -- RDBLK of HL bytes (the row's record size is 1) from the row's FCB into DE. Out HL = the bytes read;
+; IX kept (RDBLK leaves it on the DPB).
+rd_blk:
+                ld      (DOS_DTAPTR),de
+                push    ix
+                pop     de
+                push    ix
+                call    k47b2_body
+                pop     ix
+                ret
+; rd_chk -- a read that failed in RDBLK: the block closed, then its disk error. Flags and HL kept otherwise.
+rd_chk:
+                ld      a,(DISKOP_ERR)
+                or      a
+                ret     z
+                jp      msn_fail
+; rr_set -- the row's random record := A: the byte the next RDBLK reads first.
+rr_set:
+                ld      (ix+33),a
+                xor     a
+                ld      (ix+34),a
+                ld      (ix+35),a
+                ld      (ix+36),a
+                ret
+; ram_room -- the free RAM from the arrays' end (STREND) to the STACK, less 256 B for the caller's own calls: HL = its
+; size (0: none), DE = STREND. Not FRETOP: the stack lies between the arrays and the strings, so FRETOP - 64 would
+; reach over the live stack on a full machine. FORMAT's work area and BLOAD ,S's buffer.
+ram_room:
+                ld      hl,-256
+                add     hl,sp
+                ld      de,(STREND)
+                sbc     hl,de               ; the add's CF (always set: SP > 256) takes one byte more -- harmless
+                ret     nc
+                ld      hl,0
+                ret
+; bld_go -- BLOAD (disk/kernel-binio.asm): the header, then the bytes into RAM or VRAM; the text pushed. As the
+; CF-3300's Disk BASIC reads it (evidence/AE_loadregs.out): the 7-byte header, then ONE RDBLK of the whole length
+; straight to the start address; RDBLK reads its whole sectors in place. The header comes from the record the open
+; read ahead (the file's first 256 bytes). A first byte other than $FE closes the file and is Bad file mode (61),
+; as on the reference (evidence/AE_binio_ref.out). ,S goes to VRAM 256 bytes at a time through the record.
+bld_go:
+                ld      a,1
+                call    bin_open            ; IX = the row: the first 256 bytes in its record, the first held
+                call    din_held
+                ld      a,(hl)
+                cp      $FE
+                ld      a,61
+                jp      nz,msn_fail         ; the block closed, then the error
+                call    rnd_rec
+                inc     hl                  ; HL = the header's start word
+                call    bget_w              ; the start
+                push    de
+                call    bget_w
+                ld      (SAVEND),de
+                call    bget_w
+                ld      (SAVENT),de
+                ld      a,7
+                call    rr_set              ; the body: from byte 7
+                ld      hl,(SAVEND)
+                pop     de
+                or      a
+                sbc     hl,de
+                inc     hl                  ; HL = the length, DE = the start
+                ld      a,(BSV_FL)
+                and     2
+                jp      nz,bld_vram
+                call    rd_blk
+                call    rd_chk
+                jp      bin_end
+; bget_w -- DE := the word at HL (low first) plus BLOAD's offset; HL += 2.
+bget_w:
+                ld      e,(hl)
+                inc     hl
+                ld      d,(hl)
+                inc     hl
+                push    hl
+                ld      hl,(BSV_ARG)
+                add     hl,de
+                ex      de,hl
+                pop     hl
+                ret
 
 
 

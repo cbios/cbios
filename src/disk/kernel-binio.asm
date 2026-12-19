@@ -14,56 +14,19 @@
 ; parsed by a nested call right. The reference's word is not a hook cell (H.PARD, NULO,
 ; GETP and $FEB7 measured unequal), so where it returns to is its own; then it fires NULO, GETP and NTFL.
 ; Evidence: disk/docs/hooks/H.PARD.md (only BSAVE and BLOAD have slot 3 changed by H.PARD),
-; scratchpad/AE_bsload_ref.out, scratchpad/AE_pardtarget_ref.out, scratchpad/AE_nulodepth_ref.out.
-
-; mpd_div -- A = the drive. When BASIC's slot 3 is the word BSAVE's or BLOAD's name parse returns to (the call,
-; not the statement: a THEN clause or a nested call is told apart as on the reference), it := BSV_STUB, a CALLF
-; to bsv_go. Called from ms_pard with one word pushed (so the handler's entry SP is 8 above this routine's
-; after its two pushes). HL, DE kept.
-; Evidence: scratchpad/AE_pardret_ref.out, scratchpad/AE_pardcaller_ref.out.
-mpd_div:
-                push    hl
-                push    de
-                ld      (BSV_DRV),a
-                ld      hl,8+6+6+1          ; the handler's entry SP, the inter-slot frame, slots 0..2, high byte
-                ld      a,(HOOK_SLOT)
-                rla
-                jr      nc,mdv_n
-                ld      l,8+14+6+1          ; the frame of an expanded slot
-mdv_n:
-                add     hl,sp
-                ld      a,(hl)
-                cp      HO_BSAVE_RET >> 8   ; BLOAD's word has the same high byte
-                jr      nz,mdv_out
-                dec     hl
-                ld      a,(hl)
-                sub     HO_BLOAD_RET & $FF  ; BLOAD: 0
-                jr      z,mdv_ok
-                cp      (HO_BSAVE_RET - HO_BLOAD_RET) & $FF
-                jr      nz,mdv_out          ; BSAVE: $CC, bit 7 set and bits 0, 1 (,R ,S) clear
-mdv_ok:
-                ld      (BSV_FL),a
-                ld      de,BSV_STUB
-                ld      (hl),e
-                inc     hl
-                ld      (hl),d
-                ex      de,hl
-                ld      de,bsv_go
-                call    install_hook        ; RST 30h / this ROM's slot / bsv_go / RET
-mdv_out:
-                pop     de
-                pop     hl
-                ret
+; evidence/AE_bsload_ref.out, evidence/AE_pardtarget_ref.out, evidence/AE_nulodepth_ref.out.
 
 ; bsv_go -- the second entry, through BSV_STUB: HL = the text past the name (measured: on its `,`). BSAVE name, start, end [, exec] [, S] or
 ; BLOAD name [, R] [, S] [, offset]: `R` and `S` set BSV_FL's bits, each address goes to the next BSV_ARG
 ; word (FRMQNT: -32768..65535), through a pointer kept on the stack. The statement ends through fb_stmt_end.
 bsv_go:
                 ei
-                ld      de,0
-                ld      (BSV_ARG),de        ; BLOAD's offset unless given (the stub is spent)
                 ld      de,BSV_ARG
                 push    de                  ; [the next address's word]
+                xor     a
+                ld      (de),a
+                inc     de
+                ld      (de),a              ; BSV_ARG := 0, BLOAD's offset unless given (the stub is spent)
 bsv_opt:
                 call    skip_sp
                 cp      ','
@@ -123,21 +86,22 @@ bsv_hdr:
                 call    bsv_put
                 inc     hl
                 djnz    bsv_hdr
-                ld      hl,(BSV_ARG)
-bsv_lp:
-                ld      a,(BSV_FL)
-                and     2
-                ld      a,(hl)
-                call    nz,$004A            ; RDVRM: ,S saves VRAM
-                call    bsv_put
-                ld      de,(BSV_ARG+2)
+                call    wr_head             ; the marker and the header, one WRBLK
+                ld      a,$1A
+                call    dout_put            ; kept in the record: written only when the disk is full (dwr_fail)
+                ld      de,(BSV_ARG)
+                ld      hl,(BSV_ARG+2)
                 or      a
                 sbc     hl,de
-                add     hl,de
-                inc     hl
-                jr      nz,bsv_lp
-                call    msc_fin
+                inc     hl                  ; HL = the bytes, DE = the start
+                ld      a,(BSV_FL)
+                and     2
+                jp      nz,bld_vram         ; ,S: through the free RAM, as BLOAD ,S
+                call    wr_blk              ; the RAM, one WRBLK straight from the start (the CF-3300's last)
 bin_end:
+                ld      a,(BSV_FL)
+                rla
+                call    c,msc_ent           ; BSAVE: FCLOSE
                 call    ms_close
                 ld      hl,$C9E1            ; `pop hl / ret` for ,R (the addresses are spent)
                 ld      (BSV_STUB),hl

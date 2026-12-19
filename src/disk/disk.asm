@@ -100,14 +100,18 @@ DISK_BUILD      equ     1   ; D-FATENG Option 2: the shared FAT body
                 ; under main's TXTMAX_NODISK -- program RAM on a diskless machine,
                 ; where no disk ROM runs -- and so under EVERY basic-core cell. It
                 ; overlapped the persistent DRAW cells until then (D-DSCALEDISK).
-    IF RND_HSEC + 2 > TXTMAX_NODISK                 ; (FAT_DEFER / FAT_ALLOCHINT until D-COPYSLOW step 3 S3 / S5)
+    IF DSK_STAMP + 2 > TXTMAX_NODISK
                 db      DISK_CELL_BLOCK_ABOVE_THE_DISKLESS_CEILING
     ENDIF
     ; D-COPYSLOW step 3 S1 (2026-12-01): the FAT image ends where WBUF begins (3 sectors, the CF-3300's span), and
-    ; the cells that left it -- RND_HSEC .. FAT_ALLOCHINT -- sit between the B5 cells and P1_BLIT (asserted below
+    ; the cells that left it -- sit between the B5 cells and P1_BLIT (asserted below
     ; the includes, where P1_BLIT is known). (FAT_FCACHE's assert went with the cell.)
     IF FAT_IMG + 3 * 512 - WBUF
                 db      DISK_FAT_IMAGE_IS_NOT_THREE_SECTORS_BELOW_WBUF
+    ENDIF
+    ; Drive B's image is the CF-3300's too: three sectors right under IMG_ST, which sits right under A's.
+    IF FAT_IMG_B + 3 * 512 - IMG_ST
+                db      DISK_B_IMAGE_IS_NOT_THREE_SECTORS_BELOW_IMG_ST
     ENDIF
                 include "init.asm"
                 include "pageenv.asm"
@@ -144,16 +148,11 @@ DISK_BUILD      equ     1   ; D-FATENG Option 2: the shared FAT body
                 include "runtime.asm"
                 ; D-IFFREAD2 (2026-11-14): the two RAM templates that grew by a second
                 ; `ld a,i` -- here, below every label they use (D-PASMO053).
-    IF (P1_BLIT < RES_PRINT + 13) or (P1_BLIT + (p1_blit_end - p1_blit_tmpl) > $F22C)  ; $F1D6-$F22B, nothing else's
+    IF (RES_PRINT + (res_print_end - res_print_tmpl) > RES_PRINT + 13) or (P1_BLIT < RES_PRINT + 13) or (P1_BLIT + (p1_blit_end - p1_blit_tmpl) > $F22C)  ; $F1D6-$F22B, nothing else's
                 db      DISK_P1_BLIT_OUTSIDE_ITS_FIXED_AREA_RUN
     ENDIF
     IF XFER + (xb_end - xb_blk) > $F155                 ; the transfer block within its declared $F0C5..$F154
                 db      DISK_XFER_BLOCK_PAST_F154
-    ENDIF
-    ; RND_HSEC is read by every read_sector, under MSX-DOS too: the block copied over it made the next read write
-    ; FAT_MBUF to a garbage sector.
-    IF RND_HSEC + 2 > XFER && RND_HSEC < XFER + (xb_end - xb_blk)
-                db      DISK_XFER_BLOCK_OVER_RND_HSEC
     ENDIF
     IF (DBUF_DIRTY < $F1AA + 19) or (DBUF_DIRTY + 2 > MOTOR_CNT)  ; past drive B's DPB, below the motor count
                 db      DISK_DBUF_DIRTY_OUTSIDE_F1BD_F1BE
@@ -165,11 +164,8 @@ DISK_BUILD      equ     1   ; D-FATENG Option 2: the shared FAT body
     IF (BDOS_DIRSEC - RDBLK_DONE) or (BDOS_DIROFF - RDBLK_DST)   ; S6e: never RECSIZE / CNT / BUFPOS (din_fill)
                 db      DISK_DIRSEC_DIROFF_MUST_ALIAS_DONE_DST_ONLY
     ENDIF
-    IF (RDBLK_DST + 2 - WRBLK_REQ) or (FREAD_LEFT - WRBLK_NEXTCLUS - 2) or (FREAD_OFF + 2 - FAT_PARITY)
+    IF RDBLK_DST + 2 - WRBLK_REQ
                 db      DISK_S6E_CELLS_OVERRUN_THEIR_NEIGHBOURS
-    ENDIF
-    IF WRBLK_RECSEC - WRBLK_REC - 3                     ; COPY_STAMP (= WRBLK_REC) is copy4-written: 4 B
-                db      DISK_WRBLK_RECSEC_MUST_BE_REC_PLUS_3
     ENDIF
     IF BR6_RAM + (br6_end - br6_tmpl) > DOS_RESV_TOP    ; the page-3 bridges' reservation
                 db      DISK_SLOT_BRIDGES_OVERRUN_DOS_RESV_TOP

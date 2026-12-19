@@ -19,7 +19,7 @@
 ; sector, so without the `ei` every disk verb that called back would run masked to its end (TIME
 ; stands still, typed keys are lost). Every caller is a BASIC-facing hook handler; the one that hands
 ; over to MSX-DOS masks again itself (hsy_ok).
-; Evidence: scratchpad/verbclock_run.out, scratchpad/xslot_abi.py.
+; Evidence: evidence/verbclock_run.out, evidence/xslot_abi.py.
 calbak:
                 ld      iy,(EXPTBL-1)   ; IYh = main-ROM slot id (MSX2 TH idiom)
                 call    CALSLT
@@ -42,6 +42,7 @@ hk_dski:
                 jp      nz, hkd_syn
                 call    hkd_chr             ; past `)`
                 push    hl
+                call    dtag_clr            ; the buffer is FAT_MBUF (FWBUF), the reference's own geometry
                 ld      hl, (DSKBUF_PTR)    ; HL = the buffer, DE = the sector
                 call    read_sector
                 call    hkd_chk             ; a failure raises its code
@@ -56,7 +57,7 @@ hk_dski:
 ; references) and BASIC's own `call` word (MS-BASIC's), then RDPRIM ($F380, page-3 RAM on every BIOS:
 ; `out ($A8),a / ld e,(hl) / ld a,d / out ($A8),a / ret`) puts page 1 back on BASIC (slot 0) and its
 ; `ret` lands in BASIC's evaluator.
-; Evidence: disk/docs/overview/basic-hooks.md, scratchpad/AE_xcallf.out.
+; Evidence: disk/docs/overview/basic-hooks.md, evidence/AE_xcallf.out.
 hk_fn_exit:                                 ; in: DE = the HL BASIC gets back (DSKI$: the text past `)`)
                 ld      hl, 8               ; 3 CALLF words + BASIC's
                 ld      a, (HOOK_SLOT)
@@ -82,7 +83,7 @@ hk_dsko:
                 pop     hl
 ; fb_stmt_end -- a STATEMENT hook's exit on any BASIC: HL = the text past the statement. SP := (SAVSTK),
 ; then NEWSTT ($4601) with page 1 := BASIC through RDPRIM (hfx_page), as measured on the VG-8020.
-; Evidence: scratchpad/AE_fb_gt2_newstt.out.
+; Evidence: evidence/AE_fb_gt2_newstt.out.
 fb_stmt_end:
                 ld      sp, (SAVSTK)
                 ld      de, $4601           ; NEWSTT
@@ -105,6 +106,9 @@ mfl_n:
                 call    ms_blk              ; HL = the block; raises 52 / 59
                 ld      a,(hl)
                 cp      4
+; filo_mode: Bad file mode when NZ; also ms_filo's refusal (disk/kernel-chanout.asm), which jumps here with NZ:
+; PRINT # to a file that is not open for output.
+filo_mode:
                 ld      a,61                ; Bad file mode
                 jp      nz,hk_err_exit
                 push    hl
@@ -125,16 +129,8 @@ mfl_item:
                 ld      ix,$521C            ; GETBYT: E = the width
                 call    CALBAS
                 push    de
-                call    skip_sp
-                and     $DF
-                cp      'A'
+                call    skip_as
                 jr      nz,mfl_syn
-                inc     hl
-                ld      a,(hl)
-                and     $DF
-                cp      'S'
-                jr      nz,mfl_syn
-                inc     hl
                 call    ms_strvar           ; DE = the variable
                 jp      nz,mls_tm           ; not a string
                 pop     bc                  ; C = the width
@@ -156,7 +152,7 @@ mfl_item:
                 or      a
                 sbc     hl,de               ; CF iff it runs past the record
                 ld      a,50                ; Field overflow
-                jp      c,hk_err_exit
+                jr      c,hdg_raise
                 pop     hl
                 jr      mfl_item
 mfl_syn:
@@ -210,87 +206,80 @@ ms_lset:
                 ld      h,(hl)
                 ld      l,a
                 ex      de,hl               ; DE = the target's bytes
-                ld      a,b
-                or      a
-                jr      z,mls_done          ; an empty target: nothing
                 ld      a,c
                 cp      b
                 jr      c,mls_short
-                ld      c,b                 ; a longer source: its first B bytes
+                ld      c,b                 ; a longer source: its first B bytes (an empty target: none)
 mls_short:
+                ld      a,b
+                sub     c
+                ld      b,a                 ; B = the blanks
                 ld      a,(LRSET_JUST)
                 or      a
-                jr      z,mls_copy          ; LSET: the bytes first
-mls_pad:
-                ld      a,b
-                cp      c
-                jr      z,mls_copy          ; RSET: the blanks first
-                ld      a,' '
-                ld      (de),a
-                inc     de
-                dec     b
-                jr      mls_pad
+                call    nz,mls_bl           ; RSET: the blanks first (B := 0)
+                inc     c
 mls_copy:
-                ld      a,c
-                or      a
-                jr      z,mls_tail
+                dec     c
+                jr      z,mls_end
                 ld      a,(hl)
                 ld      (de),a
                 inc     hl
                 inc     de
-                dec     b
-                dec     c
                 jr      mls_copy
-mls_tail:
-                ld      a,b
-                or      a
-                jr      z,mls_done
+mls_end:
+                call    mls_bl              ; LSET: the blanks after the bytes
+                pop     hl                  ; the text past the statement
+                jp      fb_stmt_end
+; mls_bl -- B blanks at DE (DE advances; B := 0).
+mls_bl:
+                inc     b
+mbl_lp:
+                dec     b
+                ret     z
                 ld      a,' '
                 ld      (de),a
                 inc     de
-                dec     b
-                jr      mls_tail
-mls_done:
-                pop     hl                  ; the text past the statement
-                jp      fb_stmt_end
+                jr      mbl_lp
 mls_tm:
                 ld      a,13                ; Type mismatch
 hdg_raise:
                 jp      hk_err_exit         ; A = the code; never returns
+; skip_as -- blanks, then `AS` in either case: Z and HL past it; NZ: not there.
+skip_as:
+                call    skip_sp
+                and     $DF
+                cp      'A'
+                ret     nz
+                inc     hl
+                ld      a,(hl)
+                and     $DF
+                cp      'S'
+                ret     nz
+                inc     hl
+                ret
 
-; dsm_p1_pre / dsm_p1_post: SFIRST / SNEXT's 33-byte entry may land in a DTA in page 1, where a
-; byte-by-byte or overlapping-LDIR fill (dsm_found) would write into this ROM. So the fill goes to a
-; scratch and one P1_BLIT carries it. The scratch is the half of SECTOR_BUF the matched entry is not in
-; (the directory sector is not needed after the match). The real DTA waits in P1_DEST (dskio's bounce
+; dsm_p1_pre / dsm_p1_post: SFIRST / SNEXT's 33-byte entry is filled straight into the DTA, unless the DTA
+; is in page 1, where a byte-by-byte or overlapping-LDIR fill (dsm_found) would write into this ROM. Then
+; the fill goes to a scratch and one P1_BLIT carries it. The scratch is the half of FAT_MBUF the matched
+; entry is not in, so only then is the held directory sector given up (DIR_TAG): a DIR or FILES walk
+; reads each root sector once, as the references read it. The real DTA waits in P1_DEST (dskio's bounce
 ; word; no dskio runs during the fill). The CF-3300 put the entry at $4200 in that case, zerobas $FF.
 ;   pre:  in HL = the matched entry (kept)     post: clobbers A, BC, DE, HL
-dsm_p1_pre:
-                ld      de, (DOS_DTAPTR)
-                ld      (P1_DEST), de       ; the real DTA
-                ld      de, FAT_MBUF + 256  ; the directory buffer's other half
-                or      a
-                sbc     hl, de              ; CF: the entry is in the first half
-                add     hl, de              ; HL back (the carry is the sbc's)
-                jr      c, dpp_set
-                dec     d                   ; FAT_MBUF (+256 - 256)
-setdta_cache_body:                          ; $F23D := DE (runtime DTA pointer; the $5058 entry's body)
-dpp_set:
-                ld      (DOS_DTAPTR), de    ; the fill goes to the scratch
-                ret
 dsm_p1_post:
-                ld      hl, (DOS_DTAPTR)    ; the scratch
+                ld      hl, (DOS_DTAPTR)    ; the scratch (the DTA itself outside page 1)
                 ld      de, (P1_DEST)       ; the real DTA
                 ld      (DOS_DTAPTR), de
                 call    dsm_rc              ; +15 = the record count
                 ld      a, d
                 and     $C0
                 cp      $40
-                ld      bc, 33
-                jp      nz, P1_BLIT         ; not page 1: the FCB form, 33 bytes
+                ret     nz                  ; not page 1: filled in place, the FCB form
+                call    dtag_clr            ; the found FCB was built in FAT_MBUF's other half
+                ld      bc, 33              ; (B = 0 below)
                 ; Into page 1 the CF-3300 writes the raw directory entry at DTA+1: +0 untouched, the
                 ; attribute at +12, +13..+22 zero, no record count. From the FCB form: the attribute
                 ; down one byte, +13 and +15 cleared, 32 bytes from +1.
-                ; Evidence: scratchpad/srchfcb_ref.out.
+                ; Evidence: evidence/srchfcb_ref.out.
                 push    hl
                 ld      c, 13               ; (B = 0 from the `ld bc, 33` above)
                 add     hl, bc
@@ -316,46 +305,49 @@ dsm_p1_post:
 ; CHSNS/CHGET inter-slot primitives as conin_line_body / conout_body.
 ; Clean-room: published CONST/CONIN/INNOE contracts (map.grauw.nl) + our own pg0_mainrom_in/out
 ; inter-slot path; no stock routine internals decoded.
-bb_gtime:
-                ld      hl, 0               ; no clock: 00:00:00.00 (gtime_body's zeros)
-; --- gtime_body - the $55DB GTIME canonical entry (M22a) -------------------------
-; A := B := C := D := E := 0: the oracle's constant 00:00:00 (clockless-MSX1 default), deliberately
-; not fed by STIME's stored value (spec §5.1 r3).
-gtime_body:
-                xor     a
-                ld      b, a
-                ld      c, a
-                ld      d, a
+                ds      $535D - $, $00  ; entry at $535D
+k_535D:
+; ctl_echo -- $535D: MSX-DOS's break handler echoes its `^C` here (A = 03): the control character A printed as caret
+; + letter, as the console shows control characters. Out: A = the letter (A + $40); BC, DE, HL kept.
+; Measured on the CF-3300 with A = 03 only (registers at the entry and at the return point).
+; Evidence: evidence/AE_breakctx.out.
+ctl_echo:
+                push    de
                 ld      e, a
+                call    cinl_echo           ; E < $20: `^`, then E := E + $40 (disk/pageenv.asm)
+                ld      a, e
+                pop     de
                 ret
-login_body:
-                ld      a, (DRVCNT)         ; DRVCNT = $F347 = logical-drive count
-                ld      b, a                ; B := DRVCNT (loop counter, temporarily)
-                ld      hl, 1
+dsm_p1_pre:
+                ld      de, (DOS_DTAPTR)
+                ld      (P1_DEST), de       ; the real DTA
+                ld      a, d
+                and     $C0
+                cp      $40
+                ret     nz                  ; not page 1: the fill goes straight there
+                ld      de, FAT_MBUF + 256  ; the directory buffer's other half
                 or      a
-                jr      z, login_bits_done  ; DRVCNT=0 -> bitmap 0 (defensive)
-login_shift:
-                add     hl, hl
-                djnz    login_shift
-login_bits_done:
-                dec     hl
-                ld      a, l                ; A := (1<<DRVCNT)-1 (fits one byte for DRVCNT<8)
-                ld      b, 0                ; B := 0 (LOGIN exit contract)
+                sbc     hl, de              ; CF: the entry is in the first half
+                add     hl, de              ; HL back (the carry is the sbc's)
+                jr      c, dpp_set
+                dec     d                   ; FAT_MBUF (+256 - 256)
+setdta_cache_body:                          ; $F23D := DE (runtime DTA pointer; the $5058 entry's body)
+dpp_set:
+                ld      (DOS_DTAPTR), de    ; the fill goes to the scratch
                 ret
-hkm_io:         ld      a,2
-                jp      hkm_out
 ; msn_nowild -- HL = past the 11-byte name just copied: a `?` or `*` in it is 56, Bad file name, as the
 ; VG-8020 + NMS 1200 answers OPEN (every mode), SAVE, LOAD, BSAVE and BLOAD of such a name. MS-BASIC's own parse
 ; leaves both characters in FILNAM, and an open must not make or match a file by them.
-; Evidence: scratchpad/AE_fix3_before.out.
+; Evidence: evidence/AE_fix3_before.out.
 msn_nowild:
                 ld      b,11
 mnw_lp:
                 dec     hl
                 ld      a,(hl)
                 cp      '?'
-                jp      z,fbf_bad
+                jr      z,mnw_bad
                 cp      '*'
+mnw_bad:
                 jp      z,fbf_bad
                 djnz    mnw_lp
                 ret
@@ -368,14 +360,12 @@ mnw_lp:
 ; disk ROMs in the shared ASCII-kernel block ($4768-$576F), the same ABI class as $4010 DSKIO /
 ; $4016 GETDPB, never a byte copy (oracle-artifacts.md "Cross-vendor disk-ROM set";
 ; spec-diskrom-kernel.md §1.3).
-msr_have:
-                ld      a,b
-                or      a
-                ret
-; ms_cvs -- H.CVS: ms_cv with C = 4 (disk/kernel-rdblk.asm).
-ms_cvs:
-                ld      c,4
-                jp      ms_cv
+; zb_host_cmp -- Z = zerobas BASIC hosts the disk ROM (ZB_HOST = ZB_HOST_SIG), Cy = 0; HL / DE changed, A kept.
+; Evidence: evidence/AE_msx2host_boottrace.out.
+zb_host_cmp:
+                ld      hl,(ZB_HOST)
+                ld      de,ZB_HOST_SIG
+                jp      hl_cmp_de           ; or a / sbc hl,de / ret
                 ds      $53A7 - $, $00  ; entry at $53A7
 k_53A7:
                 jp      conout_body     ; $53A7: BDOS $02 CONOUT canonical entry
@@ -384,126 +374,90 @@ k_53A7:
 ; MSX-DOS (the k_ entries); the DOS kernel finishes their registers there, so where the measured
 ; BASIC-side answer needs more, a small bb_ body gives it: CONOUT leaves the character in A, VERSION
 ; HL = $0022, GTIME zeroes HL too, and DSKRST is not the DOS-side one (that marks MSX-DOS as booted).
-; Evidence: scratchpad/bdosset_run.out.
+; Evidence: evidence/bdosset_run.out.
 bdos_tab:
-                ; The rows bdos_entry (disk/driver.asm) scans: the block and sequential reads first
-                ; (BLOAD and the boot loaders call them most).
-                db      $00                 ; TERMINATE
-                dw      bb_term
-                db      BDOS_F_RDBLK
-                dw      k47b2_body          ; RR-positioned, as the CF-3300
-                db      BDOS_F_SEQRD
-                dw      wrseq_rd            ; CR / EX in the caller's FCB
-                db      BDOS_F_SEQWR
-                dw      wrseq_body          ; CR / the size in the FCB
-                db      BDOS_F_OPEN
-                dw      bdos_open
-                db      BDOS_F_CLOSE
-                dw      bdos_close
-                db      BDOS_F_CREATE
-                dw      bdos_create_body
-                db      BDOS_F_SETDTA
-                dw      bdos_setdta_body    ; + the $F23D cell
-                db      BDOS_F_SFIRST
-                dw      sfirst_body
-                db      BDOS_F_SNEXT
-                dw      snext_body
-                db      BDOS_F_STROUT
-                dw      RES_PRINT           ; '$'-terminated string at DE
-                db      $01                 ; console input: both references take the key
-                dw      conin_body          ; (MSX-DOS's bodies)
-                db      $07
-                dw      innoe_body
-                db      $08
-                dw      innoe_body
-                db      $0A
-                dw      conin_line_body
-                db      $02
-                dw      bb_conout
-                db      $06
-                dw      bb_dirio
-                db      $0B
-                dw      const_body
-                db      $0C
-                dw      bb_version
-                db      $0D
-                dw      bb_dskrst
-                db      $0E
-                dw      seldsk_set
-                db      $13                 ; the kernel's, every match
-                dw      fdel_body
-                db      $17
-                dw      fren_wild
-                db      $21                 ; the kernel's random and block bodies,
-                dw      rdrnd_body          ; on the FCB the $F37D FOPEN / FMAKE fill
-                db      $22
-                dw      wrrnd_body
-                db      $23
-                dw      fsize_body
-                db      $24
-                dw      bb_setrnd           ; A = L = $12 from $F37D
-                db      $26
-                dw      wrblk_body
-                db      $28
-                dw      wrz_ent             ; $28 WRZER: the record-size wrapper
-                db      $18
-                dw      login_body
-                db      $19
-                dw      curdrv_body
-                db      $1B
-                dw      getalloc_body
-                db      $2A
-                dw      gdate_body
-                db      $2B                 ; both references take a valid date / time
-                dw      sdate_body          ; from $F37D, A 0
-                db      $2C
-                dw      bb_gtime
-                db      $2D
-                dw      stime_body
-                db      $2E
-                dw      verify_body
-                db      $2F                 ; RDABS / WRABS for a boot loader (it reads 8 sectors
-                dw      rdabs_body          ; into the DTA before MSX-DOS exists, as the CF-3300
-                db      $30                 ; does)
-                dw      wrabs_body
-                                            ; Evidence: scratchpad/f1sp3d_slotcalls.out.
+                ; One word per function number, $00 to the last row; a function with no body
+                ; points at bm_zero.
+                dw      bb_term             ; $00
+                dw      conin_body          ; $01
+                dw      bb_conout           ; $02
+                dw      bm_zero             ; $03
+                dw      bm_zero             ; $04
+                dw      bm_zero             ; $05
+                dw      bb_dirio            ; $06
+                dw      innoe_hold          ; $07
+                dw      innoe_body          ; $08
+                dw      RES_PRINT           ; $09
+                dw      conin_line_body     ; $0A
+                dw      const_body          ; $0B
+                dw      bb_version          ; $0C
+                dw      bb_dskrst           ; $0D
+                dw      seldsk_set          ; $0E
+                dw      bdos_open           ; $0F
+                dw      bdos_close          ; $10
+                dw      sfirst_body         ; $11
+                dw      snext_body          ; $12
+                dw      fdel_body           ; $13
+                dw      wrseq_rd            ; $14
+                dw      wrseq_body          ; $15
+                dw      bdos_create_body    ; $16
+                dw      fren_wild           ; $17
+                dw      login_body          ; $18
+                dw      curdrv_body         ; $19
+                dw      bdos_setdta_body    ; $1A
+                dw      getalloc_body       ; $1B
+                dw      bm_zero             ; $1C
+                dw      bm_zero             ; $1D
+                dw      bm_zero             ; $1E
+                dw      bm_zero             ; $1F
+                dw      bm_zero             ; $20
+                dw      rdrnd_body          ; $21
+                dw      wrrnd_body          ; $22
+                dw      fsize_body          ; $23
+                dw      bb_setrnd           ; $24
+                dw      bm_zero             ; $25
+                dw      wrblk_body          ; $26
+                dw      k47b2_body          ; $27
+                dw      wrz_ent             ; $28
+                dw      bm_zero             ; $29
+                dw      gdate_body          ; $2A
+                dw      sdate_body          ; $2B
+                dw      bb_gtime            ; $2C
+                dw      stime_body          ; $2D
+                dw      verify_body         ; $2E
+                dw      rdabs_body          ; $2F
+                dw      wrabs_body          ; $30
 bdos_more2:                                 ; A = C = the function
-; The scan counts the rows (djnz) instead of stopping on a `db 0` terminator. The handler sees what
-; it did: B = the function, the flags of an equal compare (`cp (hl)` and `cp b` with the same value set
-; the same flags). The table ends where this code starts.
-BDOS_TAB_ROWS   equ     (bdos_more2 - bdos_tab) / 3
-    IF (bdos_more2 - bdos_tab) - BDOS_TAB_ROWS * 3
-                db      BDOS_TAB_ROW_IS_NOT_3_BYTES
-    ENDIF
-    IF BDOS_TAB_ROWS > 255
-                db      BDOS_TAB_HAS_MORE_ROWS_THAN_DJNZ_COUNTS
-    ENDIF
+; The handler sees B = the function and the flags of an equal compare, as a row scan left them.
+BDOS_TAB_N      equ     (bdos_more2 - bdos_tab) / 2
                 push    hl                  ; the caller's HL rides through
-                ld      hl, bdos_tab        ; to the handler (RDABS / WRABS take the sector count in H)
-                ld      b, BDOS_TAB_ROWS
-bm_loop:
-                cp      (hl)
-                inc     hl
-                jr      z, bm_hit
-                inc     hl
-                inc     hl
-                djnz    bm_loop             ; past the last row: B = 0
-bm_none:
-                pop     hl                  ; the caller's HL back
-                xor     a                   ; a function with no row answers A = 0
-                ret                         ; (Z / P set, F $44) as the CF-3300; $31, $40, $5F,
-                                            ; $6F (DOS 2's _DOSVER), $7F, $FF all measured
-                                            ; Evidence: scratchpad/AE_f37d_high.out.
-bm_hit:
-                ld      b, a                ; B = the function, as `ld b,(hl)` left it
+                cp      BDOS_TAB_N          ; to the handler (RDABS / WRABS take the sector count in H)
+                jr      nc, bm_none
+                ld      b, a
+                ld      hl, bdos_tab
+                add     a, a
+                add     a, l
+                ld      l, a
+                adc     a, h
+                sub     l
+                ld      h, a                ; HL = the function's word
                 ld      a, (hl)
                 inc     hl
                 ld      h, (hl)
                 ld      l, a
+                ld      a, b
+                cp      b                   ; Z: the flags an equal compare leaves
                 ex      (sp), hl            ; restores HL, leaves the handler's address
                 ret                         ; -> the handler
-                                            ; Evidence: scratchpad/f1sp3d_rdabs.out.
-cinl_bs:        db      8, " ", 8, 0        ; BackSpace's un-echo (conin_line_body, disk/runtime.asm)
+                                            ; Evidence: evidence/f1sp3d_rdabs.out.
+bm_none:
+                pop     hl                  ; the caller's HL back
+bm_zero:
+                xor     a                   ; a function with no body answers A = 0 and B = 0
+                ld      b, a
+                ret                         ; (Z / P set, F $44) as the CF-3300; $31, $40, $5F,
+                                            ; $6F (DOS 2's _DOSVER), $7F, $FF all measured
+                                            ; Evidence: evidence/AE_f37d_high.out.
                 ds      $543C - $, $00  ; entry at $543C
 k_543C:
                 jp      const_body      ; $543C: BDOS $0B CONST canonical entry
@@ -523,17 +477,17 @@ fat_total_clusters:
                 ds      $544E - $, $00  ; entry at $544E
 k_544E:
                                         ; $544E: BDOS $08 INNOE canonical entry
-; --- innoe_body / dirin_body - the $544E INNOE / $5462 DIRIN canonical entries
-; Contracts: disk/docs/bdos/INNOE.md, DIRIN.md; identical at the probe's granularity
-; (tier2-m22-cpmver-spec.md §6.3), so dirin_body tail-jumps into innoe_body. B / C / D / E kept.
+; --- innoe_body - the $544E INNOE canonical entry; $5462 DIRIN's is innoe_hold itself
+; Contracts: disk/docs/bdos/INNOE.md, DIRIN.md. Both read a key without an echo; INNOE (and CONIN, through it)
+; breaks on Ctrl-C, DIRIN returns it, as the CF-3300 (evidence/AE_dosctlc_fns.out). B / C / D / E kept.
 ; Clean-room: published INNOE/DIRIN contracts (map.grauw.nl) + CHGET; no oracle bytes.
 innoe_body:
-                call    bios_in
-                jp      dirio_chget         ; CHGET + the shared exit (runtime.asm)
+                call    innoe_hold          ; the held key, else CHGET (runtime.asm)
+                jp      cc_chk              ; a Ctrl-C breaks (disk/kernel-dskfmt.asm)
 
                 ds      $5454 - $, $00  ; entry at $5454
 conout:
-                jp      conout_body     ; inter-slot CHPUT call
+                jp      dirio54         ; DIRIO: a key for E = $FF, else conout_body (runtime.asm)
 
 ; --- MSX-DOS-1 kernel DIRIN entry: $5462 (disk/docs/bdos/DIRIN.md, Kernel entry) ---
 ; The relocated kernel calls this page-1 entry for BDOS DIRIN ($07); the entry jumps to innoe_body (§4.6).
@@ -547,7 +501,7 @@ rrnd_sector:
                 jp      clus_sec            ; DE = the absolute sector
                 ds      $5462 - $, $00  ; entry at $5462
 k_5462:
-                jp      innoe_body      ; $5462: BDOS $07 DIRIN canonical entry
+                jp      innoe_hold      ; $5462: BDOS $07 DIRIN canonical entry
 k_5465:
                 jp      lstout_body     ; $5465: BDOS $05 LSTOUT canonical entry (k_5462 + 3)
 
@@ -570,15 +524,16 @@ dfo_lpt:
                 ds      $546E - $, $00
 ; $546E is BDOS $03 AUXIN's canonical entry. No AUX device on either target; the CF-3300 answers
 ; A = $1A, CP/M's end of file (black-box probe).
-; Evidence: probes/disk/auxinx.asm, scratchpad/auxin_callwatch.out, scratchpad/auxinx_both1.out.
+; Evidence: probes/disk/auxinx.asm, evidence/auxin_callwatch.out, evidence/auxinx_both1.out.
 k_546E:
 auxin_body:
                 ld      a, $1A
                 ret
+fmt_t_q:        db      "? ",0
                 ds      $5474 - $, $00
 ; $5474 is BDOS $04 AUXOUT's canonical entry. No AUX device exists on either target; the CF-3300
 ; answers E = 'A' with A = $41 (black-box probe): the char comes back in A.
-; Evidence: scratchpad/auxout_callwatch.out, scratchpad/bdosx9_stock.out.
+; Evidence: evidence/auxout_callwatch.out, evidence/bdosx9_stock.out.
 k_5474:
 auxout_body:
                 ld      a, e

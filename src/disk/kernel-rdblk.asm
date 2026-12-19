@@ -14,17 +14,10 @@
 ; reused for FCB-field reads, so the count is parked in RDBLK_REQ and the FCB ptr stays on the stack (popped for the
 ; RR write-back and the IY return).
 k47b2_body:
-                call    fcb_drv             ; selects the FCB's drive (mnt_if may mount)
+                call    fcb_ix              ; selects the FCB's drive (mnt_if may mount)
                 push    de                  ; save the FCB ptr (RR write-back, IY return)
                 ; RDBLK_REQ and the record size (FCB+14..15, 0 -> 128)
-                call    rdblk_rs            ; shared with bdos_rdblk
-                ; RR start <- FCB+33..35 (24-bit) -> RDBLK_RRSTART
-                pop     hl                  ; HL = FCB ptr, kept on the stack
-                push    hl
-                ld      de, 33
-                add     hl, de
-                ld      de, RDBLK_RRSTART
-                call    ldir3               ; RDBLK_RRSTART := FCB+33..35
+                call    rdblk_rs
                 ; DTA <- (DOS_DTAPTR) -> RDBLK_DST
                 ; the kernel's SETDTA touches only DOS_DTAPTR, never BDOS_DTA
                 call    dta_from_dos
@@ -39,9 +32,7 @@ k47b2_body:
                 ld      hl, 0
                 ld      (RDBLK_DONE), hl    ; no records delivered yet
                                             ; (also the count the EOF exits write back)
-                pop     ix
-                push    ix                  ; IX = the FCB (k47b2_seek's input)
-                call    k47b2_seek          ; Cy = 1 -> nothing to deliver
+                call    dev_seek            ; Cy = 1 -> nothing to deliver (CON: typed lines)
                 jr      c, k47b2_eof
 k47b2_pos_done:
                 ; transfer loop (zero-pad variant of rdb_recloop_body)
@@ -64,7 +55,7 @@ k47b2_xfer_byteloop:
                 call    k47b2_nextbyte      ; A = next byte / Cy=1 EOF or chain end
                 jr      c, k47b2_xfer_eofcheck
                 call    dta_put_cnt
-                                            ; Evidence: scratchpad/p1dta_run.out.
+                                            ; Evidence: evidence/p1dta_run.out.
                 jr      k47b2_xfer_byteloop
 k47b2_xfer_eofcheck:
                 ; EOF or chain end, treated alike. A partial record (CNT < RECSIZE: a byte already copied) is zero-padded and counted
@@ -93,32 +84,33 @@ k47b2_xfer_recdone:
                 ; one exit: both A values meet here
 k47b2_ok:
                 xor     a                   ; A = $00: all requested records delivered
-                jr      k47b2_return
+                db      $01                 ; ld bc,nn: skips the next load (the tail below sets BC)
 k47b2_eof:
                 ld      a, 1                ; A = $01: EOF first
-k47b2_return:
                 ld      e, a                ; E = the 0/1 result (A is clobbered by the 24-bit add)
-                ; RR := entry RR + delivered count (24-bit, carry via ADC) into FCB+33..35; a count of 0 leaves RR unchanged (§3.2
+                ; RR (FCB+33..35, untouched during the call) += the delivered count, 24 bits; a count of 0 leaves RR unchanged (§3.2
                 ; step 9). The entry FCB ptr is popped into IY: the IY-return contract (§5.4/§8.50), and iy+33..35 addressing.
                 pop     iy                  ; IY = entry FCB ptr
-                ld      hl, (RDBLK_DONE)    ; HL = records delivered
-                ld      a, (RDBLK_RRSTART)
-                add     a, l
-                ld      (iy+33), a
-                ld      a, (RDBLK_RRSTART + 1)
-                adc     a, h
-                ld      (iy+34), a
-                ld      a, (RDBLK_RRSTART + 2)
-                adc     a, 0
-                ld      (iy+35), a
-                ; BC = HL = records delivered (the count returned across the $47B2 boundary, §1-Q3)
-                ld      b, h
-                ld      c, l
+                push    iy
+                pop     ix
+                ld      bc, (RDBLK_DONE)    ; BC = records delivered
+                call    rr_add_bc
+                ld      h, b
+                ld      l, c                ; HL = BC = records delivered
                 ld      ix, (DPBLIST)       ; IX = the drive-A DPB (§8.50), as published at $F355
                 call     clr_f306   ; dispatcher-flag rule
                 ld      a, e                ; A = the 0/1 EOF result
                 ret
 
+; rr_add_bc -- the FCB's random record (IX +33..35, 24 bits) += BC. Out HL = its low word, A = +35. BC, DE kept.
+rr_add_bc:
+                call    get_rr
+                add     hl, bc
+                call    set_rr
+                ld      a, (ix+35)
+                adc     a, 0
+                ld      (ix+35), a
+                ret
 ; k47b2_nextbyte: the transfer loop's byte fetch.
 ;   out: Cy = 0, A = the next file byte (BDOS_BYTESLEFT > 0; rdblk_getbyte advances BDOS_BYTESLEFT and the sector buffer)
 ;        Cy = 1  BDOS_BYTESLEFT == 0 (clean EOF) or rdblk_getbyte's chain end; the caller treats both alike
@@ -132,7 +124,7 @@ k47b2_nextbyte:
                 or      (hl)
                 inc     hl
                 or      (hl)
-                jp      nz, rdblk_getbyte      ; BYTESLEFT != 0: fetch
+                jp      nz, dnb             ; BYTESLEFT != 0: fetch (a file's sector, or CON)
                 scf                                 ; BYTESLEFT == 0: Cy = 1, clean EOF
                 ret
 
@@ -207,7 +199,7 @@ kr_copy:
 ; it passes. DSKIO routes each sector by its page. The buffer stays used up. A held WRSEQ sector is written first:
 ; it may be one of these. Out Cy = 0: n sectors went in (DONE += 512 n - 1 and CNT := 0, so xfer_recdone counts the
 ; last); Cy = 1: not taken, or the read failed -- the byte path's refill reads it again and reports.
-; Evidence: scratchpad/AE_copymotor.out.
+; Evidence: evidence/AE_copymotor.out.
 kr_whole:
                 ld      a, h
                 cp      2
@@ -323,7 +315,7 @@ wrrnd_extend:
 ; number: the main banner already carries one, and a second would have to be kept in step with it.
 ; CHPUT direct: during the boot scan page 0 is still the main ROM, so conout_emit_e's page-0 swap is not needed.
 ; Every register is preserved because `init` falls through into boot_disk.
-; Evidence: probes/disk/dosl/d6rand.asm, scratchpad/dosl_d6_3.out.
+; Evidence: probes/disk/dosl/d6rand.asm, evidence/dosl_d6_3.out.
 disk_show_banner:
                 push    af
                 push    bc
@@ -333,12 +325,11 @@ disk_show_banner:
                 call    hke_pr              ; CHPUT, 0-terminated
                 jp      wfk_pops            ; pop hl / de / bc / af, ret
 disk_banner:
-                db      "ZB Disk BASIC 1.0"  ; both hosts print it
-disk_crlf:      db      13,10,0             ; (also the hand-over's CR LF, hrunc_tail)
-
+                db      "ZB Disk BASIC 1.0"  ; both hosts print it; disk_crlf below ends it
+disk_crlf:      db      13,10,0             ; (also the hand-over's CR LF, hrunc_tail): keep it right after the banner
 ; u32_dbl -- DAC := DE:HL, unsigned, as a double (DE x 65536 + HL), through the NMS 1200's entries: $46FF (an unsigned
 ; word to a single, through CALBAS), $325C (DAC x the single BC:DE, a double), $3042 (to a double), $269A (DAC += ARG).
-; Evidence: scratchpad/AE_nmscalbas_ref.out (LOF and LOC on the NMS 1200).
+; Evidence: evidence/AE_nmscalbas_ref.out (LOF and LOC on the NMS 1200).
 u32_dbl:
                 push    hl                  ; [the low word]
                 ex      de,hl
@@ -354,14 +345,11 @@ u32_dbl:
                 call    udb_sng             ; DAC := the low word
                 call    $3042
                 jp      $269A               ; DAC += ARG
-udb_sng:
-                ld      ix,$46FF
-                jp      hkd_calbas
 
 ; ms_mks / ms_mkd -- H.MKS / H.MKD: the argument as a single through the Math-Pack's FRCSNG ($2FB2), then the
 ; string of its packed bytes. A double is the single with four zero mantissa bytes appended, exact in this BCD
 ; form, so MKD$ widens here instead of calling FRCDBL, whose published address does not hold on every MSX1.
-; Evidence: scratchpad/AE_fbmkd_acc.out (row mks).
+; Evidence: evidence/AE_fbmkd_acc.out (row mks).
 ms_mks:
                 call    $2FB2               ; FRCSNG
                 ld      c,4
@@ -468,77 +456,28 @@ bdd_hand:
                 and     1
                 or      c
                 ld      c, a                ; C = the code | the write bit
-                ld      hl, (DISKVE)
-                ld      e, (hl)
-                inc     hl
-                ld      d, (hl)
-                ex      de, hl              ; HL = the handler; DE = the cell + 1, as the CF-3300's
                 ld      a, b                ; A = the drive
                 ld      b, 1
                 push    bc
-                call    jp_hl
+                ld      hl, (DISKVE)
+                call    vec_call            ; the handler, page 1 on RAM (disk/pageenv.asm)
                 ld      a, c                ; the answer
                 pop     bc                  ; B = 1, C = the code | write: what Ignore returns
                 dec     a
-                jr      z, bdd_retry        ; 1 Retry
+                jp      z, bdd_retry        ; 1 Retry
                 jp      p, $0000            ; 2 Abort: the warm boot
                 call    bdd_nr              ; Ignore on a NOT-READY read into the directory buffer is a
-                jr      z, bdd_retry        ; Retry, as the CF-3300 (it asks again, for ever); A = $FF either way
+                jp      z, bdd_retry        ; Retry, as the CF-3300 (it asks again, for ever); A = $FF either way
                 pop     hl                  ; 0 Ignore: A = $FF already
                 pop     hl
                 pop     de
                 pop     hl
                 or      a                   ; Cy = 0, A = $FF: "ignored"
                 ret
-bdd_retry:
-                pop     af
-                pop     bc
-                pop     de
-                pop     hl
-; bdos_dskio: dskio for the BDOS's own transfers (write_sector, dskio_calslt -> read_sector, RDABS / WRABS; never the
-; published $4010, whose raw codes PHYDIO and Disk BASIC expect). Same interface as dskio. On an error, when a
-; disk-error handler is installed (DISKVE ($F323) names a cell holding its address; init zeroes the high byte under
-; BASIC (install_basic_hooks), MSX-DOS's own leaves $D609) the handler is entered as on the CF-3300 (black box):
-; A = the drive, B = 1, C = DSKIO's code | 1 for a write. Its answer in C: 1 Retry (the same transfer again), 2 Abort (a
-; warm boot: the CF-3300 lands at COMMAND.COM's prompt), 0 Ignore: Cy = 0 with A = $FF (dskio's own success leaves
-; A = 0), so FMAKE carries on and RDABS / WRABS tell the two apart. With no handler: dskio's result, every register
-; as it left it (BASIC's route).
-; Evidence: scratchpad/AE_fbdrvtbl.out, scratchpad/AE_fberrp.out, scratchpad/XE2_ign_stock.out,
-;   scratchpad/XE3_stock.out, scratchpad/XE4_scr_stock.out.
-bdos_dskio:
-                push    hl
-                push    de
-                push    bc
-                push    af
-                call    dskio
-                jr      nc, bdd_drop
-                push    af
-                ; A failed transfer (a disk taken out, write-protected, unreadable): the next mount loads in full, not the 2-second skip.
-                ; IMG_ST only: FAT_SECPERCLUS stays, since an Ignore lets the operation carry on with its geometry. A dirty image (bit 7)
-                ; stays dirty, so a failed write-back is written again by the next img_flush, and the full mount keeps it rather than
-                ; read the disk's older FAT over it.
-                ld      a, (IMG_ST)
-                and     $80
-                ld      (IMG_ST), a
-                ld      a, (DISKVE + 1)     ; the key: a handler cell outside page 0
-                or      a
-                jr      nz, bdd_hand
-                pop     af
-bdd_drop:                                   ; drop the saved inputs, nothing else touched
-                inc     sp
-                inc     sp
-                inc     sp
-                inc     sp
-                inc     sp
-                inc     sp
-                inc     sp
-                inc     sp
-                ret
-
 ; seldsk_set: BDOS $0E SELDSK: E = the drive (0 A:, 1 B:) -> A = the logical-drive count (DRVCNT, $F347). The drive is stored in
 ; $F247 (CURDRV_CELL) as on the CF-3300 (measured), so CURDRV answers it. An E past the count leaves $F247
 ; alone (not measured on the reference). Every register but A / F kept.
-; Evidence: scratchpad/XB_stock.out.
+; Evidence: evidence/XB_stock.out.
 seldsk_set:
                 ld      a, (DRVCNT)
                 cp      e
@@ -558,33 +497,30 @@ seldsk_set:
 ; through the BDOS console here, since CHPUT and drv_select's calbak into main's page 1 are
 ; not there. Drives past B: under MSX-DOS are left alone. Under MSX-DOS DK_FCB_DRV is the FCB's own drive (fcb_drv, at every
 ; BDOS FCB body's head).
-; Evidence: scratchpad/XB2_stock.out.
+; Evidence: evidence/XB2_stock.out.
 dsel_bdos:
-                or      a
+                and     $7F                 ; bit 7 of an FCB's drive byte is not the drive (attr_hl)
                 jr      nz, dsb_named
                 ld      a, (CURDRV_CELL)
                 inc     a                   ; the default: the current drive
 dsb_named:
-                push    af
+                ld      h, a                ; (H: every caller has HL trashed or saved)
                 in      a, ($A8)
                 and     3                   ; page 0's primary slot: 0 = the BIOS
-                jr      nz, dsb_dos
-                pop     af
-                jp      drv_select          ; BASIC: the DSKIB prompt
-dsb_dos:
-                pop     af
+                ld      a, h
+                jp      z, drv_select       ; BASIC: the DSKIB prompt
                 cp      3
                 ret     nc
                 dec     a                   ; 0 A:, 1 B:
                 ld      hl, DSK_CURDRV
                 cp      (hl)
                 ret     z                   ; the drive already holds it: silent
-                ld      (hl), a
+                call    cur_set             ; (the image written first)
                 call    dsl_say             ; the text; the key, no echo, then CR LF
 ; dsb_key -- dsel_bdos's tail under MSX-DOS: the key (no echo), then CR LF, as the CF-3300 waits with the
 ; cursor after "ready". A: fmt_pr's (no caller reads the key).
 dsb_key:
-                call    innoe_body
+                call    innoe_hold
 dsb_nl:                                     ; fmt_key_nl's CR LF too
                 ld      hl, dsl_text_nl
                 jp      fmt_pr
@@ -606,7 +542,7 @@ hookrow         MACRO   cell, handler
                 ENDM
 ; posd_bytes -- H.POSD's cell as the NMS 1200 writes it: `inc sp / inc sp / jp $6F1D`, MS-BASIC's name parse
 ; going on past its own Bad file name for a name that starts with `*`. INIT copies it, and the copy leaves HL at
-; hook_tab. Evidence: scratchpad/AE_posd_cell.out.
+; hook_tab. Evidence: evidence/AE_posd_cell.out.
 posd_bytes:
                 db      $33, $33, $C3, $1D, $6F
 hook_tab:

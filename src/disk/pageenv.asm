@@ -9,7 +9,7 @@
 ; template in runtime.asm. install_dos_env (runtime.asm) copies the templates
 ; into RAM first.
 ; Also here: srd_load (sequential-read sector load), din_fetch, wzp_seed, hkn_up,
-; wrblk_off24, ram_p1bits, the $41EF CPMVER entry and gtime_body.
+; wrblk_off24, the $41EF CPMVER entry and gtime_body.
 ; CLEAN-ROOM: every constant, address and algorithm here traces to a public source
 ; or a black-box oracle probe; nothing is derived from disassembly. See zerobas's disk/PROVENANCE.md.
 
@@ -63,36 +63,6 @@ lpe_loop:
 ; the page-0 cell address. The BDOS $0C CPMVER page-1 entry at $41EF is called directly by
 ; the shared kernel, so it must not fall into the table's terminator or a veneer
 ; (docs/tier2-m22-cpmver-spec.md §4.1).
-; din_fetch -- A = an INPUT channel's next record byte, +6 moved onto it; at the record's last index (255, or
-; (size - 1) mod 256 once the random record has reached the size: the file's last record) the next record is
-; loaded first (din_fill, disk/fat.asm). CF = none (the end, a failed read). IX = the row. Clobbers BC, DE, HL.
-; +6 is the index of the last byte fetched, as on the CF-3300.
-din_fetch:
-                call    rr_at_size          ; Z = the file's last record (kernel-errtext.asm)
-                ld      c, 255
-                jr      nz, dft_cmp
-                ld      c, (ix+16)
-                dec     c                   ; its last index: (size - 1) mod 256
-dft_cmp:
-                call    dout_pos
-                ld      a, (hl)
-                cp      c
-                jr      z, dft_fill
-                inc     a
-                ld      (hl), a
-                jr      dft_get
-dft_fill:
-                call    din_fill            ; the next record, +6 = 0
-                ret     c
-                xor     a                   ; index 0
-dft_get:
-                ld      e, a
-                ld      d, 0
-                call    rnd_rec             ; HL = the record (block+9)
-                add     hl, de
-                ld      a, (hl)
-                or      a                   ; CF clear
-                ret
 ; wzp_seed -- the end of every WRBLK with HL = 0 (wrblk_zero_path, disk/kernel.asm), grow, hold or shrink:
 ; BDOS_WRFIRST := FAT_FIRSTCLUS (wrblk_set_wrfirst), and the FCB's cluster cache +28/+29 := that first
 ; cluster, +30/+31 := 0, as the VG-8020 + NMS 1200 and the CF-3300 both leave it (measured). WRBLK_CURVALID := 0, so
@@ -106,8 +76,6 @@ wzp_c28:                                    ; (an FCB's cluster cache := HL / 0 
                 ld      (ix+31), a
                 ld      (WRBLK_CURVALID), a
                 ret
-cc_ctlc:        db      "^C", 0             ; no CR LF: the warm-started COMMAND.COM starts its own line
-                                            ; (with CR LF a blank row more than the CF-3300)
 ; cinl_echo -- conin_line_body's echo of a STORED key (E): a control key shows as caret + letter (^E, ^S),
 ; under MSX-DOS and under Disk BASIC alike as on the CF-3300; TAB and printable keys as they are.
 cinl_echo:
@@ -118,13 +86,13 @@ cinl_echo:
                 jr      z, ce_out
                 push    de
                 ld      e, '^'
-                call    conout_body
+                call    conout_echo
                 pop     de
                 ld      a, e
                 add     a, $40
                 ld      e, a
 ce_out:
-                jp      conout_body
+                jp      conout_echo
 ; img_inval -- the image may not be this disk's FAT any more: IMG_ST := 0, so the next fat_mount loads in full
 ; and mnt_if (WRBLK / RDBLK) mounts again. IMG_ST only, not FAT_SECPERCLUS: Disk BASIC's output channel
 ; (hk_chout / hk_chclose -> dout_write) mounts once at OPEN and uses the geometry cells at every later
@@ -150,18 +118,47 @@ img_inval:
                 xor     a
                 ld      (IMG_ST), a
                 ret
-; ram_p1bits -- A = the RAM's subslot in page-1 position (bits 3-2): page 3's, where the stack lives
-; (set_ramad's rule), from the expander of page 3's primary.
-; Evidence: scratchpad/AE_dc_padwatch.out.
-ram_p1bits:
-                ld      a, ($FFFF)
-                cpl
-                rrca
-                rrca
-                rrca
-                rrca
-                and     $0C
+; vec_call -- HL = a handler vector's cell (DISKVE's or BREAKV's): its handler through bdd_call below, HL = the
+; handler and DE = the cell + 1, the registers the CF-3300 enters both handlers with. Clobbers DE, HL.
+; brk_go: a Ctrl-C break under MSX-DOS (cc_break, disk/runtime.asm): BREAKV's handler, entered as the CF-3300
+; enters it: every page RAM, interrupts off, nothing printed yet. The handler echoes `^C` through $535D (ctl_echo,
+; disk/kernel-console.asm) and ends the program itself: the warm start, or in a batch "Terminate batch file (Y/N)?"
+; (N ends the program and keeps the batch). It never returned on the CF-3300; one that does gets the warm boot.
+; Evidence: evidence/AE_breakctx.out.
+brk_go:
+                ld      hl, (BREAKV)
+                call    vec_call
+                rst     $00                 ; page 0 is RAM under MSX-DOS: the warm boot
+vec_call:
+                ld      e, (hl)
+                inc     hl
+                ld      d, (hl)
+                ex      de, hl
+; bdd_call -- bdos_dskio's call into MSX-DOS's disk-error handler, entered as on the references (every page RAM; the
+; handler's own BDOS calls may switch page 1 through $F368 / $F36B and leave it on RAM): $F36B puts page 1 on RAM and
+; returns into the handler, whose RET goes to $F368, which puts the disk ROM back and returns to the caller. Both are
+; register-transparent (wa_seg_*_tmpl), so A, BC, DE and HL = the handler reach it and C comes back.
+; Evidence: evidence/DSKERR_ownhandler.out (an MSX-DOS whose handler prints through $F368 / our console entries).
+bdd_call:
+                push    hl
+                ld      hl, $F368
+                ex      (sp), hl            ; the handler's RET: page 1 back to the disk ROM
+                push    hl                  ; $F36B's RET: into the handler
+                jp      $F36B
+; hold_get -- the console's held key (const_body, disk/runtime.asm): Z: A = the key, the hold emptied; NZ: none
+; held (A clobbered). Other registers kept.
+hold_get:
+                ld      a, (HOLD_F)
+                inc     a                   ; $FF -> 0
+                ret     nz
+                ld      (HOLD_F), a
+                ld      a, (HOLD_K)
                 ret
+; fdx_end -- fdel_body's end after a deletion: the FAT, every copy, once; then A = HL = 0, or the I/O error.
+fdx_end:
+                call    img_flush
+                jp      c, fren_ioerr       ; clr_f306, CF, A = 2
+                jp      fw_hl0              ; $F306 := 0, A = HL = 0
                 ds      $41EF - $, $00      ; pad
 k_41EF:                                     ; $41EF: BDOS $0C CPMVER canonical entry
 ; cpmver_body -- BDOS $0C CPMVER. Entered only by `jp` from the BDOS dispatch.
@@ -200,7 +197,6 @@ hkn_up:
 BR_MAININ       equ     INT_H_HIRAM + (br_mainin_tmpl - int_h_hiram_tmpl)
 BR_P0IN         equ     INT_H_HIRAM + (br_p0in_tmpl - int_h_hiram_tmpl)
 BR_PNIN         equ     INT_H_HIRAM + (br_pnin_tmpl - int_h_hiram_tmpl)
-BR_X55          equ     INT_H_HIRAM + (br_x55_tmpl - int_h_hiram_tmpl)
 BR_BACK         equ     INT_H_HIRAM + (br_back_tmpl - int_h_hiram_tmpl)
 BR_BACK_DI      equ     INT_H_HIRAM + (br_back_di_tmpl - int_h_hiram_tmpl)
 BR1_RAM         equ     INT_H_HIRAM + (int_h_hiram_end - int_h_hiram_tmpl)
@@ -215,7 +211,7 @@ WA_SEG          equ     BR2_RAM + (br2_end - br2_tmpl)  ; the $F368 hook bodies:
                                 ; shares the address and declares none, so one would only DISPUTE
 WA_SEG_ROM      equ     WA_SEG + (wa_seg_rom_tmpl - wa_seg_rom_tmpl)   ; = WA_SEG
 WA_SEG_RAM      equ     WA_SEG + (wa_seg_ram_tmpl - wa_seg_rom_tmpl)
-WA_SEG_SET      equ     WA_SEG + (wa_seg_set_tmpl - wa_seg_rom_tmpl)   ; A = page-1 bits; [bc][af] pushed
+WA_SEG_SET      equ     WA_SEG + (wa_seg_set_tmpl - wa_seg_rom_tmpl)   ; A = the slot; [af] pushed
 BR5_RAM         equ     WA_SEG + (wa_seg_end_tmpl - wa_seg_rom_tmpl)
 BR_GO           equ     BR5_RAM + (br_go_tmpl - br5_tmpl)
 BR_FRAME        equ     BR5_RAM + (br_frame_tmpl - br5_tmpl)
@@ -272,18 +268,12 @@ bre_out:        pop     hl
                 pop     bc
                 ret
 br1_end:
-; df_entptr -- HL = FAT_DBUF + FILES_ENTIDX*32 (the current dir entry).
-; Recomputed from RAM each time so the emit path's register clobber is harmless.
-df_entptr:
-                ld      a,(FILES_ENTIDX)
-                ld      l,a
-                ld      h,0
-                call    hl_x32            ; *32
-; hl_plus_dbuf -- HL += FAT_DBUF (= SECTOR_BUF), DE = FAT_DBUF; Cy as the add leaves it. df_entptr's tail,
-; shared with other callers.
+; srch_entry -- fr_entry (disk/fat.asm) for the search cursor's entry (SNEXT).
+srch_entry:
+                ld      hl,(BDOS_SRCHIDX)
+                jp      fr_entry
+; hl_plus_dbuf -- HL += FAT_DBUF (= SECTOR_BUF), DE = FAT_DBUF; Cy as the add leaves it.
 hl_plus_dbuf:
                 ld      de,FAT_DBUF
                 add     hl,de
                 ret
-cc_skip:        call    innoe_body          ; ^X: the next key goes too
-                jp      cc_get

@@ -78,7 +78,8 @@ DSKIO_ENTRY     equ     $4010   ; our DSKIO ($4000 + $10)
 ; Addresses: the MSX2 Technical Handbook hook table (grade B, docs/allowed-sources.md),
 ; corroborated by a black-box diff of the hook region between the VG-8020 (no disk)
 ; and the CF-3300 (disk): 35 slots carry an `F7 87 <addr> C9` stub there.
-; The seven this ROM claims below are all among those 35 slots.
+; The conversion and verb hooks below are among those 35 slots; the hookrow table
+; (disk/kernel-rdblk.asm) lists everything this ROM claims.
 ; Evidence: probes/basic/basic_probe_nodisk.py, disk/docs/overview/basic-hooks.md.
 H_DSKF          equ     $FE12   ; DSKF
 H_MKI           equ     $FE30   ; MKI$
@@ -100,9 +101,11 @@ H_DSKI          equ     $FE17   ; DSKI$
 H_COPY          equ     $FE08   ; COPY
 H_ERRP          equ     $FEFD   ; error-print hook: this ROM prints ERR 60..71
 DISKVE          equ     $F323   ; word -> a cell holding the disk-error handler's address
+BREAKV          equ     $F325   ; word -> a cell holding the Ctrl-C break handler's address (MSX-DOS sets both)
 KEY_GETPNT      equ     $F3FA   ; MSX work area GETPNT: the key buffer's get pointer (word); co_ctl reads the
                                 ; pending key through it without taking it
 PRN_ECHO        equ     $F23B   ; (1 B) the printer-echo flag: Ctrl-P 1, Ctrl-N 0
+ED_LINE         equ     $F459   ; BUFIN builds the line here (in KBUF, idle under MSX-DOS), as the CF-3300 (evidence/AE_buftmpl_watch.out); 255 B max, to BUF $F55E
 DSKBUF_PTR      equ     $F351   ; word -> the DSKI$/DSKO$ sector buffer; the disk ROM writes it
                                 ; at init (basic/sysvars.inc has the same cell and the reading)
 ; FSECTOR_BUF is not mirrored here: it arrives through disk/basic-resident-abi.inc,
@@ -112,7 +115,7 @@ DSKBUF_PTR      equ     $F351   ; word -> the DSKI$/DSKO$ sector buffer; the dis
 ; field.asm's three verbs. Addresses measured on the CF-3300 by un-claiming
 ; each cell and seeing which verb starts answering ERR 5; consecutive, 5 apart,
 ; the shape a hook table has.
-; Evidence: scratchpad/hookid_probe.py.
+; Evidence: evidence/hookid_probe.py.
 H_LSET          equ     $FE21   ; LSET
 H_RSET          equ     $FE26   ; RSET
 H_FIELD         equ     $FE2B   ; FIELD
@@ -124,9 +127,11 @@ H_RUNC          equ     $FECB   ; BASIC clears its program state (NEW / a typed 
 H_GETP          equ     $FE4E   ; MS-BASIC: the file block's address and mode
 H_NODE          equ     $FEB7   ; MS-BASIC: the device of a name without one
 MOTOR_CNT       equ     $F1BF   ; (1 B) interrupts left until the motor goes off, 0 = none counting (ms_timi);
-                                ; the CF-3300 counts in this cell (scratchpad/AE_motorram.out)
+                                ; the CF-3300 counts in this cell (evidence/AE_motorram.out)
 TIMI_SAVE       equ     $F1C0   ; (5 B) H.TIMI as found before this ROM claimed it; ms_timi ends there
-MOTOR_FRAMES    equ     100     ; the motor's run-on after a transfer: the CF-3300's 2.0 s at 50 Hz (scratchpad/AE_motorram.out)
+MOTOR_FRAMES    equ     120     ; the motor's run-on after a transfer, in interrupts: the CF-3300's constant (2.0 s at
+                                ; its 60 Hz, 2.4 s at 50 Hz; evidence/AE_motorram.out). The NMS 1200 fixes 150 the
+                                ; same way, whatever the frequency (evidence/AE_motor60.out)
 H_TIMI          equ     $FD9F   ; the timer interrupt: the motor's switch-off (ms_timi), then the earlier claim
 H_POSD          equ     $FEBC   ; MS-BASIC: a name that starts with `*` (the NMS 1200 writes `inc sp / inc sp / jp $6F1D` here)
 H_NULO          equ     $FE5D   ; MS-BASIC: open the file at the block (E = the mode)
@@ -165,7 +170,7 @@ HO_VERLINE      equ     $7D31   ; MEASURED, NOT PUBLISHED (one host-BASIC target
 HO_RUNBUF       equ     $4173   ; MEASURED, NOT PUBLISHED: the host BASIC runs the line after HL
                                 ; (= BUF+9), reached by a JP with the stack empty
 HO_BSAVE_RET    equ     $6E95   ; MEASURED, NOT PUBLISHED (Joost's ruling): the word BSAVE's name parse returns to,
-                                ; H.PARD's stack slot 3 (scratchpad/AE_pardret_ref.out)
+                                ; H.PARD's stack slot 3 (evidence/AE_pardret_ref.out)
 HO_BLOAD_RET    equ     $6EC9   ; MEASURED, NOT PUBLISHED (Joost's ruling): the same for BLOAD
 SAVSTK          equ     $F6B1   ; PUBLISHED: BASIC's saved stack pointer
 FILTAB          equ     $F860   ; PUBLISHED: -> the file pointer table (its next word: NULBUF)
@@ -179,7 +184,7 @@ SLTWRK          equ     $FD09   ; PUBLISHED: 2 B per slot x page, a ROM's work-a
 ; Our slot's page-1 entry holds the work-area base the references publish
 ; there: the CF-3300 $F1BF (3-1), the HBD-F1 $F1C0 (1-0), each = its INIT
 ; HIMEM + $2A, and N lower under a foreign claim of N (measured on both references).
-; Evidence: scratchpad/AE_wasize_ref.out.
+; Evidence: evidence/AE_wasize_ref.out.
 SLTWRK_BASE     equ     INIT_HIMEM + $2A   ; NOT-A-CELL: $F1BF, the CF-3300's value at N = 0
 RDSLT           equ     $000C   ; MSX BIOS: A = the byte at HL in slot A (MSX2 TH)
 STARTUP_WORD    equ     $7D2F   ; main ROM: the word naming the machine's start-up-screen routine
@@ -199,12 +204,14 @@ H_DGET          equ     $FE80   ; MS-BASIC: GET / PUT's record I/O, the block at
 ;
 ; the $F37D door, the current drive and the FDC driver state, placed outside the CF-3300's buffer spans
 F37D_DOOR       equ     $F331   ; the $F37D target, a 5-byte CALLF door -- the CF-3300's place (5 B)
+HOLD_F          equ     $F336   ; the console's held key: $FF while one is held, else 0 -- the CF-3300's place (1 B)
+HOLD_K          equ     $F337   ; the held key (CONST, or console output, took it from the BIOS buffer) (1 B)
 DSK_CURDRV      equ     $F33F   ; the logical drive the one physical drive holds now -- 0 A:, 1 B: (1 B)
                                 ; the CF-3300's own current-drive cell -- 00 -> 01 -> 00
                                 ; with its A: / B: prompts
 ; The FDC block sits in $F313-$F31A -- 16 B the CF-3300 clears at INIT and never writes in any measured scenario,
 ; zero at every step (the CF's RET-stub table is $F24E-$F2B7, not here)
-; Evidence: scratchpad/drvswap_probe.py.
+; Evidence: evidence/drvswap_probe.py.
 DBUF_TAG        equ     $F23F   ; the logical sector SECTOR_BUF holds, set only by SEQREAD's
                                 ; own load; $FFxx = nothing -- the CF-3300's data-buffer tag cell (2 B)
 DSK_MEDIA       equ     $F313   ; the media ID DSKIO seats sectors by (bit 0 two sides, bit 1 8 a track) (1 B)
@@ -217,7 +224,7 @@ FDC_TRY         equ     $F31A   ; read attempt counter (1 B)
 ; Sector buffer (512 bytes), the data sector. It is main's FSECTOR_BUF, and WBUF below is main's
 ; FWBUF; why sharing them is safe: disk/docs/overview/ram-sharing.md. disk.asm asserts both
 ; equalities at build time. Placed at the CF-3300's file-data buffer (its DRVTBL +7).
-; Evidence: scratchpad/bufaudit.py.
+; Evidence: evidence/bufaudit.py.
 SECTOR_BUF      equ     $ED95   ; 512-byte sector buffer ($ED95..$EF94) = main FSECTOR_BUF
 
 ; --- FAT12 geometry + iterator state (disk/PROVENANCE.md §Scratch RAM) ------
@@ -256,7 +263,7 @@ FAT_SECPERFAT   equ     $F2C2   ; sectors per FAT copy (word; from BPB +22)
 ; HOOK_SLOT, CLAIM_D and VERIFY_F stay clear of $F1C5-$F1C8, which a foreign
 ; claim of 440..473 B covers (the CF-3300 installs up to 473 and keeps nothing fixed
 ; below $F1C9). Two of them are copies of published DRVTBL cells.
-; Evidence: scratchpad/AE_claim473_1.out, scratchpad/claimuse_probe.py.
+; Evidence: evidence/AE_claim473_1.out, evidence/claimuse_probe.py.
 HOOK_SLOT       equ     $F348   ; our slot byte = DRVTBL+0 itself (INIT copies it there) (1)
 ; CLAIM_D: a cartridge scanned before ours that claimed N bytes (HIMEM = $F380 - N
 ; at our INIT) moves every number the references publish by -N and leaves every
@@ -265,7 +272,7 @@ HOOK_SLOT       equ     $F348   ; our slot byte = DRVTBL+0 itself (INIT copies i
 ; layout_rebuild's callers pass their HIMEM as an offset from GETWRK_AREA and it
 ; adds this cell. It is the published DRVTBL+3 ($F34B, the same value INIT puts
 ; there), inside the fixed area, which no claim takes from us.
-; Evidence: scratchpad/AE_schemeD.md, scratchpad/AE_wasize.md.
+; Evidence: evidence/AE_schemeD.md, evidence/AE_wasize.md.
 CLAIM_D         equ     $F34B   ; $4030's work-area value, GETWRK_AREA - N = DRVTBL+3 itself (2 B)
 VERIFY_F        equ     $F23C   ; (1 B) a fixed-area byte nothing else writes. BDOS VERIFY: 0 off, else on -- verify_body stores E, INIT clears it,
                                 ; DSKIO's write reads each sector back while set; own cell
@@ -283,7 +290,7 @@ DPBLIST         equ     $F355   ; (2 B) the published DPB-pointer list's drive-A
 ; DOS-phase-only (dead during BASIC/loader); SFIRST always seeds it before any
 ; SNEXT reads it, so no init-time build is needed. See disk/PROVENANCE.md §BDOS.
 ; Placed where the CF-3300 keeps its working entry's root index ($F2FE-$F2FF).
-; Evidence: scratchpad/AE_drvswap.out.
+; Evidence: evidence/AE_drvswap.out.
 BDOS_SRCHIDX    equ     $F2FE   ; runtime dir-search cursor (word)
 ; The runtime DTA base (where SFIRST/SNEXT write the found 32-byte dir image) is
 ; the disk work-area's current-DTA cache at the fixed address $F23D. The stock
@@ -295,15 +302,22 @@ BDOS_SRCHIDX    equ     $F2FE   ; runtime dir-search cursor (word)
 DOS_DTAPTR      equ     $F23D   ; disk work-area current-DTA cache (word, LE)
 ; FAT12 working scratch (transient within a single call)
 FAT_PARITY      equ     $F2EC   ; nonzero = odd cluster, 0 = even (FAT12 nibble pack; fat_write_fat_entry's) (1 B)
-; An FAT entry is addressed in the image, FAT_IMG + cluster * 3 / 2; $F2ED-$F2F0 are free.
+; An FAT entry is addressed in the image, FAT_IMG + cluster * 3 / 2; $F2EF-$F2F0 are free.
+; DIR_TAG -- the logical sector FAT_MBUF holds as read from the disk, so a root-directory read of the same
+; sector is skipped, as both references skip it; $FFxx = none. Set by rs_mbuf; cleared by every other
+; writer of FAT_MBUF and a failed read or write through it; trusted only while IMG_ST bit 0 holds.
+; Evidence: evidence/AE_dirtag.out, evidence/AE_closedir.out.
+DIR_TAG         equ     $F2ED   ; (2 B, word)
 ; FAT_IMG -- the mounted disk's whole FAT (copy 0), read by fat_mount (img_load) at every mount: the CF-3300's
 ; drive-A image place, sized for its largest FAT, 3 sectors. A FAT over 3 sectors is refused
 ; at the mount (the CF never reads one). Every FAT read and patch is here. A patch marks drive A's image dirty
 ; (IMG_ST bit 7) and img_flush writes the whole image to every copy at the
 ; operation's end (the CF-3300's write-back); drive B's patch is still written through, its sector(s)
-; at once. The image holds the MOUNTED disk's FAT whatever its drive letter
-; (one physical drive, reloaded at every mount).
+; at once. Drive B's FAT goes to its own image, FAT_IMG_B, as on the CF-3300 (img_base picks by DSK_CURDRV;
+; one physical drive: only the current drive's image is valid, reloaded at every mount after a swap).
 FAT_IMG         equ     $E595   ; drive A's FAT image ($E595..$EB94, 1536 B)
+FAT_IMG_B       equ     $DF94   ; drive B's FAT image ($DF94..$E593, 1536 B): the CF-3300's place, above the two-drive
+                                ; HIMEM ($DF93); with CTRL held there is no B: and BASIC's file slots may cover it
 ; IMG_ST -- the image's state, in the CF-3300's own cell just under A's
 ; image. Bit 0: FAT_IMG holds drive A's disk's FAT, loaded by a full mount (img_load) and not
 ; invalidated since. Set only by img_load with DSK_CURDRV = 0; cleared (img_inval, disk/kernel.asm) at INIT, at
@@ -382,9 +396,9 @@ BDOS_BYTESLEFT  equ     $F309   ; bytes of the open file not yet delivered (4-by
 ; Every one of these is per call: each entry seeds them before it reads them, and
 ; SAVE ,A reloads its cursor from FCB #0 at every crossing. So they overlay the
 ; per-call RDBLK block $F2CD-$F2DB (disk/init.asm, reordered for it), the 11 B run kept
-; contiguous for wr_reset. No call holds both live; DIRSEC / DIROFF
+; contiguous. No call holds both live; DIRSEC / DIROFF
 ; lie over RDBLK_DONE / DST only (disk/disk.asm asserts).
-; Evidence: scratchpad/copyslow_s6e_overlay.md.
+; Evidence: evidence/copyslow_s6e_overlay.md.
 BDOS_WRCLUS     equ     $F2CD   ; chain-tail cluster currently being filled (word)
 BDOS_WRFIRST    equ     $F2CF   ; file's first cluster, 0 until first allocated (word)
 BDOS_WRSECIDX   equ     $F2D1   ; sector index within the current cluster (byte)
@@ -424,16 +438,6 @@ FWR_DIROFF      equ     BDOS_DIROFF     ; dir entry's offset within it
 ; Placed at the CF-3300's directory / FAT sector buffer (its DRVTBL +9 publishes
 ; it; DSKBUF_PTR, which points here, reads the CF's own $EB95).
 WBUF            equ     $EB95   ; write-back FAT/dir sector buffer ($EB95..$ED94) = main FWBUF
-; RND_HSEC, DBUF_DIRTY and DSK_STAMP sit at $EFEC-$EFF1, between the BDOS file cells
-; (ending at FILES_ENTIDX $EFEB) and P1_BLIT ($EFFE), in
-; the CF-3300's media-check buffer span ($EF95..), where zerobas keeps no buffer and no
-; zerobas scenario of the RAM atlas writes (docs/ram-atlas.md, $EFB6-$EFFD).
-; RND_HSEC -- the data sector a
-; random-file PUT left in FAT_MBUF UNWRITTEN, 0 = none (sector 0 is the boot sector,
-; never a record's). read_sector serves a re-read of it from the buffer and writes it
-; out before any other read; rh_flush writes it on demand. Zeroed by INIT.
-; (disk/docs/overview/ram-sharing.md)
-RND_HSEC        equ     $EFEC   ; (2) word
 ; "Not yet on disk" is IMG_ST bit 7 for the whole image, written back by img_flush at an
 ; operation's end; nothing defers or holds.
 ; DBUF_DIRTY -- the data sector a sequential write
@@ -441,7 +445,7 @@ RND_HSEC        equ     $EFEC   ; (2) word
 ; it there until a WRSEQ moves to another sector, any FCLOSE, DSKRST or WRBLK writes it; directory work and RDABS
 ; leave it. Zeroed by INIT (rh_init). It lives where both references keep a word they carry across BDOS calls,
 ; above drive B's DPB: $EF95-$F194 is the per-call transfer area (disk/docs/overview/ram-sharing.md).
-; Evidence: scratchpad/AE_wpfile_flushpts.out, scratchpad/AE_pagecase_persist.out.
+; Evidence: evidence/AE_wpfile_flushpts.out, evidence/AE_pagecase_persist.out.
 DBUF_DIRTY      equ     $F1BD   ; (2) word
 ; BSAVE / BLOAD (disk/kernel-binio.asm): H.PARD sends the statement back to this ROM after the name.
 BSV_DRV         equ     $EFF2   ; the drive, 0 = the default (1 B)
@@ -451,8 +455,7 @@ BSV_STUB        equ     $EFF4   ; the CALLF stub to bsv_go the name's parse retu
 BSV_ARG         equ     $EFF4   ; over the spent stub: the addresses as given -- BSAVE start, end, exec;
                                 ; BLOAD offset (6 B)
 ; JIFFY at the last sector command (fdc_prep sets it every
-; time); DSKCHG's clock -- "unchanged" only within ~2 s of it. It must not share
-; RND_HSEC's cell: every sector command would write JIFFY into the held-sector tag.
+; time); DSKCHG's clock -- "unchanged" only within ~2 s of it.
 ; basic/sysvars.inc holds the same address under the same name.
 DSK_STAMP       equ     $F31B   ; (2)
 
@@ -469,14 +472,14 @@ DSK_STAMP       equ     $F31B   ; (2)
 ; running, the same lifetime-disjoint reuse as RRND_RECSEC/RRND_CLUSSEC above.
 ; The disk ROM's per-call cells (WRBLK_* / RDBLK_* here and in disk/init.asm, the FAT
 ; engine's transients, P1_DEST, BOOT_SV_*, BDOS_DTA) sit in
-; the CF-3300's kernel working cells $F2C4-$F2FC; the COPY_STAMP / DPSAVE_SP aliases are kept.
+; the CF-3300's kernel working cells $F2C4-$F2FC; the DPSAVE_SP alias is kept.
 ; $F2C4-$F2EB is below INIT's SP ($F2EC): none of these is live during INIT.
-; Evidence: scratchpad/copyslow_overlay_plan.md.
+; Evidence: evidence/copyslow_overlay_plan.md.
 WRBLK_REC       equ     $F2C4   ; the 24-bit BYTE offset of the next write (3 bytes)
 WRBLK_RECSEC    equ     $F2C7   ; wrblk_seek's sector-in-cluster (1 B)
-COPY_STAMP      equ     WRBLK_REC ; $F2C4..$F2C7 (WRBLK_REC..WRBLK_RECSEC, asserted in disk.asm): Disk BASIC COPY's SOURCE time/date (+22..25), carried to the
-                                  ; destination as the CF-3300 does. Borrowed: only DOS WRBLK uses
-                                  ; these 4 bytes, and it never runs inside a BASIC COPY (4 B)
+; COPY_OTHERDRV -- Disk BASIC COPY: the drive code of whichever of source / destination is not in DK_FCB_DRV (they
+; trade places at each swap), in COPY's own stash after COPY_SRC.
+COPY_OTHERDRV   equ     $EFE5   ; DISK-ONLY: the other drive code (1 B)
 WRBLK_RS        equ     $F2C8   ; resolved record size (FCB+14..15, 0 -> 128) (word)
 WRBLK_CNT       equ     $F2DE   ; BYTES still to write this call (word, counts down to 0)
 WRBLK_REQ       equ     $F2DC   ; the ORIGINAL requested count (word; WRBLK returns HL = requested,
@@ -500,11 +503,9 @@ WRBLK_CURSEC    equ     $F2CB   ; word: sector-in-file the iterator currently si
 ; FAT allocator: allocation starts from the caller's last cluster, as the CF-3300's,
 ; so there is no allocation-hint cell (fat_alloc_cluster is reached from
 ; WRBLK/WRSEQ/create-then-write).
-; The one-shot RR*RS size multiply (wrblk_mul_rr_rs) runs AFTER fat_find's SECTOR_BUF
-; scan and BEFORE fat_dir_update's own WBUF read/write -- no fat_alloc_cluster/
-; fat_write_fat_entry call happens during the multiply itself, so WBUF's tail is safe,
-; transient scratch for it (WBUF is a full 512-byte sector buffer with ample unused
-; tail at any instant it is not mid-I/O).
+; The one-shot RR*RS size multiply (wrblk_mul_rr_rs) keeps its product in WBUF's tail: no
+; fat_alloc_cluster / fat_write_fat_entry call happens during the multiply, and the multiply
+; drops the held-sector tag first (dtag_clr), so the next directory read of that sector reads it.
 WRBLK_MULACC    equ     WBUF + 500  ; 32-bit product accumulator (LE)
 
 ; FCB / directory-entry field offsets (Microsoft FAT spec §3.4; MSX2 TH FCB).
@@ -564,11 +565,11 @@ CMD_WRITE       equ     $A0     ; write sector, single record (Type II, $A0 base
 
 ; The disk machine's boot HIMEM -- the CF-3300's, measured.
 ; disk/kernel-rdblk.asm install_basic_hooks.
-; Evidence: scratchpad/clearmax_run.out.
+; Evidence: evidence/clearmax_run.out.
 DISK_HIMEM      equ     $DE77
 ; The CF-3300's boot HIMEM with CTRL held -- one drive, a smaller disk work
 ; area (measured). disk/init.asm set_ramad.
-; Evidence: scratchpad/bootkeys_run.out.
+; Evidence: evidence/bootkeys_run.out.
 CTRL_HIMEM      equ     $E48D   ; NOT-A-CELL: a HIMEM value, stored at boot
 
 ; Disk file #6's FCB on a CTRL boot.
