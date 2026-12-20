@@ -253,7 +253,7 @@ ver 0.34  2026-12-12(CET) "Disk Duck"
           * The interrupt routine raises BASIC's SPRITE, INTERVAL and
             STRIG traps
           * More BIOS fixes; see CHANGELOG.md for the full list
-ver 0.35  2026-12-19(CET) "spinning faster"
+ver 0.35  2026-12-20(CET) "spinning faster"
           * The disk ROM is zerobas's cbios-disk-rom-7: MSX-DOS copies
             files faster, with console, file and disk-error fixes
           * The C-BIOS_Disk extension also starts on MSX2 machines with
