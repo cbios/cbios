@@ -9,7 +9,7 @@
 ; Main's ex_kill hands the cursor over and decodes the status; the body is here.
 ;
 ;   in   FN_RESUME = the statement cursor, just past the KILL token
-;   out  DISKOP_STATUS = the dirverb disposition; FN_RESUME = the resume cursor;
+;   out  A = the disposition, decoded by hkn_done; FN_RESUME = the resume cursor;
 ;        CF = 1 (claimed), which is what chan_gate tests
 ;
 ; No `ei`: measured on a real disk, KILL advances TIME the same with and without one; the verb
@@ -36,14 +36,13 @@ hk_kill:
                 jr      nz,hkk_done
                 dec     a                   ; the I/O error: 2
 hkk_done:
-                ; The disposition goes to hkn_done in A and is decoded there. DISKOP_STATUS is shared with main's
-; FAT primitives, so it is not pre-set (NAME would answer `Syntax error` at an empty drive).
+                ; The disposition goes to hkn_done in A and is decoded there; no RAM cell holds it.
                 jr      hkn_done            ; 0 none matched / 1 deleted / 2 mount error or open file
 
 ; --- hk_name: NAME's body, run in the disk ROM (MSX2 TH hook; disk/docs/hooks/H.NAME.md) ---
 ;
 ;   in   FN_RESUME = the statement cursor, just past the NAME token
-;   out  DISKOP_STATUS, and main's ex_name decodes it; CF = 1 (claimed)
+;   out  A = the disposition, decoded by hkn_done; CF = 1 (claimed)
 ;
 ; NAME's outcomes are KILL's three (0 not found, 1 done, 2 mount / I-O), decoded by hkn_done;
 ; the missing-`AS` syntax error is a fourth, status 4.
@@ -157,16 +156,10 @@ hk_err_exit:
                 ld      ix, $406F
                 jp      $0159               ; CALBAS
 
-; --- hk_claim_status: the claimed-hook tail (own design; behaviour measured, evidence/killopen_probe.py n_open and k_* rows) ---
-; A = the verb's DISKOP_STATUS; stored, returns CF=1 (claimed). A pending code does not mark
-; "no channel live": chan_gate's claimed path reads DISKOP_STATUS and returns, so the code survives
-; with the channel left live, as on the CF-3300 (traps 64 / 65).
-
-
 ; --- hk_copy: COPY's body, both halves, in the disk ROM (MSX2 TH hook; disk/docs/hooks/H.COPY.md) ---
 ;
 ;   in   FN_RESUME = the statement cursor, just past the COPY token
-;   out  DISKOP_STATUS, decoded by hkn_done; CF = 1 (claimed)
+;   out  A = the disposition, decoded by hkn_done; CF = 1 (claimed)
 ;
 ; Dispositions are KILL's 0/1/2 plus 3 = ERR 5 and 4 = ERR 2. A missing `TO` folds into 3: the CF-3300
 ; parses the one-argument form and refuses it with ERR 5, not ERR 2 (evidence/AE_copynoto.out).
@@ -251,13 +244,14 @@ hk_srcfind:
 ; MS-BASIC's statement hook on any BASIC: HL = the text past the token; A = 1 for LFILES, else CHRGTR's byte.
 ;
 ;   in   HL = the statement cursor, just past the FILES/LFILES token
-;   out  DISKOP_STATUS 0/1/2, decoded by hkn_done; CF = 1 (claimed)
 ;
 ; The selector rides the stack across the evaluator: the filespec is a string expression, and
-; `FILES INPUT$(5,#1)` reaches the drive through fatprim_bounce, whose first instruction is
-; `ld (DISKOP_OP),a`. Writing the selector before the evaluator would hand the dirverb tenant
-; a FAT-primitive selector. An abort inside the evaluator cannot leak the pushed word:
-; raise_error resets SP from SAVSTK.
+; `FILES INPUT$(5,#1)` reads a file before the listing starts. An abort inside the evaluator
+; cannot leak the pushed word: raise_error resets SP from SAVSTK. The selector and the result
+; live in the disk ROM's own cells (FILES_OP, FILES_HIT), never in a system variable the host
+; owns.
+;
+;   out  A = FILES_HIT 0/1/2, decoded by hkn_done; CF = 1 (claimed)
 hk_files:
                 ; Evidence: evidence/AE_fbfiles_entry.out.
                 ei                          ; the hook arrives DI (CALSLT)
@@ -283,19 +277,19 @@ hkf_chk:
 hkf_run:
                 pop     af                  ; the selector, asserted only now
                 push    hl                  ; hkn_done's slot: the cursor
-                ld      (DISKOP_OP),a       ; op, sink and layout
-                call    hkf_body            ; writes DISKOP_STATUS itself
-                ld      a,(DISKOP_STATUS)
+                ld      (FILES_OP),a        ; op, sink and layout
+                call    hkf_body            ; writes FILES_HIT itself
+                ld      a,(FILES_HIT)
                 jr      hkc_done            ; (-> hkn_done) 0 none -> 53 / 1 -> the next statement / 2 -> the pending code
 
 ; --- hkf_body: the directory search and the 8.3 emit (disk/docs/hooks/H.FILE.md) ---
 ;
-;   in   DISKOP_OP = DISKOP_SEL_FILES | DISKOP_SEL_LFILES (op AND sink AND
+;   in   FILES_OP = DISKOP_SEL_FILES | DISKOP_SEL_LFILES (op AND sink AND
 ;        layout); FILES_HASPAT = 1 if DISK_FCB_NAME holds an 8.3 wildcard
-;   out  DISKOP_STATUS = 0 nothing matched / 1 ok / 2 mount or DSKIO error
+;   out  FILES_HIT = 0 nothing matched / 1 ok / 2 mount or DSKIO error
 ;
-; DISKOP_STATUS is working state here: no call-back happens after `hkf_run`, so no FAT-primitive
-; shim writes the cell during the walk. The end reads it back to know whether anything was emitted.
+; FILES_HIT is working state here, in the pattern flag's cell once that is read. The end reads it
+; back to know whether anything was emitted.
 ;
 ; Interrupts: the hook is entered with them off and nothing here turns them on; read_sector is
 ; a plain local `call dskio`.
@@ -311,11 +305,11 @@ hkf_body:
                 ; CON on both references; evidence/AE_filesdev.out). The search FCB is the parse's name block
                 ; (its drive byte is not read under BASIC); the DTA it fills (33 B) is a frame on the stack, and
                 ; the DTA pointer is put back after.
-                xor     a
-                ld      (DISKOP_STATUS),a
-                ld      (DISKOP_ERR),a      ; a failed read leaves its code; the end of the root none
                 ld      a,(FILES_HASPAT)
-                or      a
+                or      a                   ; NZ: a pattern
+                ld      a,0                 ; (flags kept)
+                ld      (FILES_HIT),a       ; nothing matched yet
+                ld      (DISKOP_ERR),a      ; a failed read leaves its code; the end of the root none
                 jr      nz,hfb_pat
                 ld      hl,DISK_FCB_NAME    ; a bare FILES: every name
                 ld      b,11
@@ -357,7 +351,7 @@ hfb_end:
 ; print `File not found`, send nothing, and leave the head parked.
                 call    op_lfiles
                 ret     nz                  ; screen: leave the cursor put
-                ld      a,(DISKOP_STATUS)
+                ld      a,(FILES_HIT)
                 dec     a                   ; 1 = at least one entry emitted
                 ret     nz                  ; nothing emitted -> head never moved
                 ld      (LPTPOS),a          ; A is 0 here
@@ -438,7 +432,7 @@ df_out:
                 push    hl
                 push    de
                 push    bc
-                ld      c,a                 ; C survives the DISKOP_OP load
+                ld      c,a                 ; C survives the FILES_OP load
                 call    op_lfiles
                 ld      a,c
                 jp      z,dfo_lpt

@@ -11,7 +11,7 @@ date.
 ## [0.35] - 2026-12-19
 
 ### Changed
-- cbios_disk.rom is zerobas tag cbios-disk-rom-6: MSX-DOS writes runs of sectors at once, keeps its last sector and the root sector between calls, and gains console, FCB and disk-error fixes
+- cbios_disk.rom is zerobas tag cbios-disk-rom-7: MSX-DOS writes runs of sectors at once, keeps its last sector and the root sector between calls, and gains console, FCB and disk-error fixes
 
 ### Fixed
 - The C-BIOS_Disk extension installed nothing on an MSX2 with Microsoft's BIOS: the disk ROM took its slot from A instead of C

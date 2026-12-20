@@ -530,9 +530,9 @@ set_rr:
 cr_chkdir_f:
                 call    dbuf_flush
                 jp      cr_chkdir
-; op_lfiles -- A := DISKOP_OP; Z when it is DISKOP_SEL_LFILES.
+; op_lfiles -- A := FILES_OP; Z when it is DISKOP_SEL_LFILES.
 op_lfiles:
-                ld      a,(DISKOP_OP)
+                ld      a,(FILES_OP)
                 cp      DISKOP_SEL_LFILES
                 ret
 ; rr_at_size: Z = an FCB row's random record (+33..35) has reached its size (+16..18): 24 bits, a

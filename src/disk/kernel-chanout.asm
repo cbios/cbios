@@ -140,16 +140,16 @@ hkp_name:
 hkp_sp          equ     skip_sp
 
 ; df_first -- FILES's screen listing starts on a fresh row: after `PRINT "AB";` the CF-3300 puts the
-; first name under AB, not beside it. Only before the first entry (DISKOP_STATUS still 0); after
+; first name under AB, not beside it. Only before the first entry (FILES_HIT still 0); after
 ; each later one df_emit's end-of-row test has left the cursor at column 0 or with room. Sets
-; DISKOP_STATUS = 1 (at least one entry matched). HL (the entry) survives: df_out preserves it.
+; FILES_HIT = 1 (at least one entry matched). HL (the entry) survives: df_out preserves it.
 ; Evidence: probes/disk/disk_probe_filesnl.py.
 df_first:
-                ld      a,(DISKOP_STATUS)
+                ld      a,(FILES_HIT)
                 or      a
                 ret     nz                  ; not the first entry
                 inc     a
-                ld      (DISKOP_STATUS),a   ; at least one entry matched
+                ld      (FILES_HIT),a       ; at least one entry matched
                 call    op_lfiles
                 ret     z                   ; the printer keeps its own head rule
                 ld      a,(CSRX)

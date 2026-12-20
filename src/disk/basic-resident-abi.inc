@@ -24,16 +24,16 @@ ENDFLAG equ 0F6FFH   ; 1 = END/STOP reached, stop the run (1 B)
 ONEFLG equ 0F6BBH   ; 1 B: $FF = currently inside a handler (no RESUME
 STRSCR equ 0F55EH   ; = BUF ($F55E): [len][bytes:STRMAX] staging (256 B)
 FN_RESUME equ 0F6BCH   ; cursor past a filename expr (2 B) -- the reference's TEMP2
-DISKOP_STATUS equ 0FCAEH   ; tenant -> main: the disposition (1 B)
 DISK_FCB_NAME equ 0EF9CH   ; DISK-ONLY: +1..+11: 8.3 name field (11 bytes)
 FILES_HASPAT equ 0F09DH   ; DISK-ONLY: FILES: 1 = a filespec pattern is in DISK_FCB_NAME (1)
+FILES_HIT equ 0F09DH   ; DISK-ONLY: FILES: 0 none matched / 1 some / 2 a disk error; the
+FILES_OP equ 0EFEBH   ; DISK-ONLY: FILES: DISKOP_SEL_FILES / DISKOP_SEL_LFILES, from hkf_run to the end (1)
 FAC equ 0F7F6H   ; float accumulator = DAC: value bytes as tokenised (8)
 FPERR equ 0F7B9H   ; runtime numeric-error flag: 0 none / 1 overflow / (1 B)
 FACTYP equ 0F663H   ; 2=int / 4=single / 8=double (1)
 FSECTOR_BUF equ 0ED95H   ; DISK-ONLY: file data / read sector buffer ($ED95..$EF94; the CF-3300's)
 FWBUF equ 0EB95H   ; DISK-ONLY: FAT/dir metadata sector buffer ($EB95..$ED94; the CF-3300's)
 STRPTR equ 0FD0EH   ; pointer to the [len][bytes] descriptor (2 bytes)
-DISKOP_OP equ 0FCACH   ; main -> tenant: DISKOP_SEL_* primitive selector (1)
 DISKOP_ERR equ 0FC9AH   ; tenant -> main: ERR code of the last DSKIO failure, 0 = none (1)
 CLPTR equ 0F6EDH   ; CLOAD/LOAD: store cursor into the program area (2)
 CLINK equ 0F6EFH   ; CLOAD/LOAD: saved link word of the current line
@@ -53,7 +53,6 @@ BL_OFS equ 0F69FH   ; 2 B: main -> tenant, BLOAD's offset (0 = none) -- the refe
 COPY_SRC equ 0EFD5H   ; DISK-ONLY: the source's 11-byte 8.3 name field
 COPY_CLUS equ 0EFE0H   ; DISK-ONLY: the source's first cluster (word)
 COPY_LEFT equ 0EFE2H   ; DISK-ONLY: bytes still to copy (3-byte LE; a floppy file is under 16 MB)
-FILES_ENTIDX equ 0EFEBH   ; DISK-ONLY: FILES: dir entry index 0..15 within a sector (1)
 LPTPOS equ 0F415H   ; printer head column, 0-based (1)
 FCH_ACTIVE equ 0F733H   ; channel live in the engine globals, 0 = none (1)
 FCH_MODES equ 0F71CH   ; 16 B ($F71C..$F72B)

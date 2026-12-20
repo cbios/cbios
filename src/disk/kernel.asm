@@ -808,7 +808,7 @@ dsl_say:
                 jp      fmt_pr              ; ":" CR LF "and strike a key when ready"
 hkf_io:
                 ld      a,2
-                ld      (DISKOP_STATUS),a   ; hkn_done raises the pending disk code
+                ld      (FILES_HIT),a       ; hkn_done raises the pending disk code
                 ret
 
 
