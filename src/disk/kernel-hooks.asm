@@ -63,17 +63,14 @@ sltwrk_pub:
                 push    af
                 call    sw_put
                 pop     af
-; INIT: it does `ld a,(SCAN_SLOT)` immediately before loading IY/IX and calling
-; CALSLT, and CALSLT passes AF through to the target — black-box confirmed: at
-; our INIT entry A = $87 (slot 3-1) on every C-BIOS_MSX1_*_BASIC_DISK machine.
-; So we read the slot byte from A as the FIRST thing INIT does, before anything
-; clobbers it. COUPLING: this depends on the caller delivering the slot in A,
-; which both the standard BIOS scan and basic/initext.asm do (the latter is our
-; own code; the dependence is documented here and in disk/PROVENANCE.md §INIT).
+; INIT: A = this ROM's slot byte, which init_gate (disk/kernel-basent.asm) takes from C, where every
+; BIOS boot scan measured and zerobas BASIC's own (basic/islands.asm) leave it. It is read as the FIRST
+; thing INIT does, before anything clobbers it.
 ;
 ; Sources: SYSTEM $F37D — MSX2 TH, work area; C-BIOS systemvars.asm. HPHYD $FFA7,
 ; CALLF/RST 30h idiom — docs/archive/disk/expansion-protocol.md (CF-3300 black-box trace)
-; + MSX2 TH §2. Slot-in-A INIT convention — MSX2 TH + CF-3300/own-scan oracle.
+; + MSX2 TH §2. The INIT slot (C) — measured on the V-25, FS-A1, NMS 8220,
+; VG-8020, CF-3300 and C-BIOS (evidence/AE_initslot.out).
 init:
                 ; --- capture this ROM's slot byte (A on INIT entry; see header) ---
                 ; Do this FIRST, before anything clobbers A.
