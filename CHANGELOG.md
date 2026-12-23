@@ -16,6 +16,7 @@ date.
 ### Changed
 - cbios_disk.rom is zerobas tag cbios-disk-rom-9: on MSX2 and newer the clock chip gives the date and time; with one drive, PHYDIO, DSKIO and DSKFMT ask for the right disk, and an open file stays on its own disk
 - BLTVM and BLTMV in the sub-ROM are faster
+- The sub-ROM is now two files: cbios_sub_msx2.rom and cbios_sub_msx2+.rom replace cbios_sub.rom; a machine file of your own needs the new name
 - The "No cartridge found." screen says that C-BIOS starts disks too when there is a disk drive
 
 ### Fixed
@@ -37,6 +38,7 @@ date.
 - GRPPRT in SCREEN 5-8 drew control codes as characters and never wrapped at the right edge
 - CLS in SCREEN 5-7 used a wrong fill colour for some values of BAKCLR and left out the function key line
 - CHGCLR in the sub-ROM set wrong colours for values above 15
+- WRTVDP in the MSX2+ sub-ROM kept no copies of R#25-R#27
 
 ## [0.35] - 2026-12-20
 

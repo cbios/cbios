@@ -28,10 +28,6 @@
 ; THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ;
 
-                include "hardware.asm"
-
-; Note: VDP could also be V9958, but for the subrom there is no difference.
-VDP:            equ     V9938
 COMPILE_FONT:   equ     YES
 CALL_SUB:       equ     NO
 MODEL_MSX:      equ     MODEL_SUBROM
