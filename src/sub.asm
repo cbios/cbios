@@ -2960,6 +2960,9 @@ bltvv:
 ; Registers: All
 bltvm:
                 ld      hl,(SX)
+                ld      ix,bltvm_dot
+; HL = the screen data; IX = bltvm_dot, or blt_in for a file's
+bltvm_from:
                 ld      c,(hl)                  ; read NX from screen data to BC
                 inc     hl
                 ld      b,(hl)
@@ -3077,6 +3080,7 @@ bltvm_get:
 bltvm_byte:
                 ld      c,(hl)
                 inc     hl
+                jp      (ix)                    ; bltvm_dot or blt_in
 bltvm_dot:
                 ld      a,c
                 bit     7,e
@@ -3106,6 +3110,9 @@ bltvm_mask:
 ;            the VDP stops early and the last dot it gave is repeated.
 bltmv:
                 ld      hl,(DX)
+                ld      ix,bltmv_stored
+; HL = where it goes; IX = bltmv_stored, or blt_out for a file
+bltmv_to:
                 ld      bc,(NX)
                 ld      de,(NY)
                 ld      (hl),c                  ; write NX to screen data
@@ -3169,6 +3176,8 @@ bltmv_read:
                 jr      nz,bltmv_next
                 ld      (hl),c
                 inc     hl
+                jp      (ix)                    ; bltmv_stored or blt_out
+bltmv_stored:
                 ld      c,1
 bltmv_next:
                 dec     de
@@ -3188,80 +3197,312 @@ bltmv_fill:
                 add     a,a
                 jr      nc,bltmv_fill
                 ld      (hl),a
+                inc     hl
                 or      a
                 ret
 
 ;-------------------------------------
+; The calls that copy to and from a disk file. A file name is a quoted string,
+; "D:NAME.EXT", and a 0. An error goes to H.ERRO with BASIC's number in E: 13 no
+; quote, 53 not found, 55 the file ends too soon, 56 bad name, 62 bad drive,
+; 66 disk full, 67 directory full. In BUF, after the block, are the FCB and a
+; buffer.
+BLT_FCB:        equ     SX + 15
+BLT_BUF:        equ     BLT_FCB + 37
+BLT_END:        equ     ENDBUF                  ; less than 256 bytes further
+BLT_BDOS:       equ     $23BF                   ; in the main ROM
+BLT_ERROR:      equ     $23C2
+
+;-------------------------------------
 ; $019D BLTVD
-; Function:  Copy from diskfile to VRAM
-; Input:     SX = address to diskfile name
-;            DX, DY, NX, NY, ARG_, L_OP
-;            NX and NY are required in diskfile
+; Function:  Copy from a disk file to VRAM
+; Input:     SX = address of the file's name; DX, DY, ARG_, L_OP
+; Output:    NX, NY as in the file, which is screen data as BLTVM's
+;            C-flag set if NX or NY is 0
 ; Registers: All
-; NOTE: this implementation is still a stub!
 bltvd:
-                push    hl
-                push    af
-                ld      hl,bltvd_text
-                call    print_debug
-                pop     af
-                pop     hl
-                ret
-bltvd_text:     db      "BLTVD",0
+                ld      de,(SX)
+                ld      c,$0F
+                call    blt_open
+                call    blt_fill
+                ld      ix,blt_in
+                jp      bltvm_from
+
+; bltvm_byte read C from HL - 1: was that past the buffer?
+blt_in:
+                ld      a,l
+                cp      (BLT_END + 1) & $FF
+                jp      nz,bltvm_dot
+                call    blt_fill
+                jp      bltvm_byte
 
 ;-------------------------------------
 ; $01A1 BLTDV
-; Function:  Copy from VRAM to diskfile
-; Input:     SX, SY, DX, NX, NY, ARG_, L_OP
-;            DX = address to diskfile name
-;            NX and NY are written to diskfile
+; Function:  Copy from VRAM to a disk file
+; Input:     SX, SY, NX, NY, ARG_; DX = address of the file's name
+; Output:    the file: screen data as BLTMV's
+;            C-flag set if NX or NY is 0
 ; Registers: All
-; NOTE: this implementation is still a stub!
 bltdv:
-                push    hl
+                ld      de,(DX)
+                ld      c,$16
+                call    blt_open
+                ld      hl,BLT_BUF
+                ld      ix,blt_out
+                call    bltmv_to
                 push    af
-                ld      hl,bltdv_text
-                call    print_debug
+                call    blt_flush
+                call    blt_close
                 pop     af
-                pop     hl
                 ret
-bltdv_text:     db      "BLTDV",0
+
+blt_out:
+                ld      a,l
+                cp      BLT_END & $FF
+                call    z,blt_flush
+                jp      bltmv_stored
 
 ;-------------------------------------
 ; $01A5 BLTMD
-; Function:  Copy from diskfile to RAM
-; Input:     SX = address to diskfile name
-;            DX = base address in RAM
-;            DY = end address in RAM
+; Function:  Copy from a disk file to RAM
+; Input:     HL = the block: the address of the file's name, a word not used,
+;                 the first and the last address in RAM
+; Output:    C-flag clear
 ; Registers: All
-; NOTE: this implementation is still a stub!
+; Remark:    Stops at the end of the file.
 bltmd:
-                push    hl
-                push    af
-                ld      hl,bltmd_text
-                call    print_debug
-                pop     af
-                pop     hl
-                ret
-bltmd_text:     db      "BLTMD",0
+                ld      d,h
+                ld      e,l
+                inc     hl
+                inc     hl
+                inc     hl
+                inc     hl
+                ld      a,$0F
+                jr      blt_ram
 
 ;-------------------------------------
 ; $01A9 BLTDM
-; Function:  Copy from RAM to diskfile
-; Input:     SX = base address in RAM
-;            SY = end address in RAM
-;            DX = address to diskfile name
+; Function:  Copy from RAM to a disk file
+; Input:     HL = the block: the first and the last address in RAM, the address
+;                 of the file's name
+; Output:    C-flag clear
 ; Registers: All
-; NOTE: this implementation is still a stub!
 bltdm:
-                push    hl
+                ld      d,h
+                ld      e,l
+                inc     de
+                inc     de
+                inc     de
+                inc     de
+                ld      a,$16
+; HL -> first and last address, DE -> address of the name, A = open or create
+blt_ram:
                 push    af
-                ld      hl,bltdm_text
-                call    print_debug
+                ld      c,(hl)
+                inc     hl
+                ld      b,(hl)
+                inc     hl
+                ld      a,(hl)
+                inc     hl
+                ld      h,(hl)
+                ld      l,a
+                or      a
+                sbc     hl,bc
+                inc     hl                      ; HL = how many
+                ex      de,hl
+                ld      a,(hl)
+                inc     hl
+                ld      h,(hl)
+                ld      l,a
+                ex      de,hl
                 pop     af
+                push    hl
+                push    bc
+                ld      c,a
+                call    blt_open
+                ld      a,c
+                ld      c,$27
+                rra
+                jr      c,blt_ram_io            ; $0F: read
+                dec     c
+blt_ram_io:
+                pop     de
                 pop     hl
+                call    blt_io
+                xor     a
+blt_close:
+                ld      c,$10
+; Calls the disk ROM's function C for the FCB
+; Output   : A, HL - the function's
+; Registers: F, DE; interrupts are on
+blt_fcb:
+                ld      de,BLT_FCB
+blt_bdos:
+                push    ix
+                push    bc
+                exx
+                push    hl
+                push    de
+                push    bc
+                exx
+                ld      ix,BLT_BDOS
+                call    call_main
+                exx
+                pop     bc
+                pop     de
+                pop     hl
+                exx
+                pop     bc
+                pop     ix
                 ret
-bltdm_text:     db      "BLTDM",0
+
+; Fills the buffer from the file, or writes what is in it before HL
+; Output   : HL - the buffer
+; Registers: AF
+blt_fill:
+                ld      hl,BLT_END
+                ld      a,$27                   ; random block read
+                jr      blt_buffer
+blt_flush:
+                ld      a,$26                   ; random block write
+blt_buffer:
+                push    de
+                push    bc
+                ld      c,a
+                ld      de,BLT_BUF
+                or      a
+                sbc     hl,de
+                call    blt_io
+                pop     bc
+                pop     de
+                ld      hl,BLT_BUF
+                ret
+
+; Reads (C = $27) or writes (C = $26) HL bytes at DE
+; Registers: AF, DE, HL
+blt_io:
+                push    hl
+                push    bc
+                ld      c,$1A                   ; set the transfer address
+                call    blt_bdos
+                pop     bc
+                pop     hl
+                call    blt_fcb
+                or      a
+                ret     z
+                ld      e,66
+                bit     0,c
+                jr      z,blt_error
+                ld      a,h                     ; the end of the file: an error if
+                or      l                       ; nothing was left
+                ret     nz
+                ld      e,55
+blt_error:
+                ld      ix,BLT_ERROR
+                jp      call_main
+
+; Opens (C = $0F) or creates (C = $16) the file with the name at DE
+; Registers: AF, B, DE, HL
+blt_open:
+                ld      hl,BLT_FCB + 36
+                xor     a
+                ld      b,25
+blt_open_zeros:
+                ld      (hl),a
+                dec     hl
+                djnz    blt_open_zeros
+                ld      b,11
+blt_open_spaces:
+                ld      (hl),' '
+                dec     hl
+                djnz    blt_open_spaces
+                ld      (hl),a                  ; HL = the drive: 0 is the default
+blt_open_quote:
+                ld      a,(de)
+                inc     de
+                cp      ' '
+                jr      z,blt_open_quote
+                cp      '"'
+                ld      a,13
+                jr      nz,blt_open_error
+                inc     de
+                ld      a,(de)
+                dec     de
+                cp      ':'
+                jr      nz,blt_open_name
+                ld      a,(de)
+                inc     de
+                inc     de
+                and     $DF
+                sub     'A'
+                ld      b,a
+                ld      a,(NMBDRV)
+                dec     a
+                cp      b
+                ld      a,62
+                jr      c,blt_open_error
+                inc     b
+                ld      (hl),b
+blt_open_name:
+                inc     hl
+                ld      b,8
+                call    blt_open_part
+                bit     3,b
+                jr      nz,blt_open_bad         ; no name
+                cp      '.'
+                jr      nz,blt_open_ext         ; or the ninth character
+                inc     de
+blt_open_ext:
+                ld      hl,BLT_FCB + 9
+                ld      b,3
+                call    blt_open_part
+                cp      '.'
+                jr      nz,blt_open_call
+                inc     b
+                djnz    blt_open_bad            ; a dot after 0-2 characters
+blt_open_call:
+                or      $FF                     ; stays without a disk ROM
+                call    blt_fcb
+                ld      hl,1                    ; records of one byte
+                ld      (BLT_FCB + 14),hl
+                inc     a
+                ret     nz
+                ld      a,53
+                bit     0,c
+                jr      nz,blt_open_error
+                ld      a,67
+blt_open_error:
+                ld      e,a
+                jr      blt_error
+blt_open_bad:
+                ld      a,56
+                jr      blt_open_error
+
+; Copies up to B characters of a name from DE to HL, as capitals
+; Output   : DE - the first one not copied, also in A; B - how many fewer
+; Registers: F, HL
+blt_open_part:
+                ld      a,(de)
+                or      a
+                ret     z
+                cp      '"'
+                ret     z
+                cp      '.'
+                ret     z
+                inc     b
+                dec     b
+                ret     z
+                cp      'a'
+                jr      c,blt_open_store
+                cp      'z' + 1
+                jr      nc,blt_open_store
+                sub     'a' - 'A'
+blt_open_store:
+                ld      (hl),a
+                inc     hl
+                inc     de
+                dec     b
+                jr      blt_open_part
 
 ;-------------------------------------
 ; $0131 VDPSTA

@@ -3573,6 +3573,15 @@ lp_strprn:
                 include "font.asm"
 
         IF VDP != TMS99X8
+; For the disk calls of the sub-ROM (BLTVD, BLTDV, BLTMD, BLTDM), at a fixed
+; address: one sub-ROM serves every main ROM.
+                ds      $23bf - $
+                jp      BDOS            ; $23BF: the disk ROM needs page 0 here
+                call    H_ERRO          ; $23C2: E = a BASIC error number
+                ld      de,str_file_error
+                jp      print_error
+str_file_error: db      "File error",0
+
 ; The settings in the clock chip, block 2: adjust X and Y (registers 1 and 2),
 ; SCREEN mode (3, bit 0), width (4 and 5, low and high), colours, beep. They
 ; are valid with the ID 10 in register 0 and a width of 1-80, or 1-32 in

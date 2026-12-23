@@ -339,6 +339,12 @@ BUFMIN:         equ     $F55D
 ; for INPUT or LINE INPUT BASIC statements
 BUF:            equ     $F55E
 
+; F347: the number of drives; there only with a disk ROM, as is F37D
+NMBDRV:         equ     $F347
+
+; F37D: the disk ROM's file functions, function number in C
+BDOS:           equ     $F37D
+
 ; F562-F570: used by bitblit routines to store the register data
 SX:             equ     $F562
 SY:             equ     $F564
