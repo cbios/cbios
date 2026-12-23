@@ -1998,16 +1998,15 @@ chgmod_regs:
                 ld      a,(SCRMOD)
                 cp      2
                 jr      nc,chgmod_graphic
-        IF COMPILE_FONT != NO
-                call    init_font
-        ENDIF
-                ld      a,(SCRMOD)
                 or      a
                 call    nz,clrspr_tables
                 call    chgclr
                 call    cls
                 ld      ix,$00C9        ; FNKSB: the function key line
                 call    call_main
+        IF COMPILE_FONT != NO
+                call    init_font       ; last: it stays whole if tables overlap
+        ENDIF
                 jr      chgmod_end
 chgmod_graphic:
                 cp      5

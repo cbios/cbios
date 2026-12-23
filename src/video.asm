@@ -1435,25 +1435,42 @@ init_vdp:
 
                 ret
 
+        IF CALL_SUB = NO
         IF COMPILE_FONT != NO
 ;------------------------------
 ; Initialise font.
-; Uploads font to VRAM address specified by CGPBAS.
+; Uploads the font at CGPNT to the VRAM address in CGPBAS: in one block from
+; page 0 of the main ROM, where C-BIOS's own font is, else byte by byte.
 init_font:
-        IF MODEL_MSX != MODEL_SUBROM
-                ld      hl,B_Font
+                ld      hl,CGPNT
+                ld      a,(EXPTBL)
+                cp      (hl)
+                ld      hl,(CGPNT+1)
                 ld      de,(CGPBAS)
                 ld      bc,$0800
+                jr      nz,init_font_lp
+                ld      a,h
+                cp      $38
+                jr      c,init_font_rom
+init_font_lp:
+                call    font_byte
+                ex      de,hl
+                call    wrtvrm
+                ex      de,hl
+                inc     de
+                cpi                     ; INC HL, DEC BC; P/V: BC is not 0
+                jp      pe,init_font_lp
+                ret
+init_font_rom:
+        IF MODEL_MSX != MODEL_SUBROM
                 jp      ldirvm
         ELSE
-                ld      hl,$1BBF  ; == B_Font
-                ld      de,(CGPBAS)
-                ld      bc,$0800
                 ld      iy,(EXPTBL-1)
                 ld      ix,$005C
                 call    calslt
                 ei
                 ret
+        ENDIF
         ENDIF
         ENDIF
 
@@ -1671,18 +1688,24 @@ getpat:
                 add     hl,bc
                 ld      b,8
                 ld      de,PATWRK
-getpat_loop:    push    bc
-                push    de
-                push    hl
-                ld      a,(CGPNT)
-                call    rdslt
-                pop     hl
-                pop     de
-                pop     bc
+getpat_loop:
+                call    font_byte
                 ld      (de),a
                 inc     de
                 inc     hl
                 djnz    getpat_loop
+                ret
+
+; Input    : HL - an address in the slot in CGPNT
+; Output   : A - the byte there; interrupts are off
+; Registers: F
+font_byte:
+                push    bc
+                push    de
+                ld      a,(CGPNT)
+                call    rdslt
+                pop     de
+                pop     bc
                 ret
 
         IF MODEL_MSX != MODEL_SUBROM
