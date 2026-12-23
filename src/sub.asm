@@ -332,7 +332,12 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 jp      vdpsta
 
 ; $0135 KYKLOK
+                ds      $0135 - $,$C9
+                jp      kyklok
+
 ; $0139 PUTCHR
+                ds      $0139 - $,$C9
+                jp      putchr
 
 ; $013D SETPAG Switches display page.
                 ds      $013D - $,$C9
@@ -1731,6 +1736,86 @@ line_copy_size:
                 add     hl,bc
                 pop     af
                 jr      nz,line_copy_part
+                ret
+
+;-------------------------------------
+; $0135 KYKLOK
+; Function : Switches the kana lock (KANAST) and its lamp. With bit 0 of MODE
+;            set it clears that bit and only turns the lamp off. Does nothing
+;            outside Japan.
+; Registers: AF, B, HL
+kyklok:
+                call    japanese_only
+                ld      b,$80           ; bit 7 of PSG register 15: lamp off
+                ld      hl,MODE
+                bit     0,(hl)
+                res     0,(hl)
+                jr      nz,kyklok_lamp
+                ld      hl,KANAST
+                ld      a,(hl)
+                inc     a
+                jr      z,kyklok_kana   ; $FF, on: off
+                ld      a,$FF
+                ld      b,0
+kyklok_kana:
+                ld      (hl),a
+kyklok_lamp:
+                ld      a,15
+                out     (PSG_REGS),a
+                in      a,(PSG_STAT)
+                and     $7F
+                or      b
+                out     (PSG_DATA),a
+                ei
+                ret
+
+;-------------------------------------
+; $0139 PUTCHR
+; Function : Puts a character in the key buffer, as if it was typed. Does
+;            nothing outside Japan.
+; Input    : A - the character
+;            Z - put it in as it is; NZ - convert from romaji to kana first
+; Output   : Z - the buffer is full, the character is lost
+; Registers: AF, HL
+; TODO     : The conversion: with NZ the character goes in as it is too.
+putchr:
+                call    japanese_only
+                ld      hl,(PUTPNT)
+                ld      (hl),a
+                inc     hl
+                ld      a,l
+                cp      (KEYBUF + 40) % 256
+                jr      nz,putchr_next
+                ld      hl,KEYBUF
+putchr_next:
+                ld      a,(GETPNT)
+                cp      l
+                jr      z,putchr_full
+                ld      (PUTPNT),hl
+putchr_full:
+                ei
+                ret
+
+; Returns with interrupts off if the main ROM's character set (the low 4 bits
+; of $002B) is Japanese; else it returns to the caller's caller.
+; Registers: F; HL if not Japanese
+japanese_only:
+                push    hl
+                push    de
+                push    bc
+                push    af
+                ld      hl,$002B
+                ld      a,(EXPTBL)
+                call    rdslt
+                and     $0F
+                pop     bc
+                ld      a,b
+                pop     bc
+                pop     de
+                pop     hl
+                ret     z
+                pop     hl
+                ei
                 ret
 
 ;-------------------------------------
