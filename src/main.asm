@@ -858,50 +858,38 @@ gtpad_done:
                 ret
 
 gtpad_sense:
-                ; Two conversions: the first one's channel is unknown, the
-                ; second is X. If touched, read X and Y twice, until both
-                ; readings agree.
+                ; If touched, read three conversions: SI during one picks
+                ; the channel of the next. The first is discarded, then X, Y.
                 ld      a,l
-                add     a,h
-                add     a,h
-                ld      b,a             ; CS high, SI low: X next
-gtpad_retry:
-                call    gtpad_frame     ; B = 0 after a conversion
-                call    gtpad_frame
+                call    gtpad_out       ; CS high
                 in      a,(PSG_STAT)
                 rra                     ; CF = pin 1: not touched
                 jr      c,gtpad_done
-                call    gtpad_xy2
-                push    de
-                call    gtpad_xy2
-                ex      (sp),hl
-                sbc     hl,de           ; CF = 0 after gtpad_out
-                pop     hl
-                jr      nz,gtpad_retry
+                call    gtpad_frame_si  ; SI low: X next
+                call    gtpad_frame_si  ; SI high: E = X, Y next
+                ld      d,e
+                call    gtpad_frame_si  ; SI low: E = Y
+                in      a,(PSG_STAT)
+                rra                     ; lifted meanwhile: X and Y are wrong
+                jr      c,gtpad_done
                 ld      (PADY),de       ; PADY = E, PADX = D
                 jr      gtpad_done      ; CF = 0: $FF
 
-; Read X and Y. Output: D = X, E = Y; X is next. Changes: AF, B, C
-gtpad_xy2:
-                call    gtpad_frame_si  ; X
-                ld      d,e
-                                        ; falls through: Y
-
-; Read one conversion and start the next.
-; Input:   B = R15 bits to toggle first (gtpad_frame_si: SI),
-;          C = R15, H = SCK, L = CS
-; Output:  E = result, B = 0, R14 selected
+; Toggle SI, read one conversion and start the next.
+; Input:   C = R15 (CS high), H = SCK, L = CS
+; Output:  E = result, B = 0, R14 selected, CS high
 ; Changes: AF
 gtpad_frame_si:
-                ld      b,h
-                sla     b               ; SI = SCK * 2
-gtpad_frame:
-                ld      a,b
-                call    gtpad_out       ; CS high, SCK high, SI
+                ld      a,h
+                add     a,a             ; SI = SCK * 2
+                call    gtpad_out
+                ld      b,0             ; bounded: this may not be a pad
 gtpad_eoc:
                 in      a,(PSG_STAT)
                 and     $02
-                jr      z,gtpad_eoc     ; wait for the end of the conversion
+                jr      nz,gtpad_conv   ; the end of the conversion
+                djnz    gtpad_eoc
+gtpad_conv:
                 ld      a,l
                 call    gtpad_out       ; CS low: the result comes out
                 ld      b,8
