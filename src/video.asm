@@ -1502,6 +1502,12 @@ cls_table:
                 dw      cls_screen8
         ENDIF
 
+        IF MODEL_MSX = MODEL_SUBROM
+cls_fill:       equ     bigfil          ; in the active page
+        ELSE
+cls_fill:       equ     filvrm
+        ENDIF
+
 cls_screen0:
                 ld      bc,40*24
         IF VDP != TMS99X8
@@ -1518,8 +1524,7 @@ cls_screen1:
 cls_text:
                 ld      hl,(NAMBAS)
                 ld      a,$20
-                call    filvrm
-
+                call    cls_fill
         IF MODEL_MSX = MODEL_SUBROM
                 ld      hl,$0101
                 ld      (CSRY),hl
@@ -1540,12 +1545,12 @@ cls_screen2:
                 ld      bc,$1800
                 ld      hl,(GRPCOL)
                 push    bc
-                call    filvrm
+                call    cls_fill
                 pop     bc
 
                 xor     a
                 ld      hl,(GRPCGP)
-                jp      filvrm
+                jp      cls_fill
 
 cls_screen3:
                 ld      a,(BAKCLR)      ; BAKCLR * 16 OR BAKCLR, all 8 bits
@@ -1557,7 +1562,7 @@ cls_screen3:
                 or      b
                 ld      bc,$600         ; 64 x 48 blocks, two per byte
                 ld      hl,(MLTCGP)
-                jp      filvrm
+                jp      cls_fill
 
         IF VDP != TMS99X8
 ; A = BAKCLR OR BAKCLR with its nibbles exchanged, all 8 bits

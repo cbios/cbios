@@ -13,6 +13,7 @@ date.
 - DSPFNK in the sub-ROM
 - DOGRPH in the sub-ROM draws a line; SCALXY there scales SCREEN 2 and 4
 - SCANR and SCANL in the main ROM work in SCREEN 5-8
+- CLRTXT in the sub-ROM
 
 ### Changed
 - cbios_disk.rom is zerobas tag cbios-disk-rom-9: on MSX2 and newer the clock chip gives the date and time; with one drive, PHYDIO, DSKIO and DSKFMT ask for the right disk, and an open file stays on its own disk
@@ -47,6 +48,7 @@ date.
 - The graphics cursor calls in the sub-ROM used one bit per pixel in SCREEN 2 and 4, and SETC ignored the logical operation
 - CHGMOD and the INI calls coming from SCREEN 7 or 8 wrote part of the tables to a wrong place in VRAM
 - CLRSPR ignored the active page in SCREEN 1, and wrote to VRAM in SCREEN 0 on MSX2+
+- CLS in the sub-ROM ignored the active page in SCREEN 0-4, and did not set the border colour in SCREEN 2-4
 
 ## [0.35] - 2026-12-20
 

@@ -302,7 +302,6 @@ MODEL_MSX:      equ     MODEL_SUBROM
 
 ; $0119 CLRTXT
                 ds      $0119 - $,$C9
-                ei
                 jp      clrtxt
 
 ; $011D DSPFNK
@@ -1470,46 +1469,50 @@ nvbxfl:
 
 ;-------------------------------------
 ; $0115 CLS
-; Function : Clears the screen of the mode in SCRMOD; in SCREEN 0 and 1 also
-;            draws the function key line if it is on
-; Input    : BAKCLR
+; Function : Clears the screen of the mode in SCRMOD; in SCREEN 0 and 1 as
+;            CLRTXT, in SCREEN 2-4 followed by CHGCLR
+; Input    : BAKCLR, ACPAGE
 ; Registers: All
-; Remark   : In SCREEN 0 and 1 without the key line the interrupt state stays
-;            as it was; else interrupts are on afterwards.
 cls_sub:
-                ld      a,i             ; P/V: interrupts on
-                jp      pe,cls_sub_clear
-                ld      a,i             ; again: an NMOS Z80 reads P/V 0 when
-cls_sub_clear:                          ; an interrupt comes during LD A,I
-                push    af
-                call    cls
-                pop     bc
                 ld      a,(SCRMOD)
                 cp      2
-                ret     nc
+                jr      c,clrtxt
+                cp      5
+                jp      nc,cls
+                call    cls             ; with all 8 bits of BAKCLR, which
+                jp      chgclr          ; CHGCLR cuts to 4
+
+;-------------------------------------
+; $0119 CLRTXT
+; Function : Clears 24 rows of text at NAMBAS in any screen mode, puts the
+;            cursor home and draws the function key line if it is on
+; Input    : ACPAGE; SCREEN 0: LINLEN (80 columns above 40)
+; Registers: All
+; Remark   : The interrupt state stays as it was, but with a V9938 the key
+;            line leaves interrupts on.
+clrtxt:
+                ld      a,i             ; P/V: interrupts on
+                jp      pe,clrtxt_clear
+                ld      a,i             ; again: an NMOS Z80 reads P/V 0 when
+clrtxt_clear:                           ; an interrupt comes during LD A,I
+                push    af
+                ld      a,(SCRMOD)
+                or      a
+                call    z,cls_screen0   ; returns Z
+                call    nz,cls_screen1
                 ld      a,(CNSDFG)
                 or      a
+        IF VDP = V9958
+                call    nz,dspfnk
+                pop     bc
+        ELSE
+                pop     bc
                 jp      nz,dspfnk
+        ENDIF
                 bit     2,c             ; P/V as it was
                 ret     nz
                 di
                 ret
-
-;-------------------------------------
-; $0119 CLRTXT
-; Function : Clear Text-screen
-; Registers: All
-; NOTE: this implementation is still a stub!
-clrtxt:
-                push    hl
-                push    af
-                ld      hl,clrtxt_text
-                call    print_debug
-                pop     af
-                pop     hl
-                jp      cls
-clrtxt_text:    db      "CLRTXT",0
-
 
 ;-------------------------------------
 ; $013D SETPAG
@@ -1702,8 +1705,7 @@ chgmod_graphic:
                 call    c,chgmod_names
                 pop     af
                 call    nc,chgclr
-                call    cls             ; SCREEN 2-4: with all 8 bits of BAKCLR,
-                call    chgclr          ; which CHGCLR cuts to 4
+                call    cls_sub
                 call    clrspr_tables
 chgmod_end:
                 call    enascr
