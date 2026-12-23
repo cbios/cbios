@@ -309,7 +309,7 @@ fdc_st_loop:
                 pop     bc
                 ret
 
-; drv_select's text (kernel.asm).
+; dsl_say's text (kernel.asm).
 dsl_text_1:     db      13,10,"Insert diskette for drive ",0
 dsl_text_2:     db      ":",13,10,"and strike a key when ready",0     ; the wait comes before the CR LF
 dsl_text_nl     equ     disk_crlf
@@ -371,17 +371,20 @@ f83_tab:
 f83_out:
                 pop     hl
                 ret
-; wrseq_flush -- WRSEQ's fat_flush_data_sector, held: DBUF_DIRTY $FFFF asks ffds_haveclus to keep the sector.
-; Cy = 1 comes only from before that point (no cluster: disk full / the FAT entry), with $FFFF left -- then
-; nothing is held and the tag is stale. Cy kept (dbt_clr and the stores keep the flags); A is bsw_full's to set.
+; wrseq_flush -- WRSEQ's fat_flush_data_sector, held: DBUF_HELD $FF asks ffds_haveclus to keep the sector.
+; Cy = 1 comes only from before that point (no cluster: disk full / the FAT entry), with $FF left -- then
+; nothing is held and the tag is stale. Cy kept; A is bsw_full's to set.
 wrseq_flush:
-                ld      hl, $FFFF
-                ld      (DBUF_DIRTY), hl
+                ld      hl, DBUF_HELD
+                ld      (hl), $FF
                 call    fat_flush_data_sector
                 ret     nc
-                ld      hl, 0
-                ld      (DBUF_DIRTY), hl
-                jp      dbt_clr
+                ld      hl, DBUF_HELD
+                ld      (hl), 0
+                push    af
+                call    dbt_clr
+                pop     af
+                ret
 ; rp_rom -- RES_PRINT's loop ($F1C9's RAM part jumps here with the disk ROM in page 1, kernel-errtext.asm): each byte
 ; of the '$'-terminated string at DE through conout_body, which keeps DE but takes the byte in E.
 rp_rom:
@@ -453,9 +456,7 @@ wrseq_rd:                                   ; $4775: BDOS $14 SEQREAD
                 pop     ix                  ; IX = the FCB (POP keeps the flags)
                 ld      a, 1
                 ret     c
-                call    fcb_rec
-                inc     hl
-                call    fcb_setrec          ; CR / EX := R + 1
+                call    fcb_next            ; CR / EX := R + 1
                 xor     a                   ; A = $00 delivered
                 ret
 ; CALBAS helpers for hk_dski / hk_dsko
@@ -593,12 +594,40 @@ fgr_bad:
 fgr_fail:
                 ld      a, 12               ; no media ID: DSKIO's "other error" (69)
                 jp      dc_fail
+; clk_wr2 -- the number A as two digits: the high one to the clock chip's register C, the low one below it; C - 2.
+; Trashes A, B.
+clk_wr2:
+                ld      b, -1
+cw_ten:
+                inc     b
+                sub     10
+                jr      nc, cw_ten
+                add     a, 10
+                push    af
+                ld      a, b
+                call    clk_wr1
+                pop     af
+                jp      clk_wr1
                 ds      $4558 - $, $00      ; anchor the canonical address
                 ret                         ; $4558: a COMMAND.COM-load kernel entry, no body: returns at once
-; fmt_key / fmt_echo -- FORMAT's key read / echo.
-fmt_key:
-                ld      hl,(FDC_DEST)
-                jp      (hl)
+; dp_out -- dskio_phy's tail: D = A, the entry HL advanced to the last sector attempted, the entry A / F in DE.
+dp_out:
+                ld      d, a
+                ld      a, h
+                sub     b                   ; the count less B
+                bit     0, e                ; the carry, in the F to return
+                jr      nz, dp_hl
+                dec     a
+dp_hl:
+                add     a, a                ; 512 x (attempted - 1), its high byte
+                push    de
+                pop     hl                  ; HL = the A / F to return
+                pop     de                  ; DE = the entry A / F
+                ex      (sp), hl            ; HL = the entry HL
+                add     a, h
+                ld      h, a
+                pop     af
+                ret
 ; --- MSX-DOS-1 kernel FCLOSE-finaliser entry: $456F (disk/docs/bdos/FCLOSE.md, Kernel entry) ---
 ; The RAM kernel implements the FCB write tier (FMAKE/WRSEQ/FCLOSE) itself and calls three
 ; page-1 canonical worker entries for it. This one, the FCLOSE finaliser, runs our own
@@ -708,7 +737,7 @@ swr_grow:
                 ld      (BDOS_WRBYTES + 1), hl
                 ret
 ; dpb_ptr -- HL = the mounted drive's DPB: drive A at (DPBLIST) ($F195), B 21 bytes above ($F1AA),
-; the CF-3300's two 21-byte DPBs. The drive is DSK_CURDRV (0 A:, 1 B:), set by dsel_bdos / drv_select
+; the CF-3300's two 21-byte DPBs. The drive is DSK_CURDRV (0 A:, 1 B:), set by dsel_bdos
 ; from the operation's drive; not DK_FCB_DRV, whose numbering is 0 = default / 1 A: / 2 B:.
 ; Trashes F, DE.
 dpb_ptr:
@@ -745,8 +774,7 @@ fdc_seekrdy:
 ; unclosed file's last sector is lost there, as ruled). HL kept.
 dbuf_drop:
                 xor     a
-                ld      (DBUF_DIRTY), a
-                ld      (DBUF_DIRTY+1), a
+                ld      (DBUF_HELD), a
                 ret
                 ds      $461D - $, $00      ; pad up to the pinned $461D FMAKE-worker entry
 k_461D:                                     ; $461D: BDOS $16 FMAKE canonical entry
@@ -759,10 +787,8 @@ bdos_create_body:                       ; [bdos_create, bdos_create_failpop) —
                 pop     hl              ; HL = FCB (pop leaves the flags alone)
                 jp      c, bsw_err      ; A = $FF
                 call    fcb_clear_tail  ; FCB +16..31 := 0 (HL kept)
-                push    hl
                 inc     hl              ; HL = FCB+1 = 8.3 name
                 call    fmk_dir         ; free an old file's chain, find/make a dir slot, write the entry
-                pop     hl              ; HL = FCB (pop leaves the flags alone)
                 jp      c, bsw_err                  ; A = $FF
                 call    fmake_fcb_fill  ; FCB +20..21, +24, +25
                 ; SEQWRITE derives its state per call (swr_pos): no cursor reset here.

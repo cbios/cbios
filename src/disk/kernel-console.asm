@@ -59,12 +59,10 @@ hk_dski:
 ; `ret` lands in BASIC's evaluator.
 ; Evidence: disk/docs/overview/basic-hooks.md, evidence/AE_xcallf.out.
 hk_fn_exit:                                 ; in: DE = the HL BASIC gets back (DSKI$: the text past `)`)
-                ld      hl, 8               ; 3 CALLF words + BASIC's
-                ld      a, (HOOK_SLOT)
-                rla                         ; Cy = this ROM's slot is expanded
-                jr      nc, hfx_drop
-                ld      l, 16               ; 7 + 1
-hfx_drop:
+                call    cf_frame
+                add     a, 2                ; + BASIC's word
+                ld      l, a
+                ld      h, 0
                 add     hl, sp
                 ld      sp, hl
                 ex      de, hl              ; HL := DE (RDPRIM reads D and (HL), keeps HL)
@@ -305,6 +303,25 @@ dsm_p1_post:
 ; CHSNS/CHGET inter-slot primitives as conin_line_body / conout_body.
 ; Clean-room: published CONST/CONIN/INNOE contracts (map.grauw.nl) + our own pg0_mainrom_in/out
 ; inter-slot path; no stock routine internals decoded.
+; stamp_now -- the moment a write is stamped with: DE := the FAT date word, HL := the time word (hour << 11 |
+; minute << 5 | second / 2; 0 without a clock). Trashes AF, BC.
+stamp_now:
+                call    gtime_body          ; H = hour, L = minute, D = second
+                ld      a, l
+                add     a, a
+                add     a, a
+                ld      l, a                ; hour << 8 | minute << 2
+                add     hl, hl
+                add     hl, hl
+                add     hl, hl
+                srl     d
+                ld      a, l
+                or      d
+                ld      l, a
+                push    hl
+                call    date_fat_word
+                pop     hl
+                ret
                 ds      $535D - $, $00  ; entry at $535D
 k_535D:
 ; ctl_echo -- $535D: MSX-DOS's break handler echoes its `^C` here (A = 03): the control character A printed as caret
@@ -366,6 +383,16 @@ zb_host_cmp:
                 ld      hl,(ZB_HOST)
                 ld      de,ZB_HOST_SIG
                 jp      hl_cmp_de           ; or a / sbc hl,de / ret
+; clk_wr1 -- the clock chip's register C := A (its low four bits), C - 1. A, B kept. clk_wr_a: register A, the value pushed.
+clk_wr1:
+                push    af
+                ld      a, c
+                dec     c
+clk_wr_a:
+                out     (CLK_REG), a
+                pop     af
+                out     (CLK_DATA), a
+                ret
                 ds      $53A7 - $, $00  ; entry at $53A7
 k_53A7:
                 jp      conout_body     ; $53A7: BDOS $02 CONOUT canonical entry
@@ -422,7 +449,7 @@ bdos_tab:
                 dw      bm_zero             ; $29
                 dw      gdate_body          ; $2A
                 dw      sdate_body          ; $2B
-                dw      bb_gtime            ; $2C
+                dw      gtime_body          ; $2C
                 dw      stime_body          ; $2D
                 dw      verify_body         ; $2E
                 dw      rdabs_body          ; $2F
@@ -458,6 +485,25 @@ bm_zero:
                 ret                         ; (Z / P set, F $44) as the CF-3300; $31, $40, $5F,
                                             ; $6F (DOS 2's _DOSVER), $7F, $FF all measured
                                             ; Evidence: evidence/AE_f37d_high.out.
+; dp_err -- dskio_phy's F for a failure code A: 2 (past the disk) $41, 8 (a write past it) $11, 12 (a media byte
+; not taken) $89, as both references. A write past the disk also leaves B = the count as entered (H), as the
+; CF-3300 does after writing the sectors before the end (the VG-8020's NMS 1200 leaves the sectors not written).
+; The other codes were not measured: the carry alone. Out: E = F.
+dp_err:
+                ld      e, $41
+                cp      2
+                ret     z
+                ld      e, $11
+                cp      8
+                jr      nz, dpe_12
+                ld      b, h
+                ret
+dpe_12:
+                ld      e, $89
+                cp      12
+                ret     z
+                ld      e, $01
+                ret
                 ds      $543C - $, $00  ; entry at $543C
 k_543C:
                 jp      const_body      ; $543C: BDOS $0B CONST canonical entry

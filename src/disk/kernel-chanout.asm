@@ -237,6 +237,12 @@ dout_write:
 ; wr_blk -- the same write from DE instead of the record: SAVE's text and BSAVE's RAM go out in one WRBLK each,
 ; as the CF-3300's (evidence/AE_basdup.out: SAVE 2 WRBLKs, the marker then the text).
 wr_blk:
+                call    wr_blk0
+                ret     z
+                jp      dwr_fail
+; wr_blk0 -- one WRBLK of HL records at DE, to the FCB at IX (COPY's too). Out: Z written; NZ failed, its code in
+; DISKOP_ERR: the driver's, or 66 (Disk full: nothing written).
+wr_blk0:
                 ld      (DOS_DTAPTR), de
                 push    ix
                 pop     de
@@ -244,10 +250,11 @@ wr_blk:
                 or      a
                 ret     z
                 dec     a
-                jp      nz, dwr_fail        ; I/O: the driver's code is pending
+                ret     nz                  ; I/O: the driver's code is pending
                 ld      a, 66               ; Disk full
                 ld      (DISKOP_ERR), a
-                jp      dwr_fail
+                or      a
+                ret
 dwr_szcmp:                                  ; (wrrnd_extend's compare too: A:HL = the new size, A = 0)
                 ld      c, a                ; C:HL = the random record
                 ld      e, (ix+16)
@@ -278,7 +285,7 @@ clus_sec:
                 ex      de, hl              ; DE = cluster - 2 (a data cluster is >= 2)
                 ld      l, a
                 ld      h, 0                ; HL = the sector in the cluster
-                ld      a, (FAT_SECPERCLUS)
+                call    spc_a
                 ld      b, a
 cs_mul:
                 add     hl, de
@@ -388,8 +395,7 @@ msn_open:
                 ld      (hl),b              ; +4: the device
                 push    de                  ; [E = the mode asked]
                 call    dc_ok               ; only this open's failure is pending
-                ld      hl,(PTRFIL)
-                call    ms_row              ; IX = the block's FCB row
+                call    ms_rowp              ; IX = the block's FCB row
                 call    dop_fill            ; drive, name, +12.. zero, RS = 1
                 call    dop_link            ; +1/+2 := the FCB, +5..+8 := 0
                 call    fat_mount
@@ -563,6 +569,14 @@ msc_rnd:
 msc_ent:
                 xor     a
                 ld      (DISKOP_ERR),a      ; no disk code yet: only the disk sets one
+                ; The sector held in memory goes out first, on its own: the directory read inside FCLOSE would
+                ; clear its error. If that fails it stays held, for the next CLOSE, as on the CF-3300.
+                ; Evidence: probes/disk/disk_probe_closefail.py (wp).
+                call    dbuf_flush
+                ld      a,(DISKOP_ERR)
+                or      a
+                ld      hl,DBUF_HELD
+                jr      nz,msc_held
                 push    ix
                 pop     de
                 call    bdos_close          ; FCLOSE: the directory entry, then the FAT (CF = a failure)
@@ -574,7 +588,9 @@ msc_ent:
                 or      a
                 ret     z
                 jp      hk_err_exit
-
+msc_held:
+                inc     (hl)                ; DBUF_HELD := 1
+                jp      hk_err_exit
 
 ; chd_top -- IX = the address of the first word BASIC keeps: its entry SP + the frame + IY. AF, DE kept.
 chd_top:
@@ -585,12 +601,8 @@ chd_top:
                 push    iy
                 pop     de
                 add     ix,de
-                ld      e,6                 ; the frame: 3 words (D = 0: IY < 256)
-                ld      a,(HOOK_SLOT)
-                rla                         ; CF = this ROM's slot is expanded
-                jr      nc,cht_n
-                ld      e,14                ; 7 words
-cht_n:
+                call    cf_frame
+                ld      e,a                 ; the frame (D = 0: IY < 256)
                 add     ix,de
                 pop     de
                 pop     af

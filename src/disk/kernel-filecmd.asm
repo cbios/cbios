@@ -169,11 +169,10 @@ hk_err_exit:
 hk_copy:
                 call    fb_fname            ; the source; HL past it
                 push    hl                  ; hkn_done's slot (the cursor after the destination goes in)
-                ld      hl,DISK_FCB_NAME    ; stash the source
-                ld      de,COPY_SRC         ; owned by COPY alone
-                call    ldir_11
-                ld      a,(DK_FCB_DRV)
-                ld      (COPY_OTHERDRV),a   ; its drive: the destination's name takes DK_FCB_DRV next
+                ld      hl,DK_FCB_DRV       ; stash the source: its drive, then its name
+                ld      de,COPY_SRCDRV      ; owned by COPY alone
+                ld      bc,12
+                ldir
                 ex      (sp),hl             ; HL = the text past the source (the slot: stale until TO)
                 call    skip_sp             ; skip blanks before `TO`
 hkc_to:

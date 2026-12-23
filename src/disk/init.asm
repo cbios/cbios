@@ -22,7 +22,7 @@
 ; Six JPs at fixed offsets from the ROM base, 3 bytes each, called by the BIOS disk subsystem. The
 ; `ds` is a compile-time assert that the header above is exactly 16 bytes.
                 ds      $4010 - $, $00
-                jp      dskio_ext       ; +$10  sector read/write    ($4010) -- a write invalidates
+                jp      dskio_phy       ; +$10  sector read/write    ($4010) -- a write invalidates
                                         ; the FAT image first
                 jp      dskchg_body          ; +$13  disk-change status   ($4013)
                 jp      gdp_ext         ; +$16  build DPB from BPB   ($4016)
@@ -89,6 +89,7 @@ init_p2:
                 ; cold/warm seed so MSX-DOS cold-boots (banner/date/AUTOEXEC.BAT) on every host incl.
                 ; C-BIOS (provider-oracle-scope.md §8.16, tier2-cbios-dosboot-autoexec-f340.md).
                 call    set_ramad
+                call    clk_find
                 ; A BASENT restart wants BASIC, not DOS: basent_pending is tested once, here.
                 ; basent_resume (fat.asm) sets the mark (DOS_SIG after MSX-DOS's `BASIC`, and after a
                 ; boot loader's fallback first asks the date), clears the request and falls through to
@@ -141,31 +142,18 @@ P1_DEST         equ     $F2F7   ; the sector's own buffer while dskio moves it (
 ; the 512 bytes both references rewrite per call with their own transfer code. Evidence: evidence/AE_pagecase_ram.out.
 XFER            equ     $F0C5   ; the transfer block's copy (xb_inst), per call: $F0C5..$F154, in the per-call transfer area
                                 ; $EF95..$F194 but past every cell kept there (the BASIC statements' cells, SLOT6_CTRL)
-P1_BLIT         equ     $F1D9   ; the page-1 mover (42 B), resident in the fixed area where both references
+P1_BLIT         equ     $F1D9   ; the page-1 mover and the page switches (48 B), resident in the fixed area where both references
                                 ; keep the routine that moves a partial sector's bytes (all pages RAM, PC $F1DD),
                                 ; installed at INIT. Evidence: evidence/AE_pagecase_bytes.out.
-; work-area segment-switch hooks ($F368/$F36B bodies), §8.58 / tier2-m5.6-spec.md.
-; P1_BLIT is resident code, so it must not sit inside a buffer main re-reads from the disk
-; (FSECTOR_BUF); it and the scratch chain below live in page-3 runs the RAM map vouches for
-; (basic/sysvars.inc), clear of $E5C0..$E7BF. The two blocks need not be contiguous: install_resident
-; (disk/kernel.asm, the free tail) copies each to its own home. The hook bodies live after the slot
-; bridges, in the disk system's resident area (install_dos_env's fourth LDIR; asserted at the end of
-; runtime.asm), not in BASIC's RAM at $F756: a program that has the machine to itself uses that RAM
-; and calls $F368 afterwards. WA_SEG is declared with the bridges (pageenv.asm); the chain below keeps
-; WA_CHAIN as its base.
-WA_CHAIN        equ     $F756   ; base of the inter-slot scratch chain (was WA_SEG's)
 ; Inter-slot helper scratch (M8/§8.67 CONOUT + A-2/§8.70 int_h): transient page-3 RAM, dead during the
 ; DOS phase (SP is in page 2/3), written+read within one DI'd call. PG_SV_A8 is shared by both page-0
 ; main-ROM calls.
-CONOUT_CHAR     equ     WA_CHAIN + (wa_seg_end_tmpl - wa_seg_rom_tmpl)  ; CONOUT: saved char (1 B)
+CONOUT_CHAR     equ     $F771                                        ; CONOUT: saved char (1 B)
 PG_SV_A8        equ     CONOUT_CHAR + 1                              ; shared: saved $A8 config (1 B)
-; A private interrupt stack (tier2-a2b-spec.md), so int_h_body is non-destructive when an interrupt
-; fires with a corrupt caller SP (a primary derail): int_h saves the caller SP, runs on its own
-; 48-byte stack, then restores. INT_SP_SAVE sits above the stack top so an overflow cannot clobber the
-; saved SP. Region PG_SV_A8+1 .. INT_SP_SAVE+1; own-choice free page-3 RAM. The ld (nn),sp / ld
-; sp,(nn) save-restore is own design, no oracle bytes (clean-room).
-INT_STK_TOP     equ     PG_SV_A8 + 1 + 48                           ; SP top; 48-byte stack grows down
-INT_SP_SAVE     equ     INT_STK_TOP                                 ; caller SP saved above the stack top (word)
+; The $0038 handler (int_h_hiram_tmpl) saves the caller's SP here and runs on its own stack: a program may
+; keep its stack in page 0 or 1, which the handler's page switches unmap. The cell keeps its old place after
+; PG_SV_A8; the 48 bytes below it are unused.
+INT_SP_SAVE     equ     PG_SV_A8 + 1 + 48                           ; caller SP during the handler (word)
 ; conin_line_body scratch (tier2-conin-spec.md v3), right after INT_SP_SAVE; dead during the DOS phase
 ; like the other inter-slot scratch. CONIN_BUF keeps the caller's DE (the buffer base: the template, and where the
 ; line goes at Enter); ED_TLEN the template's length (BS stops at its start). The rest of the state is in registers.
@@ -178,6 +166,11 @@ ED_TLEN         equ     CONIN_BUF + 2                               ; BUFIN: the
 ; not how), above MSXDOS.SYS's landing and COMMAND.COM's stack, observed $FF and untouched across the
 ; whole boot.
 INT_H_HIRAM     equ     $DDAE
+; The handler's stack grows down from the handler itself into the work area $4030 returns (GETWRK_AREA,
+; $DD0E..), as on the references: during MSX-DOS both write $DD62..$DDAD from the main ROM, the disk ROM
+; and RAM (docs/ram-atlas.md, writer and moment only), and no machine writes $DCB5..$DD61 below it.
+; KEYINT, H.KEYI and H.TIMI (the disk ROM through RST 30) run on it.
+INT_STK_TOP     equ     INT_H_HIRAM
 SLTTBL          equ     $FCC5   ; SLTTBL base: per-primary mirror of the secondary-slot regs
 
 ; --- MSX-DOS-1 "get work area" return ($4030; a3 §8.13) ---------------------
@@ -203,7 +196,6 @@ GETWRK_AREA     equ     $DD0E   ; MSX-DOS work-area base returned by $4030 (the 
 ; IY preserved. The returned pointers address the disk work area the kernel/disk-ROM already built;
 ; this entry only hands them back. We reproduce the observed contract with our own code; the stock's
 ; $472D body is never disassembled.
-W50A9_WRKB      equ     $F242   ; the one work-area cell $50A9 clears (semantic: black-box) (1 B)
 W50A9_RET_DE    equ     $F1AA   ; DE (= IX) on return: disk work-area pointer
 W50A9_RET_HL    equ     $F359   ; HL on return: disk work-area pointer (DRVTBL+$11 region)
 ; --- $F348 DRVTBL: the disk-driver table MSXDOS.SYS dispatches through (§8.22) ---
@@ -422,9 +414,9 @@ sr_store:
                 ld      (RAMAD0 + 2), hl    ; pages 2 and 3
                 ; --- the $F348 DRVTBL +1..+15 on every host -----------------------
                 ; The CF-3300's own values: +1 the reserved top, +3 the $4030 work area, +5 / +7 / +9
-                ; its three buffers ($EF95 / $ED95 / $EB95), +11 0, +15 $AA. zerobas keeps no buffer
+                ; its three buffers ($EF95 / $ED95 / $EB95), +11 0. zerobas keeps no buffer
                 ; at $EF95, so +5 is 0; +7 / +9 are SECTOR_BUF / WBUF (+9 is DSKBUF_PTR; H.RUNC sets
-                ; it to the same WBUF). +13 is ig_dpb's.
+                ; it to the same WBUF). +13 and +15 (the DPB list: drive A's, drive B's) are ig_dpb's.
                 push    de                  ; D: the $F368 table's gate
                 ld      bc, (CLAIM_D)       ; CLAIM_D is DRVTBL+3 -- the LDIR below writes it
                 push    bc
@@ -432,8 +424,6 @@ sr_store:
                 ld      de, DRVTBL + 1
                 ld      bc, 12              ; +1..+12 (+13 is the DPB pointer)
                 ldir
-                ld      a, $AA              ; +15 sentinel (the CF-3300's)
-                ld      (DRVTBL + 15), a
                 ; +3 and +1 follow a foreign claim of N bytes, as the CF-3300's $F34B does ($DD0E -
                 ; N).
                 ; Evidence: evidence/AE_wasize.md.
@@ -514,22 +504,15 @@ build_resident:
                 ld      (hl), a                 ; +0 = drive-A id ($00)
                 call    getdpb                  ; GETDPB: HL = DPB base (fills base+1 on)
                 call    nc, dpb_boot_b          ; and drive B's at $F1AA, as the CF-3300
-                ; --- p1_blit: page-3-resident routine for page-1 bounce (§8.35) --------
-                ; Installed into P1_BLIT so dskio can CALL it from page-1 ROM while page 1 is
-                ; temporarily remapped to RAM. install_resident (disk/kernel.asm) copies the blit and
-                ; the hook bodies, each to its own home. It is a `call`, not an inline copy: an inline
-                ; copy here overflows the `ds $41FD - $` anchor in pageenv.asm, and the build then
-                ; emits an empty object file with no error.
-                call    install_resident
-                ; F365_STUB install (M15 §7.1/§7.2): the copy runs from install_f365 in the free tail,
-                ; for the same reason.
+                ; F365_STUB install (M15 §7.1/§7.2): the copy runs from install_f365, elsewhere: an inline one
+                ; here overflows the `ds $41FD - $` anchor in pageenv.asm.
                 jp      install_f365
 RES_STUBS       equ     $F24E   ; no-op segment-hook stub table base (§8.29)
 RES_STUBS_END   equ     $F2B8   ; one past the last stub ($F2B7); $F2B8+ = kernel data (§8.61)
 DRVA_DPB        equ     $F195   ; drive-A DPB base (id byte + 18-byte DPB, §8.30)
 DRVTBL          equ     $F348   ; MSX-DOS-1 disk-driver table, $F348..$F357 (§8.22;
                                 ; the builder below writes +0 byte, +1/+3/+5/+7/+9/
-                                ; +11/+13 words and a +15 sentinel -- 16 B in all)
+                                ; +11 words; ig_dpb the +13/+15 DPB list -- 17 B in all)
 DRVCNT          equ     $F347   ; DRVTBL-1: logical-drive count ($02); read by $50D5 (M17) (1 B)
 CURDRV_CELL     equ     $F247   ; current-drive index ($00=A:); read by $50C4 (M18) (1 B)
 RES_PRINT       equ     $F1C9   ; resident $-string print routine the kernel CALLs (§8.28)
@@ -543,7 +526,7 @@ drvtbl_tmpl:
                 dw      WBUF                ; +9  the directory / FAT buffer, $EB95 (= DSKBUF_PTR)
                 dw      0                   ; +11 unused (stock = $0000)
                 ; +13 is not copied: it is $F355, the drive-A DPB pointer, published by init_gate's
-                ; ig_dpb (the stock's +13 = $F195). +15's sentinel is written after the copy.
+                ; ig_dpb (the stock's +13 = $F195), and so is +15, drive B's ($F1AA).
 ; (wa_stub is page0_ram_out's RET, above.)
 
 ; res_print_tmpl is in kernel.asm and installed via install_res_print.

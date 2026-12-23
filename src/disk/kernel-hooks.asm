@@ -64,7 +64,7 @@ sltwrk_pub:
                 call    sw_put
                 pop     af
 ; INIT: A = this ROM's slot byte, which init_gate (disk/kernel-basent.asm) takes from C, where every
-; BIOS boot scan measured and zerobas BASIC's own (basic/islands.asm) leave it. It is read as the FIRST
+; BIOS boot scan measured and zerobas BASIC's own (basic/island-font.asm) leave it. It is read as the FIRST
 ; thing INIT does, before anything clobbers it.
 ;
 ; Sources: SYSTEM $F37D — MSX2 TH, work area; C-BIOS systemvars.asm. HPHYD $FFA7,
@@ -75,6 +75,13 @@ init:
                 ; --- capture this ROM's slot byte (A on INIT entry; see header) ---
                 ; Do this FIRST, before anything clobbers A.
                 ld      (HOOK_SLOT), a      ; HOOK_SLOT = our slot byte (e.g. $87 = 3-1)
+                ; DISKVE and BREAKV := 0 before the first disk read (set_ramad's GETDPB): no disk-error handler
+                ; under BASIC, bdos_dskio's key. The CF-3300's INIT zeroes the four cells, and its BIOS leaves $FF
+                ; in all RAM, so a set high byte would send that read's error to a handler at $FFFF.
+                ; Evidence: evidence/CFNODISK_run.out.
+                ld      hl, 0
+                ld      (DISKVE), hl
+                ld      (BREAKV), hl
 
                 ; --- install the hooks this ROM claims -------------------------
                 ; Each is the standard 5-byte CALLF stub `F7 <slot> <lo> <hi> C9`
@@ -120,13 +127,22 @@ install_basic_hooks:
                 call    layout_rebuild
                 ld      hl, FWBUF           ; publish the DSKI$/DSKO$ buffer at the
                 ld      (DSKBUF_PTR), hl    ; cell the MSX idiom PEEKs (disk/docs/hooks/H.DSKI.md)
-                xor     a                   ; no disk-error handler under BASIC:
-                ld      (DISKVE + 1), a     ; bdos_dskio's key
-                ld      hl, H_TIMI          ; H.TIMI as found: ms_timi ends by running it
+                ; H.TIMI as found: ms_timi ends by running it. A rerun of this INIT (BASENT from a running program keeps
+                ; the hooks, then main reruns every cartridge INIT) finds its own claim there, and TIMI_SAVE still holds
+                ; the earlier one: copying ms_timi over it would make ms_timi chain to itself (MemMan's installer, which
+                ; calls $4022 on a machine with no mapper, then never got past its first interrupt).
+                ; Evidence: evidence/TIMIRERUN_run.out.
+                ld      hl, (H_TIMI + 2)
+                ld      de, ms_timi
+                or      a
+                sbc     hl, de
+                jr      z, ibh_timi_kept
+                ld      hl, H_TIMI
                 ld      de, TIMI_SAVE
                 ld      bc, 5
                 ldir
-                ld      c, 5                ; (B = 0 after the ldir)
+ibh_timi_kept:
+                ld      bc, 5
                 ld      hl, posd_bytes      ; H.POSD's bytes, then the hook table behind them
                 ld      de, H_POSD
                 ldir                        ; HL = hook_tab
@@ -153,24 +169,6 @@ ibh_lp:
                 call    install_hook
                 pop     hl
                 jr      ibh_lp
-; ms_timi -- H.TIMI: the drive motor's switch-off. DSKIO's end loads MOTOR_CNT and the motor's start clears it
-; (fdc_prep); each interrupt counts it down, and the one that reaches 0 turns the motor off (mtoff), one write,
-; as the CF-3300 does 2.0 s after its last command. Then whatever held H.TIMI before this ROM claimed it runs
-; (TIMI_SAVE), with A and every register as the interrupt passed them.
-; Evidence: evidence/AE_motorram.out.
-ms_timi:
-                push    af
-                push    hl
-                ld      hl, MOTOR_CNT
-                ld      a, (hl)
-                or      a
-                jr      z, mt_chain         ; nothing counting
-                dec     (hl)
-                call    z, mtoff
-mt_chain:
-                pop     hl
-                pop     af
-                jp      TIMI_SAVE
 ; sw_put -- our SLTWRK page-1 entry := DE (A = our slot byte, F000SSPP). The decline at N > NMAX
 ; writes it too, as the CF-3300 does.
 sw_put:
@@ -215,8 +213,7 @@ st_de:
 ms_binl:
                 ei                          ; the hook arrives DI; the load runs unmasked
                 call    dc_ok               ; only this load's failure is pending
-                ld      hl,(PTRFIL)
-                call    ms_row              ; IX = the file's FCB
+                call    ms_rowp              ; IX = the file's FCB
                 ld      a,(ix+18)
                 or      (ix+19)
                 jp      nz,hdl_oom          ; 64 KB or more

@@ -48,6 +48,20 @@ ig_dpb:
                 dec     hl
 igd_put:
                 ld      (DPBLIST), hl
+                ; Each DPB's +19..20 names its drive's FAT buffer, and the list's next word is drive B's DPB, 21 bytes
+                ; on: all written here once, disk or not, as the CF-3300's INIT does (evidence/DPBFATPTR_cf.out).
+                ld      de, 19
+                add     hl, de
+                ld      (hl), low FAT_IMG
+                inc     hl
+                ld      (hl), high FAT_IMG
+                inc     hl
+                ld      (DPBLIST + 2), hl
+                ld      de, 19
+                add     hl, de
+                ld      (hl), low FAT_IMG_B
+                inc     hl
+                ld      (hl), high FAT_IMG_B
                 pop     hl
                 ret
 k56_sep:                                    ; $5604's ten: '"' '.', then the eight shared
@@ -103,6 +117,8 @@ bin_open:
                 ld      e,a                 ; the mode asked: the mode it gets
                 ld      bc,(BSV_DRV-1)      ; B = the drive
                 call    msn_open
+; ms_rowp -- ms_row for the block PTRFIL names.
+ms_rowp:
                 ld      hl,(PTRFIL)
 ; ms_row -- IX = HL = the FCB row of the block at HL: its file number is its place in FILTAB's list, and
 ; file 0 (LOAD, SAVE) has FCB #0. Clobbers A, BC, DE.
@@ -192,18 +208,15 @@ stmt_hdl:
                 ld      de,fmt_word
                 call    nm_cmp
                 jp      nz,sys_stmt         ; (which answers CF = 1 for any other name)
-                ld      hl,innoe_hold       ; keys through our own CHGET body
                 call    fmt_basic
                 pop     hl
                 or      a                   ; done, even if the format failed
                 ret
-; fmt_basic -- the dialogue from BASIC (HL = the key routine): the work area is ram_room's.
+; fmt_basic -- the dialogue from BASIC: the work area is ram_room's.
 fmt_basic:
-                push    hl
                 call    ram_room            ; none: DSKFMT answers 14
                 ld      b,h
                 ld      c,l
-                pop     hl
                 jp      fmt_dlg
 ; din_fetch -- A = an INPUT channel's next record byte, +6 moved onto it; at the record's last index (255, or
 ; (size - 1) mod 256 once the random record has reached the size: the file's last record) the next record is
@@ -244,6 +257,21 @@ dft_fill:
                 ret     c
                 xor     a                   ; index 0
                 jr      dft_get
+; clk_put -- the chip's three numbers below and at register C := H, L, D (as clk_get reads them); without a chip
+; nothing. The clock stands still meanwhile, as on the references. Out: A = 0, Z; HL, DE kept.
+clk_put:
+                ld      a, (CLK_FOUND)
+                or      a
+                ret     z
+                xor     a
+                call    clk_mode
+                ld      a, h
+                call    clk_wr2
+                ld      a, l
+                call    clk_wr2
+                ld      a, d
+                call    clk_wr2
+                jp      clk_run
                 ds      $5C11 - $, $00
 ; k_5C11 -- a CF-3300 disk-kernel address that software calls: ROBOCOP.DSK's boot code CALSLTs $5C11
 ; (IY $87) with A $F1, BC 0, DE $8780, HL $8680. There it returns with no effect our own calls
@@ -272,12 +300,10 @@ mdg_ok:
 ch_drop:
                 exx
                 push    af
-                ld      bc,2+6              ; AF + the frame
-                ld      a,(HOOK_SLOT)
-                rla                         ; CF = this ROM's slot is expanded
-                jr      nc,chd_n
-                ld      c,2+14
-chd_n:
+                call    cf_frame
+                add     a,2                 ; AF + the frame
+                ld      c,a
+                ld      b,0
                 ld      hl,-1
                 add     hl,sp
                 add     hl,bc               ; HL = the top byte to move
@@ -324,16 +350,17 @@ msr_nx:
                 jr      msr_lp
 
 
-; sdate_body -- in: HL = year, D = month, E = day; out: A = 0 stored / $FF not.
-; $F306 is left as the dispatcher set it: A is the result, mirrored into L.
+; sd_days -- DATE_DAYS := the date HL = year, D = month, E = day; out: A = 0 stored / $FF not a date.
+; sd_year: the same with L = year - 1980.
 ; Evidence: evidence/sdatebad.out.
-sdate_body:
+sd_days:
                 ld      bc, -1980
                 add     hl, bc
                 jr      nc, sd_bad          ; before 1980
                 ld      a, h
                 or      a
                 jr      nz, sd_bad
+sd_year:
                 ld      a, l
                 cp      120
                 jr      nc, sd_bad          ; after 2099
@@ -377,20 +404,30 @@ sd_bad:
                 ret
 
 ; gdate_body -- _GDATE's contract (docs/tier2-gdate-spec.md §4): HL = year,
-; D = month, E = day, A = day of week (0 = Sunday), BC = 0, F = $44, and $F306
-; cleared so the kernel passes HL through.
+; D = month, E = day, A = day of week (0 = Sunday), BC = GTIME's hour and minute (0 without
+; a clock), F = $44, and $F306 cleared so the kernel passes HL through.
+; Evidence: evidence/AE_xclkdos_msx2.out.
 gdate_body:
+                call    gtime_body
+                push    bc
                 call    gdate_core
                 ld      b, a
                 call     clr_f306   ; F = $44 (Z, P/V) from the xor
                 ld      a, b                ; A = day of week, flags untouched
-                ld      bc, 0
+                pop     bc
                 ret
 
-; gdate_core -- DATE_DAYS as a date. No side effects outside the registers (the
-; stamps call it mid-BDOS, where $F306 must stay as the dispatcher set it).
+; gdate_core -- today as a date: DATE_DAYS, brought up to the clock chip's date first. A chip that holds no date,
+; and no chip (clk_get's zeros: month 0), leave DATE_DAYS as it is. $F306 stays as the dispatcher set it (the
+; stamps call this mid-BDOS).
 ;   out: HL = year, D = month, E = day, A = day of week; trashes BC, F
 gdate_core:
+                ld      c, CLK_YEAR
+                call    clk_get             ; H = year - 1980, L = month, D = day
+                ld      e, d
+                ld      d, l
+                ld      l, h
+                call    sd_year
                 ld      hl, (DATE_DAYS)
                 push    hl
                 inc     hl

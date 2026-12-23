@@ -94,10 +94,9 @@ cinl_echo:
 ce_out:
                 jp      conout_echo
 ; img_inval -- the image may not be this disk's FAT any more: IMG_ST := 0, so the next fat_mount loads in full
-; and mnt_if (WRBLK / RDBLK) mounts again. IMG_ST only, not FAT_SECPERCLUS: Disk BASIC's output channel
-; (hk_chout / hk_chclose -> dout_write) mounts once at OPEN and uses the geometry cells at every later
-; PRINT# / CLOSE without a test, so a 0 there would make clus_sec's `djnz` run 256 times and write a wrong
-; sector. Called at every swap prompt (dsl_prompt, dsel_bdos's DOS arm), by FORMAT (dskfmt_body), WRABS
+; and mnt_if (WRBLK / RDBLK) mounts again. IMG_ST only, not the geometry cells: Disk BASIC's output channel
+; (hk_chout / hk_chclose -> dout_write) mounts once at OPEN and uses them at every later PRINT# / CLOSE
+; without a test. Called at every swap prompt (dsel_bdos), by FORMAT (dskfmt_body), WRABS
 ; (wrabs_body), DSKO$ (hk_dsk) and a write through the $4010 entry (dskio_ext). (bdos_dskio's failed transfer
 ; and mnt_keep's full mount clear bit 0 inline, keeping a dirty image.)
 ; A dirty image is written back first (img_flush), while its disk is still in the drive, and then dropped
@@ -159,6 +158,28 @@ fdx_end:
                 call    img_flush
                 jp      c, fren_ioerr       ; clr_f306, CF, A = 2
                 jp      fw_hl0              ; $F306 := 0, A = HL = 0
+; dbuf_hold -- the sector DE, written into FAT_DBUF, is held there unwritten: the buffer's header names it (the
+; tag, the drive) and DBUF_HELD := 1, as the CF-3300 (evidence/WSEQHELD_cf.out). Out: Cy = 0; A trashed.
+dbuf_hold:
+                ld      (DBUF_TAG), de
+                ld      a, (DSK_CURDRV)
+                ld      (DBUF_DRV), a
+                ld      a, 1
+                ld      (DBUF_HELD), a
+                or      a
+                ret
+; clk_rd2 -- A := the two-digit number whose high digit is the clock chip's register C, C - 2. Trashes B.
+clk_rd2:
+                call    clk_rd1
+                ld      b, a
+                add     a, a
+                add     a, a
+                add     a, b
+                add     a, a
+                ld      b, a                ; the high digit x 10
+                call    clk_rd1
+                add     a, b
+                ret
                 ds      $41EF - $, $00      ; pad
 k_41EF:                                     ; $41EF: BDOS $0C CPMVER canonical entry
 ; cpmver_body -- BDOS $0C CPMVER. Entered only by `jp` from the BDOS dispatch.
@@ -206,13 +227,9 @@ BR_CALSLT       equ     BR1_RAM + (br_calslt_tmpl - br1_tmpl)
 BR_ENASLT       equ     BR1_RAM + (br_enaslt_tmpl - br1_tmpl)
 BR2_RAM         equ     BR1_RAM + (br1_end - br1_tmpl)
 BR_CALLF        equ     BR2_RAM + (br_callf_tmpl - br2_tmpl)
-WA_SEG          equ     BR2_RAM + (br2_end - br2_tmpl)  ; the $F368 hook bodies: right after
-                                ; br2 (install_dos_env's DE runs on) -- no width here: WA_SEG_ROM
-                                ; shares the address and declares none, so one would only DISPUTE
-WA_SEG_ROM      equ     WA_SEG + (wa_seg_rom_tmpl - wa_seg_rom_tmpl)   ; = WA_SEG
-WA_SEG_RAM      equ     WA_SEG + (wa_seg_ram_tmpl - wa_seg_rom_tmpl)
-WA_SEG_SET      equ     WA_SEG + (wa_seg_set_tmpl - wa_seg_rom_tmpl)   ; A = the slot; [af] pushed
-BR5_RAM         equ     WA_SEG + (wa_seg_end_tmpl - wa_seg_rom_tmpl)
+WA_SEG_ROM      equ     P1_BLIT + (wa_seg_rom_tmpl - p1_blit_tmpl)     ; NOT-A-CELL: the $F368 body, inside P1_BLIT's block
+WA_SEG_RAM      equ     P1_BLIT + (wa_seg_ram_tmpl - p1_blit_tmpl)     ; NOT-A-CELL: the $F36B body, there too
+BR5_RAM         equ     BR2_RAM + (br2_end - br2_tmpl)
 BR_GO           equ     BR5_RAM + (br_go_tmpl - br5_tmpl)
 BR_FRAME        equ     BR5_RAM + (br_frame_tmpl - br5_tmpl)
 BR_TGT          equ     BR5_RAM + (br_tgt_tmpl - br5_tmpl)

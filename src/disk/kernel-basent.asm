@@ -403,7 +403,7 @@ hsy_err:
 ; held -> touch nothing (no hooks, no work area, no DOS boot) and leave DISKSLOT_OK
 ; ($FB21, DRVTBL's drive count) 0: a diskless machine (main's scan writes nothing there).
 ; Else the normal INIT, with A = this ROM's slot byte, which init reads. The slot comes from C, where every
-; BIOS boot scan measured leaves it, and zerobas BASIC's own scan too (basic/islands.asm). A and IYH are not
+; BIOS boot scan measured leaves it, and zerobas BASIC's own scan too (basic/island-font.asm). A and IYH are not
 ; the slot on every BIOS: Microsoft's MSX2 BIOS leaves A = $3F (Canon V-25, Panasonic FS-A1, Philips NMS 8220),
 ; the CF-3300's IYH = $03 for slot 3-1 (evidence/AE_initslot.out).
 init_gate:
@@ -558,6 +558,17 @@ img_base:
                 or      a
                 ret     z
                 ld      de, FAT_IMG_B
+                ret
+; db_fail -- the first run of 128 failed: A the code, Cy, B = its sectors left + the second run's 128.
+db_fail:
+                ld      h, a
+                pop     de
+                pop     de                  ; the saved BC / AF dropped
+                ld      a, b
+                add     a, 128
+                ld      b, a
+                ld      a, h
+                scf
                 ret
                 ds      $5FE5 - $, $00
                 ret                     ; $5FE5: a kernel entry with no body: returns at once

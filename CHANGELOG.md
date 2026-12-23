@@ -8,6 +8,9 @@ date.
 
 ## [Unreleased]
 
+### Changed
+- cbios_disk.rom is zerobas tag cbios-disk-rom-8: on MSX2 and newer the clock chip gives the date and time; with one drive, PHYDIO, DSKIO and DSKFMT ask for the right disk, and an open file stays on its own disk
+
 ### Fixed
 - The start-up's RAM search left $F0 in the first byte of every RAM page; a disk's boot loader that ran through empty RAM reset the machine
 - GTPAD could give a wrong touch pad position when the pen was lifted during the read; the read is also faster
@@ -15,6 +18,7 @@ date.
 - CALLF gave the called routine a stray flags byte in IY instead of the caller's
 - ISFLIO did not call its hook H.ISFL
 - The MSX2 and MSX2+ start-up logo overwrote the RAM at $C000-$EA7F, which a program may keep across a reset
+- A _DISK machine without a disk crashed after MSX-DOS's date question; it shows "No cartridge found." now
 
 ## [0.35] - 2026-12-20
 

@@ -222,7 +222,7 @@ kw_left:
                 ret     c
                 ld      a, (FAT_CLUSSEC)
                 ld      b, a
-                ld      a, (FAT_SECPERCLUS)
+                call    spc_a
                 sub     b
                 ld      b, a                ; B = the run: the rest of this cluster
                 ld      hl, (FAT_CURCLUS)
@@ -239,7 +239,7 @@ kw_run:
                 ex      de, hl              ; HL = it
                 pop     de
                 jr      nz, kw_go
-                ld      a, (FAT_SECPERCLUS)
+                call    spc_a
                 add     a, b
                 ld      b, a
                 jr      kw_run
@@ -489,41 +489,43 @@ seldsk_set:
                 pop     af
                 ret
 
-; dsel_bdos: fat_mount's drive select (mnt_keep's; the DOS arm's swap invalidates the FAT image before its prompt). A = the drive
-; the operation named (DK_FCB_DRV: 0 the default, 1 A:, 2 B:). The default is the current drive, $F247 + 1: 0 under BASIC
-; unless a $F37D SELDSK moved it. With the BIOS in page 0 (BASIC) it is drv_select, the DSKIB prompt. Under MSX-DOS (RAM
-; in page 0; a machine with its RAM in primary slot 0 would read as BASIC here) the CF-3300 prints, after a CR LF even at
-; a line's start, "Insert diskette for drive B:" / "and strike a key when ready", CR LF, and waits for a key,
-; through the BDOS console here, since CHPUT and drv_select's calbak into main's page 1 are
-; not there. Drives past B: under MSX-DOS are left alone. Under MSX-DOS DK_FCB_DRV is the FCB's own drive (fcb_drv, at every
-; BDOS FCB body's head).
-; Evidence: evidence/XB2_stock.out.
+; dsel_bdos -- the single drive's A: / B: swap, the one routine for BASIC, MSX-DOS, FORMAT and the
+; DSKIO / DSKCHG entries. One physical drive, two logical ones. Addressing the one the drive does not hold prints,
+; after a CR LF even at a line's start, "Insert diskette for drive B:" / "and strike a key when ready", waits for a
+; key typed after it (no echo, consumed), prints CR LF and carries on; the same drive again is silent, as the CF-3300. DSK_CURDRV
+; is the drive held now. A swap writes the held sector and a dirty FAT image first and drops the image (cur_set).
+; Text and key go through the console bodies, which page the BIOS in themselves.
+;   in   A = a drive code (0 the default, 1 A:, 2 B:; bit 7 ignored, attr_hl). The default is $F247 + 1:
+;        A: under BASIC unless a $F37D SELDSK moved it. Past B: nothing happens.
+;   out  Cy = 1 after a swap, 0 when the drive held it. Keeps IX. Under BASIC, B: with one drive (CTRL at power-on)
+;        raises Bad drive name.
+; Evidence: evidence/dskib_run.out, evidence/XB2_stock.out, evidence/phydrv.out.
 dsel_bdos:
-                and     $7F                 ; bit 7 of an FCB's drive byte is not the drive (attr_hl)
+                and     $7F
                 jr      nz, dsb_named
                 ld      a, (CURDRV_CELL)
-                inc     a                   ; the default: the current drive
+                inc     a
 dsb_named:
-                ld      h, a                ; (H: every caller has HL trashed or saved)
-                in      a, ($A8)
-                and     3                   ; page 0's primary slot: 0 = the BIOS
-                ld      a, h
-                jp      z, drv_select       ; BASIC: the DSKIB prompt
-                cp      3
+                dec     a
+                cp      2
                 ret     nc
-                dec     a                   ; 0 A:, 1 B:
                 ld      hl, DSK_CURDRV
                 cp      (hl)
-                ret     z                   ; the drive already holds it: silent
-                call    cur_set             ; (the image written first)
-                call    dsl_say             ; the text; the key, no echo, then CR LF
-; dsb_key -- dsel_bdos's tail under MSX-DOS: the key (no echo), then CR LF, as the CF-3300 waits with the
-; cursor after "ready". A: fmt_pr's (no caller reads the key).
-dsb_key:
-                call    innoe_hold
-dsb_nl:                                     ; fmt_key_nl's CR LF too
+                ret     z                   ; held already: silent, Cy = 0
+                ld      e, a
+                in      a, ($A8)
+                and     3                   ; page 0's primary slot: 0 = the BIOS (BASIC)
+                call    z, dsl_bcheck
+                ld      a, e
+                call    cur_set             ; the old diskette's writes first; keeps A
+                call    dsl_say
+                call    key_fresh
+; dsb_nl -- CR LF. Out: Cy = 1.
+dsb_nl:
                 ld      hl, dsl_text_nl
-                jp      fmt_pr
+                call    fmt_pr
+                scf
+                ret
 
 ; The conversion and verb hooks, each one of the 35 slots the CF-3300's disk ROM claims (black box)
 ; and each named in the MSX2 TH table. A row is the cell's index in the hook area (one byte; every cell here is an MSX hook,

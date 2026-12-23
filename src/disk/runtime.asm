@@ -33,17 +33,15 @@
 ; to both callers (black-box: the $7922-entry call sequence spells the sign-on text in E).
 ; CLEAN-ROOM: E=char is the MSX-DOS BDOS CONOUT (func 2) ABI convention; no oracle bytes.
 ;
-; $5454 is the canonical BDOS $06 DIRIO entry (BDOS $02 CONOUT comes in at $53A7). The DIRIO output
-; through the kernel's common BDOS dispatch (return address $D88A, C = $06) is written raw; other
-; output gets the console checks, the printer echo, TAB expansion and the column count. C holds the
-; function code only on dispatched calls; direct callers (COMMAND.COM's column-padding loop, the early
-; $0320 sign-on) can leave anything in C. So the return address is peeked first, without disturbing
-; the stack, and C is trusted only when it is $D88A.
+; $5454 is the canonical BDOS $06 DIRIO entry (BDOS $02 CONOUT comes in at $53A7). Output through it is raw: the
+; console column ($F237) is left alone whatever C and $F306 hold, for the DOS's DIRIO calls and for direct callers
+; such as the early sign-on alike (evidence/C54_run.out). Output through conout_body gets the console checks, the
+; printer echo, TAB expansion and the column count.
 ; The caller's AF is pushed first, before anything touches flags: callers rely on their entry
 ; flags surviving the call (the kernel path tests them for line-wrap bookkeeping).
 ; dirio54 -- the $5454 entry: E = $FF reads a key (or 0) without waiting, echo or a ^C check, for every
-; caller and whatever C holds, as on the references; any other E falls into conout_body with the
-; caller's AF and return address untouched. BDOS $02 at $53A7 still prints $FF.
+; caller and whatever C holds, as on the references; any other E is written raw (conout_dirio_out).
+; BDOS $02 at $53A7 still prints $FF.
 ; Evidence: evidence/DIRIO54_run.out.
 c54_in:
                 pop     af
@@ -53,24 +51,8 @@ dirio54:
                 ld      a, e
                 inc     a
                 jr      z, c54_in
-                pop     af
-conout_body:
-                push    af                  ; preserve caller AF/flags before any check
-                push    hl                  ; HL scratch for the return-address peek
-                ld      hl, 4
-                add     hl, sp              ; HL -> caller's return address (2 pushes = +4)
-                ld      a, (hl)
-                cp      $8A
-                jr      nz, conout_not_dispatch
-                inc     hl
-                ld      a, (hl)
-                cp      $D8
-                jr      nz, conout_not_dispatch
-                ; ret == $D88A: C holds the BDOS func code here (§4.7).
-                ld      a, c
-                cp      $06
-                jr      nz, conout_not_dispatch
-                jp      conout_dirio_out    ; DIRIO's output: raw (E = $FF never gets here: the $5454 entry reads)
+                push    hl
+                jp      conout_dirio_out    ; (disk/kernel-dskfmt.asm) pops HL, then AF
 ; --- dirio_in_body - the $5454/$06 DIRIO input direction (M22a) ------------------
 ; Non-blocking read: CHSNS ($009C); if a key is queued, CHGET ($009F) it (no echo, per the
 ; published DIRIO contract) and return A=char; else A=$00. B/C/D/E survive (§5.3); HL is
@@ -94,8 +76,9 @@ dirioin_done:
 ; TAB expansion and the $F237 logical-column bookkeeping. The per-char emit
 ; (conout_emit_e) sits above the FDC window and is reached by absolute call.
 ; Contract: char in E, A := E.
+conout_body:
+                push    af                  ; preserve caller AF/flags before any check
 conout_not_dispatch:
-                pop     hl                  ; restore caller's HL; caller AF stays on the stack
                 call    co_ctl              ; a pending ^C / ^S under MSX-DOS (disk/kernel.asm)
 cnd_echo:
                 ld      a, (PRN_ECHO)       ; Ctrl-P's printer echo: the char to the
@@ -317,7 +300,12 @@ ed_skip1:
 ec1_full:       pop     af
                 scf
                 ret
+; The interrupted stack can be anywhere, page 0 or 1 included (a program's own stack in its image): the
+; bridge pages the main BIOS into page 0 and KEYINT's H.TIMI pages the disk ROM into page 1, either of which
+; would unmap it. So the handler runs on its own stack and puts the caller's SP back before returning.
 int_h_hiram_tmpl:
+                ld      (INT_SP_SAVE), sp
+                ld      sp, INT_STK_TOP
                 push    af
                 push    bc
                 push    de
@@ -332,6 +320,7 @@ int_h_hiram_tmpl:
                 pop     de
                 pop     bc
                 pop     af
+                ld      sp, (INT_SP_SAVE)
                 ei
                 ret
 ; br_mainin / br_p0in -- the page-0 switch, in RAM or from this ROM: the main BIOS (br_mainin) or the slot in C (br_p0in, ENASLT's
@@ -459,16 +448,8 @@ br_back_di_tmpl:
                 ret
 int_h_hiram_end:
 
-; --- dos_go — DOS-only $F338 default + the step-7 "load the system" call ---
-; COMMAND.COM's startup branches on $F338 (observed: a read at PC $C26B): 0 = "no AUTOEXEC
-; -> prompt", nonzero -> the wrong path (SELDSK/loop). Stock's disk ROM clears $F338 at boot,
-; so it is defaulted to 0 just before the boot sector's step-7 entry. $F338 is dual-purpose
-; (a $C9 RET BASIC hook stub on C-BIOS, $00 for DOS), so the host value is SAVED and
-; RESTORED if the call returns, which only a non-system / data disk does (a real DOS disk JPs
-; into MSXDOS.SYS and never returns, so the 0 persists to COMMAND.COM's read; the push is
-; abandoned, MSXDOS.SYS resets SP). Called from boot_sig_ok with IX=$F195 and the page-0 env
-; laid. (tier2-f338-default-spec.md)
-; Also defaults the date-format cells $F30D=01 / $F30E=00 (as stock's disk ROM, observed
+; --- dos_go — the DOS-only cells + the step-7 "load the system" call ---
+; Defaults the date-format cells $F30D=01 / $F30E=00 (as stock's disk ROM, observed
 ; black-box): COMMAND.COM reads $F30E at PC $CDA7 to format the boot date, and left $FF the
 ; date prints malformed and the prompt loops. (tier2-gdate-spec.md)
 ; Also zeroes the printer-echo cell $F23B: the main-BIOS RAM scan leaves it $FF, and
@@ -493,14 +474,11 @@ dos_go:
                 call    dos_handoff_keep
                 jp      page0_ram_out
 dos_handoff_keep:
-                ld      a, ($F338)          ; save host $F338 (BASIC hook stub on C-BIOS)
-                push    af
                 ld      hl, ($F30D)         ; save host $F30D/$F30E (date-format config)
                 push    hl
                 ld      a, ($F23B)          ; save host $F23B (printer-echo state)
                 push    af
                 xor     a
-                ld      ($F338), a          ; DOS default: $F338 = 0
                 ld      ($F23B), a          ; DOS default: $F23B = 0 (no printer echo)
                 ld      ($F237), a          ; DOS default: $F237 = 0 (logical console column;
                                             ;   seeded before any output so TAB expansion starts
@@ -515,8 +493,6 @@ dos_handoff_keep:
                 ld      ($F23B), a
                 pop     hl                  ; recover host values
                 ld      ($F30D), hl
-                pop     af                  ; recover host $F338
-                ld      ($F338), a          ; restore the dual-purpose stub for BASIC
                 ret                         ; the disk did not boot: the mark as it
                                             ; was before (disk/kernel-date.asm)
 
@@ -539,11 +515,7 @@ wrseq_wr_writeback:
                 push    bc
                 push    de
                 push    hl
-                call    fcb_rec
-                inc     hl
-                call    fcb_setrec          ; CR / EX := R + 1
-                push    ix
-                pop     hl
+                call    fcb_next            ; CR / EX := R + 1
                 call    fcb_mark_written    ; +20..23 date/time, +24's 40h cleared (BDOSX8)
                 call    fcb_size_keep       ; +16..19
                 ld      hl, (BDOS_WRFIRST)
@@ -558,9 +530,8 @@ wfk_pops:                                   ; (the disk banner's exit too)
                 pop     af
                 ret
 ; install_dos_env -- at every DOS entry (lay_page0_env), on every host: page 0 zeroed, the
-; $0038 handler and the slot bridges to INT_H_HIRAM (three pieces, end to end), the $F368
-; hook bodies to WA_SEG, and $F368 / $F368+3 pointed at them. Built here and not at init:
-; WA_SEG and INT_H_HIRAM are BASIC's RAM until MSX-DOS starts.
+; $0038 handler and the slot bridges to INT_H_HIRAM (five pieces, end to end). Built here and not at
+; init: INT_H_HIRAM is BASIC's RAM until MSX-DOS starts.
 install_dos_env:
                 ld      hl, $0000           ; page 0 zeroed first
                 ld      de, $0001
@@ -577,8 +548,7 @@ install_dos_env:
                 ld      hl, br2_tmpl
                 ld      bc, br2_end - br2_tmpl
                 ldir
-                call    install_resident    ; ... and the hook bodies right after br2 (WA_SEG: where DE runs on to)
-                ld      hl, br5_tmpl        ; ... then br5
+                ld      hl, br5_tmpl
                 ld      bc, br5_end - br5_tmpl
                 ldir
                 jp      install_br6         ; ... then br6
@@ -661,17 +631,74 @@ dnb:
 dnb_ok:
                 or      a                   ; Cy = 0
                 ret
-bb_gtime:
-                ld      hl, 0               ; no clock: 00:00:00.00 (gtime_body's zeros)
-; --- gtime_body - the $55DB GTIME canonical entry (M22a) -------------------------
-; A := B := C := D := E := 0: the oracle's constant 00:00:00 (clockless-MSX1 default), deliberately
-; not fed by STIME's stored value (spec §5.1 r3).
+; gtime_body -- BDOS $2C GTIME: BC = HL = hour and minute, D = second, E = 0, A = 0. Without a clock chip
+; 00:00:00 (R-BS-TIME).
+; Evidence: evidence/AE_xclkdos_msx2.out.
 gtime_body:
-                xor     a
-                ld      b, a
-                ld      c, a
-                ld      d, a
+                ld      c, CLK_HOUR
+                call    clk_get
+                ld      b, h
+                ld      c, l
                 ld      e, a
+                ret
+; clk_get -- H, L, D := the clock chip's three numbers at register C and below: year - 1980, month, day from
+; CLK_YEAR; hour, minute, second from CLK_HOUR. 0, 0, 0 without a chip. The clock stands still meanwhile, as on the
+; references, so no digit moves between two reads. Out: A = 0; trashes BC.
+clk_get:
+                ld      hl, 0
+                ld      d, l
+                ld      a, (CLK_FOUND)
+                or      a
+                ret     z
+                xor     a
+                call    clk_mode
+                call    clk_rd2
+                ld      h, a
+                call    clk_rd2
+                ld      l, a
+                call    clk_rd2
+                ld      d, a
+clk_run:                                    ; the clock runs again, its time in view; A = 0
+                ld      a, 8
+                call    clk_mode
+                xor     a
+                ret
+; clk_find -- CLK_FOUND := $FF when the clock chip answers, 0 when not: a register of its free RAM (block 2) keeps
+; what is written to it. The register gets its own value back.
+; CLEAN-ROOM: the chip's published register map (MSX2 Technical Handbook, clock-IC) and the flag cell's value on five
+; disk ROMs, read as RAM.
+clk_find:
+                ld      a, $0A
+                call    clk_mode            ; block 2
+                xor     a
+                out     (CLK_REG), a
+                in      a, (CLK_DATA)
+                ld      b, a
+                cpl
+                out     (CLK_DATA), a
+                in      a, (CLK_DATA)
+                xor     b
+                and     $0F                 ; $0F: all four bits turned over
+                ld      c, a
+                ld      a, b
+                out     (CLK_DATA), a
+                ld      a, c
+                add     a, $F1
+                sbc     a, a
+                ld      (CLK_FOUND), a
+                jr      clk_run
+; spc_a -- A := the mounted drive's sectors per cluster: its DPB's cluster mask (+6) + 1, where the CF-3300 keeps
+; it (no cell of its own). Keeps BC, DE, HL; trashes F.
+spc_a:
+                push    hl
+                push    de
+                call    dpb_ptr
+                ld      de, 6
+                add     hl, de
+                ld      a, (hl)
+                inc     a
+                pop     de
+                pop     hl
                 ret
                 IF ($ > FDC_WIN_LO)
 CODE_RUNS_INTO_THE_FDC_WINDOW: equ code_below_the_window_must_end_at_FDC_WIN_LO
@@ -703,7 +730,7 @@ bdos_dskio:
                 jr      nc, bdd_drop
                 push    af
                 ; A failed transfer (a disk taken out, write-protected, unreadable): the next mount loads in full, not the 2-second skip.
-                ; IMG_ST only: FAT_SECPERCLUS stays, since an Ignore lets the operation carry on with its geometry. A dirty image (bit 7)
+                ; IMG_ST only: the geometry stays, since an Ignore lets the operation carry on with its geometry. A dirty image (bit 7)
                 ; stays dirty (a failed data or directory write leaves the FAT changes pending, as the CF-3300's $50A9 writes them),
                 ; and the full mount keeps it rather than read the disk's older FAT over it. A failed FAT write itself has cleared
                 ; bit 7 first (img_flush).
@@ -724,7 +751,23 @@ bdd_drop:                                   ; drop the saved inputs, nothing els
                 inc     sp
                 inc     sp
                 ret
-
+; dxe_go -- dskio_ext's last step. B 0 counts as 256, as on both references (the count runs down from 0 in 8 bits:
+; one sector read from 1439, then error 2 with B $FF): two runs of 128, the second from DE + 128 with the same HL
+; (128 x 512 is 64 KB). Our own engine calls dskio directly, where B 0 transfers nothing.
+; Evidence: evidence/XDSK1_cf3300.out (case 04), docs/bios/PHYDIO.md R-PD-PAST.
+dxe_go:
+                inc     b
+                dec     b                   ; (the carry, the direction, kept)
+                jp      nz, dskio
+                push    af
+                push    bc
+                push    de
+                push    hl
+                ld      b, 128
+                call    dskio
+                pop     hl
+                pop     de
+                jp      db_more
                 ds      $7FC0 - $, $00      ; FDC_WIN_HI: skip OVER the dead FDC window
 ; fw_done -- fren_wild's end (disk/kernel.asm): [idx][cnt] and the frame dropped; A =
 ; $FF when nothing was renamed, else 0.

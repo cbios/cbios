@@ -13,8 +13,7 @@
 ; CLEAN-ROOM: uses our own fat_mount/fat_find and the published GET FILE SIZE contract; no stock routine
 ; internals decoded.
 fsize_body:
-                call    fcb_ix              ; IX = the kernel's FCB copy ($DA40), its drive selected; DE still holds it
-                call    fat_mount
+                call    fcb_mount             ; IX = the kernel's FCB copy ($DA40), its drive selected; DE still holds it
                 jr      c, fsz_none
                 call    ff_ix               ; the 8.3 name at IX+1            ; Cy=0 found -> FAT_FILESIZE set
 fsz_none:
@@ -135,7 +134,7 @@ wl_part:
                 call    dta_chunk           ; SECTOR_BUF + within := the caller's bytes
                 ld      (BDOS_DTA), hl
                 call    rrnd_sector         ; DE = absolute logical sector to persist (Cy = 0: clus_sec's add)
-                ld      (DBUF_DIRTY), de    ; held: a partly written sector waits (dbuf_chk writes it when another is read, FCLOSE's img_flush at the latest)
+                call    dbuf_hold           ; held: a partly written sector waits (dbuf_chk writes it when another is read, FCLOSE's img_flush at the latest)
                 pop     bc
 wl_adv:
                 ld      hl, (WRBLK_REC)
@@ -206,7 +205,7 @@ wrblk_fits:
                 ld      h, a
                 call    hl_shr1             ; HL = its sector in the file
 wf_sec:                                     ; in: HL = the last sector in the file -- wzp_grow's entry
-                ld      a, (FAT_SECPERCLUS)
+                call    spc_a
                 ld      e, a
                 ld      d, 0
                 ld      b, d
@@ -371,7 +370,7 @@ wroe_have_valid:
                 ; The sector is computed and read by the shared body (basic/fat-prim-body.inc frs_sector: firstData + (cluster-2) *
                 ; secPerClus + clussec; SECTOR_BUF and FAT_DBUF are one address in the disk build,
                 ; evidence/diskcarve_dupspan.out), entered at its top: the cluster is
-                ; valid and FAT_CLUSSEC < FAT_SECPERCLUS here. wroe_read reads only when the pass leaves some of the
+                ; valid and FAT_CLUSSEC < sectors per cluster here. wroe_read reads only when the pass leaves some of the
                 ; sector's bytes unwritten.
 ; wroe_read: the last step of wrblk_read_or_extend_sector. A whole-sector write skips its pre-read: when the pass
 ; starts on a sector boundary (WRBLK_REC AND 511 = 0) with at least 512 bytes still to write (WRBLK_CNT >= 512), every
@@ -380,7 +379,7 @@ wroe_have_valid:
 ; sector included (its bytes outside the record stay whatever the disk held). The test is the TARGET's, so a walk of
 ; several steps (an empty file's head walk, an extension's gap) skips the reads of the sectors it passes too. SECTOR_BUF
 ; and DBUF_TAG are left as they are; wrblk_body fills SECTOR_BUF from the DTA (dta_chunk) and writes it (a whole sector
-; in the call, a part-written one held in DBUF_DIRTY); the write's DSKIO clears the tag (dbt_clr) before any transfer,
+; in the call, a part-written one held, dbuf_hold); the write's DSKIO clears the tag (dbt_clr) before any transfer,
 ; so no stale tag outlives the copy.
 ; Out: Cy = 0 positioned (skip), or fat_read_file_sector's.
 wroe_read:
@@ -528,8 +527,7 @@ wz_done:                                    ; A = 0, or WRBLK's failure
 ; cache): at SP+4 inside the loop. Neither the DTA nor SFIRST / SNEXT's BDOS_SRCHIDX is touched.
 ; Evidence: probes/disk/dosl/d5rendel.asm, evidence/dosl_d5_1.out.
 fren_wild:
-                call    fcb_ix              ; IX = the FCB, its drive selected
-                call    fat_mount
+                call    fcb_mount             ; IX = the FCB, its drive selected
                 jp      c, fren_miss
                 ld      hl, 0
                 ld      (FAT_DIRSEC), hl    ; no root sector held yet (fr_entry)
@@ -607,7 +605,6 @@ fw_io:
                 ld      sp, hl
 fren_ioerr:
                 call    fren_miss           ; clr_f306, Cy = 1 (A $FF, overwritten)
-hkc_io:                                     ; also hk_copy's mount / full / I-O status
                 ld      a, 2                ; generic FDC I/O error (fdc_read_data convention)
                 ret
 
@@ -638,7 +635,7 @@ wrblk_shrink:
                 ld      h, a                ; HL = (target_size+511) >> 8
                 call    hl_shr1             ; HL = (target_size+511) >> 9 = keep_sectors
                 ; keep_clusters = ceil(keep_sectors / SECPERCLUS), repeated subtraction
-                ld      a, (FAT_SECPERCLUS)
+                call    spc_a
                 ld      c, a
                 ld      b, 0                ; BC = SECPERCLUS
                 add     hl, bc

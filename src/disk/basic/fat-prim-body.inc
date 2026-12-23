@@ -131,11 +131,20 @@ dc_map:
 ; it clears IMG_ST bit 0, so any failure below leaves the image invalid, and the full
 ; mount runs. A dirty image (IMG_ST bit 7) survives the full mount: img_load then
 ; skips the image read, leaving the media sector and the geometry only.
+    IF DISK_BUILD
+; fcb_mount -- IX := the FCB at DE, its drive selected (DE kept), then fat_mount.
+fcb_mount:
+                call    fcb_ix
+    ENDIF
 fat_mount:
                 call    mnt_keep        ; drive select; Cy = 0: kept, the cells refilled
                 jr      nc, fm_keep
                 call    fat_geom_read   ; FAT_MBUF = BPB fields (disk/fat.asm)
+    IF DISK_BUILD
+                jp      c, fat_mount_bad    ; no media / unreadable: DIR_LAST := $FF too (evidence/MSTATE_cf.out)
+    ELSE
                 ret     c
+    ENDIF
                 ; require 512 bytes per sector ($0200 LE) — matches FAT_MBUF
                 ld      hl, (FAT_MBUF + BPB_BYTSPERSEC)
                 ld      a, h
@@ -143,7 +152,11 @@ fat_mount:
                 or      l
                 jr      nz, il_bad          ; must be $0200 = 512
                 ld      a, (FAT_MBUF + BPB_SECPERCLUS)
+    IF DISK_BUILD
+                                            ; (disk.rom: no copy; the DPB's mask holds it, spc_a)
+    ELSE
                 ld      (FAT_SECPERCLUS), a
+    ENDIF
                 ld      c, a                ; C = SPC for fm_div (nothing below touches C, hl_x32 included)
                 ld      hl, (FAT_MBUF + BPB_RSVDSECCNT)
                 ld      (FAT_FATSTART), hl  ; first FAT sector = reserved sectors
@@ -249,8 +262,13 @@ il_kept:
                 ret
 fat_mount_bad:
                 push    af
+    IF DISK_BUILD
+                ld      a, $FF              ; the carried directory index: $FF after a failed mount, as the CF-3300
+                ld      (DIR_LAST), a       ; (evidence/MSTATE_cf.out); drive B's mount test reads it (mnt_if)
+    ELSE
                 xor     a
                 ld      (FAT_SECPERCLUS), a ; "not mounted"
+    ENDIF
                 pop     af
                 scf
                 ret
@@ -313,6 +331,9 @@ dir_ldm:
 ff_found:
                 pop     hl                  ; HL = directory entry
                 pop     bc
+    IF DISK_BUILD
+                call    dl_here             ; the search stopped here (disk/kernel-errtext.asm)
+    ENDIF
                 ; record the entry's location (sector + byte offset) for fat_delete.
                 ; FWR_DIRSEC/FWR_DIROFF are write-side scratch the read path ignores
                 ; and the write path re-sets, so reusing them here is safe.
@@ -511,10 +532,18 @@ fat_read_file_sector:
 ; when this one is used up; out DE = the absolute sector, Cy = 1 when FAT_CURCLUS is
 ; no data cluster (free, end of chain). One unsigned compare covers both cluster bounds.
 frs_head:
+    IF DISK_BUILD
+                call    spc_a
+                dec     a
+                ld      hl, FAT_CLUSSEC
+                cp      (hl)                ; Cy iff the sector index >= sectors per cluster
+                call    c, fat_advance      ; current cluster exhausted -> next
+    ELSE
                 ld      a, (FAT_CLUSSEC)
                 ld      hl, FAT_SECPERCLUS
                 cp      (hl)
                 call    nc, fat_advance     ; current cluster exhausted -> next
+    ENDIF
                 ; data clusters are 2..$0FF7: cluster - 2 < $0FF6, unsigned
     IF DISK_BUILD
                 call    hl_cur_isdata       ; (disk/kernel.asm)
@@ -746,7 +775,11 @@ ffds_nopad:
                 ld      a, h
                 or      l
                 jr      z, ffds_alloc       ; no cluster yet -> allocate the first
+    IF DISK_BUILD
+                call    spc_a
+    ELSE
                 ld      a, (FAT_SECPERCLUS)
+    ENDIF
                 ld      d, a
                 ld      a, (FWR_SECIDX)
                 cp      d
@@ -776,21 +809,13 @@ ffds_haveclus:
                 ld      a, (FWR_SECIDX)
                 call    clus_sec            ; DE = sector
     ENDIF
-                ; WRSEQ (wrseq_flush) marks DBUF_DIRTY $FFFF: HOLD the sector instead of
-                ; writing it (as the CF-3300 does), and the buffer's tag names it (srd_load
-                ; serves it from there)
-                ld      hl, (DBUF_DIRTY)
-                inc     hl
-                ld      a, h
-                or      l
+                ; WRSEQ (wrseq_flush) sets DBUF_HELD $FF: HOLD the sector instead of writing it
+                ; (as the CF-3300 does); the buffer's header names it (srd_load serves it from there)
+                ld      a, (DBUF_HELD)
+                inc     a
                 jr      nz, ffds_wr
-                ld      (DBUF_DIRTY), de
-    IF DISK_BUILD
-                call    srd_tag             ; (disk/pageenv.asm)
-    ELSE
-                ld      (DBUF_TAG), de
-    ENDIF
-                jr      ffds_inc            ; (Cy = 0: the `or`)
+                call    dbuf_hold           ; (disk/driver.asm; Cy = 0)
+                jr      ffds_inc
 ffds_wr:
                 ld      hl, FAT_DBUF
                 call    fatprim_write_sector
@@ -879,30 +904,30 @@ fdcr_zero:
                 inc     de
                 djnz    fdcr_zero
                 pop     hl                  ; HL = the slot
-                call    dir_stamp_date      ; +22..25 := time 0, date 0821h (as the CF-3300)
+                call    dir_stamp_date      ; +22..25 := the time and date
                 ; write the dir sector back.
 fdir_wrback:                                ; (fdu_write's first half too)
                 ld      de, (FWR_DIRSEC)
                 jp      fws_mbuf            ; a tail jump: dc_result's success exit is `xor a`
                                             ; (A = 0, Z, Cy = 0); its error exit is the same Cy = 1
 
-; dir_stamp_date — a directory entry's +22..25 := time 0, date. 0821h is 1984-01-01,
+; dir_stamp_date — a directory entry's +22..25 := the time (0 without a clock), the date. 0821h is 1984-01-01,
 ; MSX-DOS's default date; the CF-3300 has no clock either. It stamps a file when it is
 ; CREATED (SAVE, SAVE ,A, OPEN FOR OUTPUT, DOS FMAKE) and when it is WRITTEN (measured
 ; as a black box: BDOSX/BDOSX3/BDOSX6 read 0821h after WRBLK/WRRND on a file dated 0).
-; In disk.rom the date is the DOS date SDATE keeps (DATE_DAYS).
+; The date is the DOS date SDATE keeps (DATE_DAYS), or the clock chip's.
 ;   in: HL = the entry; out: HL kept; trashes A, BC, DE
 ; Evidence: probes/disk/disk_probe_savedate.py.
 dir_stamp_date:
                 push    hl
-                call    date_fat_word       ; DE = the DOS date (trashes AF, BC, HL)
-                pop     hl
+                call    stamp_now           ; DE = the date, HL = the time (trashes AF, BC)
+                ex      (sp), hl
                 ld      bc, 22
                 add     hl, bc
-                xor     a
-                ld      (hl), a
+                pop     bc
+                ld      (hl), c
                 inc     hl
-                ld      (hl), a             ; +22..23 time = 0
+                ld      (hl), b             ; +22..23 the time
                 inc     hl
     IF DISK_BUILD
 ; st_de_inc -- (HL) := DE, HL += 2 (also called from 6 other disk.rom sites)

@@ -47,12 +47,16 @@
 ; CLEAN-ROOM: our own FAT scan (fat_mount + fcf_count over the image) + the published GETALLOC A/BC/DE/HL
 ; contract (map.grauw.nl MSX-DOS BDOS functions) + the black-box-pinned $F306 dispatcher-flag semantics (no
 ; stock code decoded).
-;   out (success): A=(FAT_SECPERCLUS) BC=$0200 DE=total data clusters
+;   out (success): A=sectors per cluster BC=$0200 DE=total data clusters
 ;                  HL=free-cluster count ; ($F306):=$00
 ;                  IX = the drive's DPB ($F195 A:, $F1AA B:, as the CF-3300), IY = its FAT image
 ;                  ($E595 A:, $DF94 B:, as the CF-3300; img_base)
 ;   out (fail-safe): A=0 BC=$0200 DE=0 HL=0
 getalloc_body:
+                ld      a, (DRVCNT)
+                cp      e
+                sbc     a, a                     ; a drive the machine does not have: A = $FF, nothing read, as both
+                ret     c                        ; references (evidence/AE_xdrvb.out)
                 ; Under MSX-DOS the drive E names (0 the current, 1 A, 2 B) is the operation's: fat_mount selects
                 ; it (B's diskette is asked for on one drive, as the CF-3300 does), as fcb_drv does. Under BASIC
                 ; the cell is its parser's: left alone.
@@ -77,7 +81,7 @@ ga_mnt:
                 dec     de
                 dec     de                       ; DE := total data clusters (final)
                 call     clr_f306   ; clear the dispatcher's HL-passthrough flag
-                ld      a, (FAT_SECPERCLUS)      ; A := sectors/cluster (final)
+                call    spc_a         ; A := sectors/cluster (final)
                 pop     ix                       ; IX := the drive's DPB
                 jr      ga_bc
 ga_fail:
@@ -146,16 +150,27 @@ dirscan_match:
                 jr      c, ds_none
                 ld      a, (hl)
                 or      a
-                jr      z, ds_none          ; $00 = end of directory -> exhausted
+                jr      z, dsm_end          ; $00 = end of directory -> exhausted
                 cp      $E5
                 jr      z, dsm_skip         ; deleted entry -> skip
                 push    hl                  ; Z if the 8.3 name matches the pattern and attr_hl lets the entry
                 call    nc_ptr              ; by: the volume label is not a file (the CF-3300's SFIRST
                 pop     hl                  ; "????????.???" skips it), nor a hidden / system one unless the
-                jr      z, dsm_found        ; FCB asked for them
+                jr      z, dsm_hit          ; FCB asked for them
 dsm_skip:
                 call    dsm_bump            ; BDOS_SRCHIDX += 1 (advance past this one)
                 jr      dirscan_match
+dsm_end:
+                call    dsm_last            ; the end mark: the search stopped there (FILES on an empty disk:
+                jr      ds_none             ; $00, evidence/MSTATE_cf.out)
+dsm_hit:
+                call    dsm_last            ; a real entry matched: the search stopped there (DLOC steps 4, 5);
+                jr      dsm_found           ; sf_dev's made-up device entry does not pass here
+; dsm_last -- DIR_LAST := the scan cursor's entry. Trashes A.
+dsm_last:
+                ld      a, (BDOS_SRCHIDX)
+                ld      (DIR_LAST), a
+                ret
 ; sf_dev -- SFIRST's first act: the scan cursor := entry 0. A device name (dev_name: CON, AUX, NUL, LST, PRN,
 ; whatever the extension) is found here, as the CF-3300 finds it: A 0 and the DTA from a made-up entry -- the
 ; name, a blank extension, the device code where the attribute goes (the DTA's +13), today's date, zeros --
@@ -271,16 +286,12 @@ xb_blk:
                 ld      a, (HOOK_SLOT)
                 ld      h, $80
                 call    $0024               ; page 2 := this ROM
-                ld      a, (RAMAD0 + 1)
-                ld      h, $40
-                call    $0024               ; page 1 := the RAM
                 pop     bc
                 pop     hl
+                call    WA_SEG_RAM          ; page 1 := the RAM
                 ld      c, 0                ; masked: page 1 is not this ROM (IY: dskio_route's)
                 call    XFER + (xb_go - xb_blk)
-                ld      a, (HOOK_SLOT)
-                ld      h, $40
-                call    $0024               ; page 1 := this ROM
+                call    WA_SEG_ROM          ; page 1 := this ROM
                 ld      a, (RAMAD0 + 2)
                 ld      h, $80
                 jp      $0024               ; page 2 := the RAM
@@ -425,10 +436,11 @@ bdos_seqwrite_body:
                 ld      a, h
                 or      l
                 jr      z, bsw_first        ; no cluster yet (fresh file)
-                ld      a, (BDOS_WRSECIDX)
-                ld      hl, FAT_SECPERCLUS
+                call    spc_a
+                dec     a
+                ld      hl, BDOS_WRSECIDX
                 cp      (hl)
-                jr      c, bsw_m34_buffer   ; room in current cluster -> no new one
+                jr      nc, bsw_m34_buffer  ; sector index < sectors per cluster: room in the current cluster
 bsw_m34_needclus:
                 call    fat_have_free_cluster ; Cy=0 a $000 cluster exists; Cy=1 none
                 jr      nc, bsw_m34_buffer
@@ -496,8 +508,7 @@ bsw_ok:
 ; fat_find keeps its own rules: the name with `?`, and attr_hl's (the label, hidden and system entries).
 ; Evidence: probes/disk/dosl/d5rendel.asm, evidence/dosl_d5_2.out.
 fdel_body:
-                call    fcb_ix              ; IX = kernel FCB-copy pointer (DE kept)
-                call    fat_mount
+                call    fcb_mount           ; IX = kernel FCB-copy pointer (DE kept)
                 jp      c, ds_none
                 call    ff_ix               ; the first match: HL = it, B = the entries left in its sector
                 jp      c, ds_none          ; none: A $FF, carry set, HL $00FF, as the CF-3300
@@ -559,9 +570,7 @@ wrrnd_body:
                 call    hl_shr1             ; HL = BDOS_RECIDX * 128
                 call    dta_rec             ; the caller's record -> its place in SECTOR_BUF
                 call    frs_head            ; DE = the sector (srd_pos found it: Cy = 0)
-                ld      (DBUF_DIRTY), de    ; held
-                push    ix
-                pop     hl
+                call    dbuf_hold           ; held
                 call    fcb_mark_written    ; +20..23 date/time, +24's 40h cleared
                 call    wrrnd_extend        ; the size grows when the record ends past it (a size
                                             ; that is not a whole number of records)

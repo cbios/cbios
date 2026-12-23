@@ -18,13 +18,13 @@
 
 ; --- BDOS WRITE calls (disk/PROVENANCE.md §BDOS interface, §FAT12 write-back) -
 
-; dsl_bcheck -- drv_select's B: arm (disk/kernel.asm): A := 1 when there are two logical
-; drives, else `Bad drive name`; one drive after a CTRL boot, as on the CF-3300.
+; dsl_bcheck -- E = the drive about to be selected, 0 / 1: `Bad drive name` when there are not that many logical
+; drives; one drive after a CTRL boot, as on the CF-3300. Clobbers A.
 ; Evidence: evidence/bootctrl_run.out.
 dsl_bcheck:
                 ld      a, (DRVCNT)
-                cp      2
-                ld      a, 1
+                dec     a
+                cp      e
                 ret     nc
                 ld      a, 62               ; Bad drive name
                 jp      hdg_raise           ; raises; never returns
@@ -177,6 +177,24 @@ imf_clean:
                 ld      a, $FF
                 ret
 
+; ff_endslot -- fat_find's end mark: a free slot too (ff_slot), then the not-found exit (disk/fat.asm ff_endmark).
+ff_endslot:
+                call    ff_slot
+                call    dl_here             ; the search stopped at the end mark
+                jp      ff_endmark
+; db_more -- dxe_go's second run of 128 (DE + 128, the entry C and direction), or the first run's failure (db_fail).
+db_more:
+                jp      c, db_fail
+                ld      a, 128
+                add     a, e
+                ld      e, a
+                adc     a, d
+                sub     e
+                ld      d, a                ; DE + 128
+                pop     bc
+                ld      b, 128
+                pop     af
+                jp      dskio               ; its B left is the whole count's
                 ds      $4720 - $, $00      ; pad up to the canonical entry
 k_4720:         jp      wrabs_body          ; $4720: BDOS $30 WRABS canonical entry
 ; rnd_parse's float half.
@@ -629,6 +647,9 @@ boot_date:
                 call    auto_find           ; CF = 0: found
                 ret     nc
 bd_ask_date:                                ; an empty drive enters here (no AUTOEXEC.BAS to look for)
+                ld      a, (CLK_FOUND)
+                or      a
+                ret     nz                  ; the clock has the date
                 ; Asked in the host's start-up screen (the one main ROM $7D2F's routine
                 ; left, cleared), with no mode or width of our own. The VG-8020 + NMS 1200
                 ; asks at WIDTH 37; the National CF-2000 + NMS 1200 asks in SCREEN 1 and never
@@ -818,7 +839,6 @@ br_cf_bios_tmpl:
                 ld      ix, (BR_CFOP + 1)   ; IX = the address
                 ld      iy, (BR_CFOP - 1)   ; IYH = the slot id (IYL: don't care)
                 jp      BR_CALS
-                ds      2, 0                ; (the template keeps its length: WA_SEG.. stay put)
 br2_end:
 
                 ; Evidence: tools/check_disk_walls.py.
@@ -1183,7 +1203,7 @@ lc_one:
 ; reference ROM's code was never read). See disk/PROVENANCE.md §DPB.
 ;
 ; fat_mount already parses the BPB into scratch (FAT_FATSTART / FAT_FIRSTROOT /
-; FAT_FIRSTDATA / FAT_SECPERCLUS / FAT_NUMFATS / FAT_SECPERFAT) and leaves the
+; FAT_FIRSTDATA / FAT_NUMFATS / FAT_SECPERFAT) and leaves the
 ; boot sector in FAT_MBUF, so dpb_fill reuses those and reads the remaining raw BPB
 ; fields (media, sector size, root-entry count) from FAT_MBUF.
 ; GETDPB is the disk driver's $4016 entry (disk/init.asm), reached by MSX-DOS and by
@@ -1239,7 +1259,7 @@ dpb_fill:
                 ; +7 cluster shift = (one-bits in cluster mask) + 1 (Nextor §4.5.3);
                 ;    for a power-of-two secPerClus this equals log2(secPerClus)+1.
                 ;    720 KB: secPerClus = 2 -> mask = 1, shift = 2 (CF-3300: 01 02).
-                ld      a, (FAT_SECPERCLUS) ; our own BPB-derived value (fat_mount)
+                ld      a, (FAT_MBUF + BPB_SECPERCLUS) ; the BPB's (fat_mount left it in FAT_MBUF)
                 dec     a
                 ld      (hl), a             ; +6 cluster mask = secPerClus - 1
                 ld      c, a                ; C = cluster mask (count its one-bits)

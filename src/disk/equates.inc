@@ -206,6 +206,15 @@ H_DGET          equ     $FE80   ; MS-BASIC: GET / PUT's record I/O, the block at
 F37D_DOOR       equ     $F331   ; the $F37D target, a 5-byte CALLF door -- the CF-3300's place (5 B)
 HOLD_F          equ     $F336   ; the console's held key: $FF while one is held, else 0 -- the CF-3300's place (1 B)
 HOLD_K          equ     $F337   ; the held key (CONST, or console output, took it from the BIOS buffer) (1 B)
+CLK_FOUND       equ     $F338   ; $FF: the clock chip is there, 0: not (1 B). The references' cell and values;
+                                ; COMMAND.COM reads it: 0 asks the date at its start.
+                                ; Evidence: evidence/AE_xclkflag_ref.out.
+; The clock chip (RP5C01, MSX2 Technical Handbook): its register number and its data; the highest register of the date
+; and of the time in block 0, two digits a number.
+CLK_REG         equ     $B4     ; NOT-A-CELL: an I/O port
+CLK_DATA        equ     $B5     ; NOT-A-CELL: an I/O port
+CLK_YEAR        equ     12      ; NOT-A-CELL: year 12 / 11, month 10 / 9, day 8 / 7
+CLK_HOUR        equ     5       ; NOT-A-CELL: hour 5 / 4, minute 3 / 2, second 1 / 0
 DSK_CURDRV      equ     $F33F   ; the logical drive the one physical drive holds now -- 0 A:, 1 B: (1 B)
                                 ; the CF-3300's own current-drive cell -- 00 -> 01 -> 00
                                 ; with its A: / B: prompts
@@ -228,13 +237,13 @@ FDC_TRY         equ     $F31A   ; read attempt counter (1 B)
 SECTOR_BUF      equ     $ED95   ; 512-byte sector buffer ($ED95..$EF94) = main FSECTOR_BUF
 
 ; --- FAT12 geometry + iterator state (disk/PROVENANCE.md §Scratch RAM) ------
-; The 7 geometry cells are the engine's decoded copy, re-derived by fat_mount at
-; the start of every file operation -- per-call cells, in the CF-3300's kernel
-; working cells $F2B8-$F2C3 (MSXDOS.SYS writes only $F304-$F308 there, measured).
-; Keep this order: fatfits' `ld hl, (FAT_SECPERCLUS)` reads two adjacent bytes.
-; Filled by fat_mount from the on-disk BPB; the file iterator walks the cluster
-; chain using them. Own-choice free page-3 RAM.
-FAT_SECPERCLUS  equ     $F2B8   ; sectors per cluster (byte)
+; DIR_LAST is the CF-3300's own cell for it: the directory index where the last search stopped, carried between
+; calls (a device FCB's +25 is it), $FF after a failed mount (evidence/DLOC_run.out, evidence/MSTATE_cf.out).
+; The geometry cells after it are the engine's decoded copy, re-derived by fat_mount at the start of every file
+; operation -- per-call cells, in the CF-3300's kernel working cells $F2B9-$F2C3. Sectors per cluster has no
+; cell: the DPB's cluster mask holds it, as on the CF-3300 (spc_a). Filled by fat_mount from the on-disk BPB;
+; the file iterator walks the cluster chain using them. Own-choice free page-3 RAM.
+DIR_LAST        equ     $F2B8   ; the carried directory index (byte)
 FAT_FATSTART    equ     $F2B9   ; first FAT sector (= reserved sectors) (word)
 FAT_FIRSTROOT   equ     $F2BB   ; first root-directory sector (word)
 FAT_TOTCLUS     equ     $F2BD   ; total clusters + 2, from fat_mount (word)
@@ -440,13 +449,14 @@ FWR_DIROFF      equ     BDOS_DIROFF     ; dir entry's offset within it
 WBUF            equ     $EB95   ; write-back FAT/dir sector buffer ($EB95..$ED94) = main FWBUF
 ; "Not yet on disk" is IMG_ST bit 7 for the whole image, written back by img_flush at an
 ; operation's end; nothing defers or holds.
-; DBUF_DIRTY -- the data sector a sequential write
-; (BDOS WRSEQ) left in FAT_DBUF ($ED95) UNWRITTEN, 0 = none (a data sector is never sector 0). The CF-3300 keeps
-; it there until a WRSEQ moves to another sector, any FCLOSE, DSKRST or WRBLK writes it; directory work and RDABS
-; leave it. Zeroed by INIT (rh_init). It lives where both references keep a word they carry across BDOS calls,
-; above drive B's DPB: $EF95-$F194 is the per-call transfer area (disk/docs/overview/ram-sharing.md).
-; Evidence: evidence/AE_wpfile_flushpts.out, evidence/AE_pagecase_persist.out.
-DBUF_DIRTY      equ     $F1BD   ; (2) word
+; The data buffer's header, the CF-3300's (evidence/WSEQHELD_cf.out): DBUF_TAG names the sector FAT_DBUF ($ED95)
+; holds, DBUF_DRV its drive, DBUF_HELD = 1 while that sector is written there but not yet on the disk (a WRSEQ,
+; WRRND or part-sector WRBLK record). The CF-3300 keeps it held until a write moves to another sector, or FCLOSE,
+; DSKRST or a WRBLK of it writes it; directory work and RDABS leave it. dbuf_hold sets all three; INIT (rh_init)
+; and $50A9 clear DBUF_HELD.
+; Evidence: evidence/AE_wpfile_flushpts.out.
+DBUF_DRV        equ     $F241   ; (1 B) the drive of the sector DBUF_TAG names
+DBUF_HELD       equ     $F242   ; (1 B) 1 = held unwritten; $FF = WRSEQ asks ffds_haveclus to hold; else 0
 ; BSAVE / BLOAD (disk/kernel-binio.asm): H.PARD sends the statement back to this ROM after the name.
 BSV_DRV         equ     $EFF2   ; the drive, 0 = the default (1 B)
 BSV_FL          equ     $EFF3   ; bit 0 = ,R; bit 1 = ,S; bit 7 = BSAVE, else BLOAD (1 B)
@@ -477,9 +487,9 @@ DSK_STAMP       equ     $F31B   ; (2)
 ; Evidence: evidence/copyslow_overlay_plan.md.
 WRBLK_REC       equ     $F2C4   ; the 24-bit BYTE offset of the next write (3 bytes)
 WRBLK_RECSEC    equ     $F2C7   ; wrblk_seek's sector-in-cluster (1 B)
-; COPY_OTHERDRV -- Disk BASIC COPY: the drive code of whichever of source / destination is not in DK_FCB_DRV (they
-; trade places at each swap), in COPY's own stash after COPY_SRC.
-COPY_OTHERDRV   equ     $EFE5   ; DISK-ONLY: the other drive code (1 B)
+; COPY_SRCDRV / COPY_DSTDRV -- Disk BASIC COPY: the drive codes as named, around the source's name (COPY_SRC).
+COPY_SRCDRV     equ     $EFD5   ; DISK-ONLY: the source's drive code (1 B)
+COPY_DSTDRV     equ     $EFE5   ; DISK-ONLY: the destination's drive code (1 B)
 WRBLK_RS        equ     $F2C8   ; resolved record size (FCB+14..15, 0 -> 128) (word)
 WRBLK_CNT       equ     $F2DE   ; BYTES still to write this call (word, counts down to 0)
 WRBLK_REQ       equ     $F2DC   ; the ORIGINAL requested count (word; WRBLK returns HL = requested,

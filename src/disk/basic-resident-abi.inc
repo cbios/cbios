@@ -11,13 +11,8 @@
 ; from a disassembly or byte-copy of any reference ROM.
 
 zb_frcsng equ 02FB2H
-widen_int_to equ 03943H
-widen_fac_to equ 038F5H
-round_single_and_pack equ 03575H
-round_and_finalize equ 03525H
-pu_deref_body equ 02C55H
-subrom_call equ 03C24H
-ARGA equ 0F806H   ; operand A / working result, FPNUM record (18)
+pu_deref_body equ 02C1EH
+subrom_call equ 03C82H
 ZB_HOST equ 0FD09H   ; (2 B) ZB_HOST_SIG while zerobas BASIC hosts the disk ROM: slot 0's own SLTWRK
 ZB_HOST_SIG equ 0425AH   ; NOT-A-CELL: "ZB", little-endian
 ENDFLAG equ 0F6FFH   ; 1 = END/STOP reached, stop the run (1 B)
@@ -29,7 +24,6 @@ FILES_HASPAT equ 0F09DH   ; DISK-ONLY: FILES: 1 = a filespec pattern is in DISK_
 FILES_HIT equ 0F09DH   ; DISK-ONLY: FILES: 0 none matched / 1 some / 2 a disk error; the
 FILES_OP equ 0EFEBH   ; DISK-ONLY: FILES: DISKOP_SEL_FILES / DISKOP_SEL_LFILES, from hkf_run to the end (1)
 FAC equ 0F7F6H   ; float accumulator = DAC: value bytes as tokenised (8)
-FPERR equ 0F7B9H   ; runtime numeric-error flag: 0 none / 1 overflow / (1 B)
 FACTYP equ 0F663H   ; 2=int / 4=single / 8=double (1)
 FSECTOR_BUF equ 0ED95H   ; DISK-ONLY: file data / read sector buffer ($ED95..$EF94; the CF-3300's)
 FWBUF equ 0EB95H   ; DISK-ONLY: FAT/dir metadata sector buffer ($EB95..$ED94; the CF-3300's)
@@ -50,9 +44,7 @@ EXECPTR equ 0F7C0H   ; execution address   (2 bytes) -- SWPTMP+4
 VRAM_FLAG equ 0F664H   ; 1 = ",S" VRAM save/load (1) -- published DORES, idle
 ENDPTR equ 0F7BEH   ; final load address  (2 bytes) -- SWPTMP+2
 BL_OFS equ 0F69FH   ; 2 B: main -> tenant, BLOAD's offset (0 = none) -- the reference's TEMP8
-COPY_SRC equ 0EFD5H   ; DISK-ONLY: the source's 11-byte 8.3 name field
-COPY_CLUS equ 0EFE0H   ; DISK-ONLY: the source's first cluster (word)
-COPY_LEFT equ 0EFE2H   ; DISK-ONLY: bytes still to copy (3-byte LE; a floppy file is under 16 MB)
+COPY_SRC equ 0EFD6H   ; DISK-ONLY: the source's 11-byte 8.3 name field
 LPTPOS equ 0F415H   ; printer head column, 0-based (1)
 FCH_ACTIVE equ 0F733H   ; channel live in the engine globals, 0 = none (1)
 FCH_MODES equ 0F71CH   ; 16 B ($F71C..$F72B)
@@ -76,41 +68,40 @@ GP_RECLEN equ 0F09AH   ; DISK-ONLY: active channel's record length (word), loade
 GP_SRC equ 0EFC7H   ; DISK-ONLY: pass cursor into FSECTOR_BUF (2)
 GP_LEFT equ 0EFC9H   ; DISK-ONLY: record bytes still to move (2 B)
 FCH_RDMODE equ 0F6A6H   ; current read: 0=INPUT# (stop at ','/CR), 1=LINE (1)
-STRMAX equ 000FFH   ; repack build: string heap
+STRMAX equ 000FFH   ; string heap
 LRSET_JUST equ 0EFD1H   ; DISK-ONLY: LSET/RSET: the verb's token, bit 0 = right-justify (1)
 MIDS_DEST equ 0F65EH   ; MID$ statement: the target descriptor's address (2 B)
 EQ_TOKEN equ 000EFH   ; '='
 FLD_CUROFF equ 0EFCFH   ; DISK-ONLY: FIELD: the next field's first byte, in the channel's record at block+9 (2)
 FLD_END equ 0F019H   ; DISK-ONLY: FIELD: the end of the channel's record, block+9+reclen -- ERR 50's bound (2)
 RVDESC equ 0F698H   ; [len:1][ptr:2] scratch descriptor (3 B)
-LINEBUF equ 0F55EH   ; repack: ASCII input line = the reference's BUF (LINEMAX B) (1 B)
+LINEBUF equ 0F55EH   ; ASCII input line = the reference's BUF (LINEMAX B) (1 B)
 SUBROM_ENTRY_BASE_P1 equ 04010H   ; sub-ROM page-1 jp-table base (the disk $4010 DSKIO convention)
 SUBROM_IDX_FORMAT equ 0000AH   ; format_tenant (sub/format.asm): CALL FORMAT's sector-build/write bulk
 
 ; --- page-1 call-back targets: reached by an INTER-SLOT call (MSX2 TH), not an absolute one ---
 fname_expr equ 06D20H
 pdfcb_resume equ 06D19H
-parse_disk_fcb equ 0668BH
-eval equ 04A76H
-fch_check equ 06F83H
+parse_disk_fcb equ 0668FH
+eval equ 049B2H
+fch_check equ 06F78H
 fch_mode_class equ 06C25H
-tgt_store_desc equ 05BAEH
+tgt_store_desc equ 05A87H
 req_letter equ 040F5H
 var_str_type equ 04651H
-tgt_parse_req equ 052A9H
-tgt_desc equ 0477DH
-skip_eq equ 0426BH
+tgt_parse equ 0468CH
+tgt_desc equ 04774H
+skip_eq equ 04265H
 req_operand equ 04138H
-str_eval equ 048DCH
-type_mismatch_error equ 04296H
-stmt_error equ 04288H
+str_eval equ 049DCH
+type_mismatch_error equ 0428DH
+stmt_error equ 04282H
 fch_ctx_addr equ 06F08H
 disk_error equ 07444H
-read_line equ 0453BH
+read_line equ 04500H
 chget_getbyte equ 06E8EH
-fch_close_all equ 06FD4H
-eval_int16_checked equ 044ADH
-check_expr_errors equ 04389H
-eval_byte_arg equ 044C1H
+fch_close_all equ 06FC8H
+eval_int16_checked equ 04478H
+eval_byte_arg equ 04489H
 skip_comma equ 04144H
-raise_error equ 042A8H
+raise_error equ 04291H

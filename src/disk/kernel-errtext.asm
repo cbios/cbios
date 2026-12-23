@@ -132,6 +132,9 @@ hrunc_tail:
                 call    lr_abs              ; the last claim; DE = FCB #1
                 xor     a
                 ld      (de), a             ; FCB #1's mode := 0 (closed)
+                ld      a, (TXTTAB + 1)     ; 0: a main ROM without BASIC (C-BIOS), so nothing to start. It
+                or      a                   ; goes on by itself: C-BIOS tells that there is no cartridge
+                ret     z
                 ; BUF+9 := 0, RUN"AUTOEXEC.BAS, 0 and the trampoline behind it (BASIC reads to the 0), for either
                 ; host, as the references' hand-over; the quote zeroed (plain RUN) when there is no AUTOEXEC.BAS, and
                 ; once after a running program's restart ('B','B' -- the only mark INIT leaves standing -- cleared
@@ -193,7 +196,7 @@ hkd_ds:
                 call    hkd_num             ; DE = the drive
                 call    hkd_drv
                 push    hl
-                call    drv_select          ; DSKI$ / DSKO$ go straight through DSKIO, past fat_mount
+                call    dsel_bdos           ; DSKI$ / DSKO$ go straight through DSKIO, past fat_mount
                 pop     hl
                 ld      a, (hl)
                 cp      ','
@@ -203,16 +206,16 @@ hkd_ds:
                 ld      a, (hl)
                 ret
 ; hkd_drv -- E = the drive (D = 0) into DK_FCB_DRV; else Illegal function call (not a byte) or Bad drive name
-; (3 and up), as on the CF-3300 for DSKF, DSKI$ and DSKO$. Out A = the drive.
+; (one the machine does not have), as on the CF-3300 for DSKF, DSKI$ and DSKO$. Out A = the drive.
 hkd_drv:
                 ld      a, d
                 or      a
                 ld      a, 5                ; (flags kept) not a byte: Illegal function call
                 jr      nz, hkd_raise
-                ld      a, e
-                cp      3                   ; 2 is B:, the swap prompt
+                ld      a, (DRVCNT)
+                cp      e                   ; (2 is B:, the swap prompt; 1 drive with CTRL held at power-on)
                 ld      a, 62               ; Bad drive name
-                jr      nc, hkd_raise
+                jr      c, hkd_raise
                 ld      a, e
                 ld      (DK_FCB_DRV), a
                 ret
@@ -251,7 +254,7 @@ dxe_wrap:
                 pop     hl
                 jp      c, dxw_bad
                 pop     af
-                jp      dskio
+                jp      dxe_go
 ; ms_getp -- H.GETP. Contract: disk/docs/hooks/H.GETP.md.
 ms_getp:
                 dec     hl
@@ -303,7 +306,8 @@ fmt_err:
                 ret
 ; --- the MSX-DOS devices in FCB calls: CON, AUX, NUL, LST, PRN ---
 ; The CF-3300 (the oracle, read as a black box) opens a device name in FOPEN / FMAKE whatever the extension and drive (CON.TXT, B:CON): A 0, FCB
-; +20..21 the date, +24 $F8 + the device (CON $FF, AUX $FE, NUL $FD, LST $FC, PRN $FB), +25 $2B, the rest of
+; +20..21 the date, +24 $F8 + the device (CON $FF, AUX $FE, NUL $FD, LST $FC, PRN $FB), +25 the carried
+; directory index (DIR_LAST: where the last search stopped, evidence/DLOC_run.out), the rest of
 ; +14..31 zero, no disk access and no file made. A write to a device FCB answers A 0 and HL the count; CON
 ; prints the DTA up to a ^Z, the other devices take the data here. FCLOSE answers 0 (close_read: +24's $C0).
 ; Evidence: evidence/DEVNX_run1.out, evidence/DEVNX2_run1.out.
@@ -348,11 +352,10 @@ dev_open:
                 push    ix
                 pop     hl
                 call    fcb_clear_tail      ; +14..31 := 0
-                call    fcb_mark_written    ; +20..23; HL = +24
+                call    fcb_mark_written    ; +20..23
                 pop     af
-                ld      (hl), a
-                inc     hl
-                ld      (hl), $2B
+                ld      (ix+24), a
+                call    fcb_dirloc          ; +25: the carried index, left as it is
                 ld      hl, 0
                 jr      dw_done
 ; dev_wrseq / dev_wr128 / dev_wr -- a record write's first act (WRSEQ; WRRND and WRZER; WRBLK): IX := DE, the
@@ -452,31 +455,28 @@ k56_sp:
                 ld      bc, 0
                 scf                         ; Z from the compare, Cy
                 ret
-; fcb_ix / fcb_drv -- under MSX-DOS an FCB function follows the FCB's own drive: the CF-3300 asks
+; fcb_ix / fcb_drv -- an FCB function follows the FCB's own drive, BASIC's open files (dop_fill) as MSX-DOS's: the CF-3300 asks
 ; "Insert diskette for drive B:" for `DIR B:MSX*.*`, then for `DIR A:..` (measured). The DOS
 ; kernel's FCB copy (DE $DA40) arrives with drive byte $80 + the named drive ($80 the default, $81 A:,
-; $82 B:); DK_FCB_DRV (mnt_keep's input to dsel_bdos) is otherwise written only by BASIC's parser. Each
+; $82 B:); DK_FCB_DRV (mnt_keep's input to dsel_bdos) is otherwise written by BASIC's parser. Each
 ; BDOS FCB body calls one of these at its head, before anything can mount: FOPEN, FCLOSE, FMAKE, FDEL,
 ; FREN, FSIZE, SFIRST, RDSEQ / WRSEQ, RDRND / WRRND, RDBLK / WRBLK, WRZER and SNEXT (its DE is the search
 ; FCB the DOS kernel kept from SFIRST, so an FCB call on the other drive in between does not move the
 ; search; the CF-3300 asks for the search's drive again, measured). Not SETRND (no disk access). A
 ; drive past B: is stored as it is and dsel_bdos's DOS arm leaves the selection alone.
-; With the BIOS in page 0 (BASIC; a $F37D call) nothing is written: DK_FCB_DRV stays BASIC's.
+; A file open on A: is written there after a use of B: (the swap prompt asks for it), as on both references.
 ; GETALLOC (no FCB) takes its drive from E (getalloc_body).
 ;   in  DE = the FCB. out (fcb_ix) IX = DE. Clobbers AF only.
-; Evidence: evidence/AE_xd_snext_scr.out, evidence/drvb_probe.py.
+; Evidence: evidence/AE_xd_snext_scr.out, evidence/drvb_probe.py, evidence/phydrv.out.
 fcb_ix:
                 push    de
                 pop     ix
 fcb_drv:
-                in      a, ($A8)
-                and     3                   ; page 0's primary slot: 0 = the BIOS (dsel_bdos's test)
-                ret     z                   ; BASIC: DK_FCB_DRV is its parser's
                 ld      a, (de)             ; n: 0 default, 1 A:, 2 B:; + $80 asks for hidden / system entries
                                             ; too (attr_hl). DK_FCB_DRV := it AND the drive selected there
                                             ; (dsel_bdos drops bit 7), so a call that does not mount asks
                                             ; for its drive, as the CF-3300
-; dsel_keep -- fcb_drv's tail under MSX-DOS: DK_FCB_DRV := A (the FCB's drive code), then
+; dsel_keep -- fcb_drv's tail: DK_FCB_DRV := A (the FCB's drive code), then
 ; dsel_bdos (the swap prompt) with HL / DE / BC kept: fcb_drv's callers hold the FCB in DE. (IX: dsel_bdos's DOS
 ; path keeps it -- img_inval saves it; CHPUT, CHGET and innoe_body do not touch it.) Reached by `jp` from fcb_drv.
 dsel_keep:
@@ -500,12 +500,10 @@ mpd_div:
                 push    hl
                 push    de
                 ld      (BSV_DRV),a
-                ld      hl,8+6+6+1          ; the handler's entry SP, the inter-slot frame, slots 0..2, high byte
-                ld      a,(HOOK_SLOT)
-                rla
-                jr      nc,mdv_n
-                ld      l,8+14+6+1          ; the frame of an expanded slot
-mdv_n:
+                call    cf_frame
+                add     a,8+6+1             ; the handler's entry SP, the inter-slot frame, slots 0..2, high byte
+                ld      l,a
+                ld      h,0
                 add     hl,sp
                 ld      a,(hl)
                 cp      HO_BSAVE_RET >> 8   ; BLOAD's word has the same high byte
@@ -529,57 +527,42 @@ mdv_out:
                 pop     de
                 pop     hl
                 ret
+; cf_frame -- A := the bytes CALLF leaves on the stack under a hook's handler: 3 words, 7 when this ROM's slot is
+; expanded. Only A and F change.
+cf_frame:
+                ld      a,(HOOK_SLOT)
+                rla                         ; Cy = expanded
+                sbc     a,a
+                and     8
+                add     a,6
+                ret
                 ds      $75A5 - $, $00
                 ret                     ; $75A5: a kernel entry with no body: returns at once
 
-; fcb_mark_written -- what a WRITE does to the FCB, as the CF-3300: +20..21 := the date 0821h, +22..23 := time 0,
-; and +24's 40h cleared. in: HL = the FCB; out HL = +24; trashes BC, DE
+; fcb_mark_written -- what a WRITE does to the FCB at IX: +20..21 := the date (0821h on a CF-3300 as it
+; starts), +22..23 := the time (0 without a clock), and +24's 40h cleared. Trashes A, BC, DE, HL
 fcb_mark_written:
-                push    hl
-                call    date_fat_word       ; DE = the DOS date
-                pop     hl
-                ld      bc, 20
-                add     hl, bc
-                ld      (hl), e
-                inc     hl
-                ld      (hl), d             ; +20..21 date
-                inc     hl
-                xor     a                   ; A = 0; no caller reads A / flags out
-                ld      (hl), a
-                inc     hl
-                ld      (hl), a             ; +22..23 time
-                inc     hl
-                res     6, (hl)             ; +24
+                call    stamp_now
+                ld      (ix+20), e
+                ld      (ix+21), d
+                ld      (ix+22), l
+                ld      (ix+23), h
+                res     6, (ix+24)
                 ret
 
 ; fmake_fcb_fill -- FMAKE's FCB fields as the CF-3300 fills them: +20..21 the date 0821h, +24 40h, +25 the
-; entry's index in the root directory; time +22..23 stays 0. in: HL = the FCB, FWR_DIRSEC/FWR_DIROFF from
+; entry's index in the root directory. in: IX = the FCB, FWR_DIRSEC/FWR_DIROFF from
 ; fat_dir_create.
-; The date comes from fcb_mark_written, which also writes +22..23 := 0 (they hold 0 already) and returns
-; HL = +24.
 fmake_fcb_fill:
-                call    fcb_mark_written    ; +20..21 the DOS date, +22..23 0; HL = +24
-                ld      (hl), $40           ; +24
-                inc     hl
-                push    hl
+                call    fcb_mark_written    ; +20..23 the date and time
+                ld      (ix+24), $40
                 call    dir_index_fwr
-                pop     hl
-                ld      (hl), a             ; +25
-                ret
-
-; fcb_dirloc -- FOPEN's FCB +25 := the found entry's index (as the CF-3300). Register-only:
-; FWR_DIRSEC/DIROFF are an open-for-write file's, and must survive an FOPEN.
-;   in: HL = the entry fat_find matched (in SECTOR_BUF), FAT_DIRSEC, IX = the
-;   FCB; out: HL kept; trashes A, BC, DE
+                ld      (DIR_LAST), a       ; the new entry is where the search stopped (DLOC step 6)
+; fcb_dirloc -- FOPEN's FCB +25 := the found entry's index (as the CF-3300): DIR_LAST, which fat_find's
+; found exit has just set (dl_here). IX = the FCB; trashes A.
 fcb_dirloc:
-                push    hl
-                ld      de, FAT_MBUF        ; fat_find's directory buffer
-                or      a
-                sbc     hl, de              ; HL = the entry's byte offset
-                ld      de, (FAT_DIRSEC)
-                call    dir_index
+                ld      a, (DIR_LAST)
                 ld      (ix+25), a
-                pop     hl
                 ret
 
 ; dir_index_fwr -- dir_index of the entry an open-for-write file located
@@ -633,7 +616,7 @@ wrblk_seek:
                 ld      h, b
                 ld      l, c
 ws_hl:                                      ; (k47b2_at: HL = the sector, out DE = ci)
-                ld      a, (FAT_SECPERCLUS)
+                call    spc_a
                 dec     a
                 and     l
                 ld      (WRBLK_RECSEC), a   ; the sector-in-cluster (spc is a power of two)
@@ -661,7 +644,7 @@ ws_walk:
                 jr      nc, ws_ok           ; < $0FF8: a real link
                 pop     hl                  ; the chain ENDS after this cluster
                 ld      (FAT_CURCLUS), hl
-                ld      a, (FAT_SECPERCLUS)
+                call    spc_a
                 ld      (FAT_CLUSSEC), a    ; exhausted: the next step extends
                 dec     de                  ; steps = (DE-1) x spc + sector-in-cluster + 1
                 ld      hl, 0
@@ -698,8 +681,6 @@ ws_tail:
 wrblk_fcb_keep:
                 call    fcb_size_keep       ; +16..19
                 call    set_first
-                push    ix
-                pop     hl
                 call    fcb_mark_written    ; +20..23 date/time, +24's 40h cleared
                 ld      a, (WRBLK_CURVALID)
                 or      a
@@ -719,9 +700,9 @@ set_c28:
                 ret
 
 ; spc_div -- HL = a sector's index in the file -> HL = its cluster's index in the
-; chain (FAT_SECPERCLUS is a power of two). Out A = 0, Cy = 1.
+; chain (sectors per cluster is a power of two). Out A = 0, Cy = 1.
 spc_div:
-                ld      a, (FAT_SECPERCLUS)
+                call    spc_a
 spd_lp:
                 srl     a
                 ret     c
@@ -944,6 +925,32 @@ choice:
                 ret
 
 
+; ms_timi -- H.TIMI: the drive motor's switch-off. DSKIO's end loads MOTOR_CNT and the motor's start clears it
+; (fdc_prep); each interrupt counts it down, and the one that reaches 0 turns the motor off (mtoff), one write,
+; as the CF-3300 does 2.0 s after its last command. Then whatever held H.TIMI before this ROM claimed it runs
+; (TIMI_SAVE), with A and every register as the interrupt passed them.
+; Evidence: evidence/AE_motorram.out.
+ms_timi:
+                push    af
+                push    hl
+                ld      hl, MOTOR_CNT
+                ld      a, (hl)
+                or      a
+                jr      z, mt_chain         ; nothing counting
+                dec     (hl)
+                call    z, mtoff
+mt_chain:
+                pop     hl
+                pop     af
+                jp      TIMI_SAVE
+; clk_rd1 -- A := the clock chip's register C (four bits), C - 1. B kept.
+clk_rd1:
+                ld      a, c
+                dec     c
+                out     (CLK_REG), a
+                in      a, (CLK_DATA)
+                and     $0F
+                ret
                 ds      $77B8 - $, $00
                 ret                     ; $77B8: a kernel entry with no body: returns at once
 ; --- the RANDOM record engine's chain walk (own code) ---
@@ -980,10 +987,6 @@ fcb_rs:
                 ret     nz
                 ld      e, RECSIZE
                 ret
-; hkc_other -- the other of source / destination: the two drive codes trade places (DK_FCB_DRV is the one in use)
-; and fat_mount selects it. Across drives that is the swap prompt; on one logical drive the mount is kept, silent.
-hkc_other:      call    hkc_xch
-                jp      fat_mount
 ; rs_mbuf -- logical sector DE into FAT_MBUF, the metadata buffer (directory sectors, the mount's
 ; sector 1). The read is skipped when FAT_MBUF holds that sector already (DIR_TAG) and the mount is
 ; kept (IMG_ST bit 0): a full mount, a swap, FORMAT, DSKO$ and the $4010 writes clear the bit, and the
@@ -1020,6 +1023,25 @@ dw_char:
                 or      a
                 jp      z, conout_body
                 jp      lstout_body
+; dskio_phy -- the $4010 DSKIO entry, and H.PHYD's through it: dskio_ext, then the registers the CF-3300's DSKIO
+; leaves (the VG-8020's NMS 1200 the same but C $32 on a good transfer). DE = the entry A / F; a good transfer A 0,
+; F $42, B 0, C $3C; a failure C 0, B the sectors not transferred, and F (and for a write past the disk B) by the
+; code (dp_err). HL = the buffer + 512 x (the sectors attempted - 1), a failed sector counting: the count less B,
+; plus the carry (docs/disk/DSKIO.md R-DI-HL; PHYDIO in the main BIOS keeps HL as entered).
+; Our own engine calls dskio directly and keeps its working registers.
+; Evidence: evidence/XDSK1_cf3300.out .. XDSK6_cf3300.out (all 73 cases the same), docs/bios/PHYDIO.md.
+dskio_phy:
+                push    hl
+                push    af
+                push    bc
+                call    dio_drv             ; A = the code, Cy = failed, B = the sectors left
+                pop     hl                  ; H = the entry B (dp_err, dp_out)
+                ld      c, $3C
+                ld      e, $42
+                jp      nc, dp_out
+                ld      c, 0
+                call    dp_err
+                jp      dp_out
                 ds      $782B - $, $00
 ; --- contract bodies (stubs; filled in milestone 4; added as each veneer lands) ---
 ; k_47B2 -- faithful Random Block Read (tier2-m31-rdblk-randrecord-spec.md §3). The kernel's $27 RDBLK
@@ -1045,6 +1067,11 @@ dw_char:
 ; as this one.
 k_782B:         ret
 
+; fcb_next -- the FCB's record + 1: CR / EX := R + 1, HL = it.
+fcb_next:
+                call    fcb_rec
+                inc     hl
+                jp      fcb_setrec
 ; p1_blit_tmpl -- the resident page-1 mover, LDIR'd to P1_BLIT by install_p1blit. Code in this ROM calls it to
 ; copy to or from a page-1 address of the RAM, which this ROM covers: page 1 goes to the RAM (RAMAD1) with ENASLT,
 ; the LDIR runs, and page 1 comes back to this ROM (HOOK_SLOT) with ENASLT. Both references move their bytes this
@@ -1065,47 +1092,26 @@ p1_blit_tmpl:
                 jp      pe, P1_BLIT + (pb_iff - p1_blit_tmpl) ; the RAM copy (absolute)
                 ld      a, i                ; a false 0 is possible: ask again
 pb_iff:         push    af
-                push    hl
-                push    de
-                push    bc
-                ld      a, (RAMAD0 + 1)
-                ld      h, $40
-                call    $0024               ; ENASLT: page 1 := the RAM
-                pop     bc
-                pop     de
-                pop     hl
+                call    WA_SEG_RAM          ; page 1 := the RAM
                 ldir
-                push    hl
-                push    de
-                push    bc
-                ld      a, (HOOK_SLOT)
-                ld      h, $40
-                call    $0024               ; ENASLT: page 1 := this ROM
-                pop     bc
-                pop     de
-                pop     hl
+                call    WA_SEG_ROM          ; page 1 := this ROM
                 pop     af
                 ret     po                  ; they were off: leave them off
                 ei
                 ret
-p1_blit_end:
-
-; wa_seg_*_tmpl -- bodies for the $F368/$F36B work-area segment-switch hooks (§8.58), LDIR'd to WA_SEG by
-; build_resident and wired into the $F368 table by build_wa_table. The relocated kernel CALLs $F368 to map
-; the disk ROM into page 1 and $F36B to map RAM into page 1. Each switches page 1 through page 0's ENASLT
-; ($0024, MSX-DOS's own service), with the disk ROM's slot (DRVTBL+0) or page 1's RAM (RAMAD1) and H = $40,
-; as the CF-3300's do (measured: the call, its A and H).
-;
-; Contract (measured on the stock ROM as a black box, §8.58): register-transparent. ENASLT changes every
-; register, so AF, BC, DE, HL and IX are kept around it. Bodies run from page-3 RAM, so the page-1 flip never
-; unmaps them. Straight-line + one PC-relative jr, so a plain LDIR relocates it verbatim.
-;   in:  -            ; out: page 1 switched; all registers preserved
+; wa_seg_*_tmpl -- page 1 := this ROM / the RAM, right behind the mover and resident with it. P1_BLIT and the transfer
+; block (xb_ram) call them, and under MSX-DOS $F368 / $F36B jump to them (build_wa_table): the relocated kernel CALLs
+; $F368 to map the disk ROM into page 1 and $F36B to map RAM there. Each goes through page 0's ENASLT ($0024) with the
+; disk ROM's slot (DRVTBL+0) or page 1's RAM (RAMAD1) and H = $40, as the CF-3300's do (measured: the call, its A and H).
+; ENASLT changes every register, so AF, BC, DE, HL and IX are kept around it. The bodies run from page-3 RAM, so the
+; switch never unmaps them.
+;   in:  -            ; out: page 1 switched, interrupts off (ENASLT's); all registers preserved
 ; Evidence: evidence/PG0SVC_run.out.
-wa_seg_rom_tmpl:                            ; $F368 body: map disk ROM into page 1
+wa_seg_rom_tmpl:
                 push    af
                 ld      a, (HOOK_SLOT)      ; the disk ROM's slot
                 jr      wa_seg_set_tmpl     ; PC-relative
-wa_seg_ram_tmpl:                            ; $F36B body: map RAM into page 1
+wa_seg_ram_tmpl:
                 push    af
                 ld      a, (RAMAD0 + 1)     ; page 1's RAM
 wa_seg_set_tmpl:
@@ -1121,18 +1127,7 @@ wa_seg_set_tmpl:
                 pop     bc
                 pop     af
                 ret
-wa_seg_end_tmpl:
-
-; install_resident -- copy the wa_seg_* templates to WA_SEG, in page-3 RAM outside main's FSECTOR_BUF
-; ($E5C0..$E7BF): main re-reads that buffer after a disk-ROM crossing.
-; Evidence: tools/pad_rom.py.
-install_resident:
-                ; (P1_BLIT is installed by install_p1blit)
-                ld      hl, wa_seg_rom_tmpl
-                ld      de, WA_SEG
-                ld      bc, wa_seg_end_tmpl - wa_seg_rom_tmpl
-                ldir
-                ret
+p1_blit_end:
 
 ; res_print_tmpl -- body for the resident $-string print routine, relocated to RES_PRINT ($F1C9) by
 ; install_res_print (§9.2/§9.3(ii)). The kernel CALLs $F1C9 with DE -> a '$'-terminated string. Emits each
