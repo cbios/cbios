@@ -473,10 +473,14 @@ MODEL_MSX:      equ     MODEL_SUBROM
 ;            ATRBYT       - colour
 ;            LOGOPR       - logical operation (the low four bits)
 ; Output   : A - the command byte
-; Registers: AF
+; Registers: AF, AF'
 ; Remark   : Both ends are first clipped by SCALXY. The line runs down; with
 ;            equal Ys it starts at (GXPOS,GYPOS). Returns while the VDP draws.
 dogrph:
+                ld      a,$70           ; LINE
+; Runs command A: LINE, or LMMV to fill the box between the two ends.
+dogrph_cmd:
+                ex      af,af'
                 push    hl
                 push    de
                 push    bc
@@ -517,6 +521,15 @@ dogrph_start:                           ; from (HL,A) down to (BC,E)
                 xor     a
 dogrph_major:                           ; HL = the X distance
                 ld      b,a
+                ex      af,af'
+                ld      c,a
+                ex      af,af'
+                inc     hl
+                inc     e
+                bit     7,c
+                jr      nz,dogrph_draw  ; LMMV: HL = the width, E = the height
+                dec     hl
+                dec     e
                 inc     h
                 dec     h
                 jr      nz,dogrph_draw
@@ -527,13 +540,9 @@ dogrph_major:                           ; HL = the X distance
                 ld      l,a
                 inc     b               ; ARG: MAJ
 dogrph_draw:                            ; HL = the long side, E = the short
-                call    wait_ce
-                di
+                call    scan_cmd
                 ld      a,36
-                out     (VDP_ADDR),a
-                ld      a,$80 + 17
-                out     (VDP_ADDR),a
-                ld      c,VDP_REGS      ; R#36 and up
+                call    scan_r17
                 ex      (sp),hl
                 out     (c),l           ; DX
                 out     (c),h
@@ -551,7 +560,9 @@ dogrph_draw:                            ; HL = the long side, E = the short
                 out     (c),b           ; ARG
                 ld      a,(LOGOPR)
                 and     $0F
-                or      $70             ; LINE
+                ld      e,a
+                ex      af,af'
+                or      e
                 out     (c),a
                 ei
                 pop     bc
@@ -1096,7 +1107,7 @@ scan_mc_bits:
 ;            GXPOS, GYPOS   - X and Y of the opposite one
 ;            ATRBYT, LOGOPR - colour and logical operation
 ; Output   : GXPOS, GYPOS   - the end of the last line drawn
-; Registers: AF, BC, DE, HL
+; Registers: AF, BC, DE, HL, AF'
 ; Remark   : Both corners are clipped by SCALXY. No pixel is drawn twice,
 ;            unless the rectangle is two pixels high.
 nvbxln:
@@ -1144,57 +1155,20 @@ nvbxln_row:
 
 ;-------------------------------------
 ; $00CD NVBXFL
-; Function : Draws a filled rectangle.
-; Input    : BC = start x
-;            DE = start y
-;            GXPOS = end x (inclusive)
-;            GYPOS = end y (inclusive)
-;            ATRBYT = attribute
-;            LOGOPR = logic operation
-; Changes  : all
-; Notes    : use only in SCREEN 5-8
+; Function : Draws a filled rectangle
+; Input    : BC, DE         - X and Y of one corner
+;            GXPOS, GYPOS   - X and Y of the opposite one
+;            ATRBYT, LOGOPR - colour and logical operation
+; Output   : GXPOS, GYPOS   - clipped by SCALXY
+; Registers: AF, BC, DE, HL, AF'
+; Remark   : Both corners are clipped. Returns when the VDP has finished.
 nvbxfl:
-                ld      hl,(GYPOS)
-                rst     $20
-                jr      nc,nvbxfl_lty
-                ex      de,hl
-nvbxfl_lty:
-                and     a
-                sbc     hl,de
-                inc     hl
-                ld      (NY),hl
-
-                ld      a,(ACPAGE)
-                ld      d,a
-                ld      (DY),de
-
-                push    bc
-                pop     de
-
-                ld      hl,(GXPOS)
-                rst     $20
-                jr      nc,nvbxfl_ltx
-                ex      de,hl
-nvbxfl_ltx:
-                and     a
-                sbc     hl,de
-                inc     hl
-                ld      (NX),hl
-                ld      (DX),de
-
-                xor     a
-                ld      (ARG_),a
-                ld      a,(ATRBYT)
-                ld      (CDUMMY),a
-
-                call    exec_cmd
-
-                ld      a,(LOGOPR)
-                and     $0F
-                or      $80             ; LMMV
-                out     (c),a
-                ei
-                ret
+                ld      a,$80           ; LMMV
+                call    dogrph_cmd
+                call    scalxy_gpos
+                ld      (GXPOS),bc
+                ld      (GYPOS),de
+                jp      wait_ce
 
 ;-------------------------------------
 ; $0119 CLRTXT
