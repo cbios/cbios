@@ -27,6 +27,7 @@ date.
 - A _DISK machine without a disk crashed after MSX-DOS's date question; it shows "No cartridge found." now
 - SCANR and SCANL in the sub-ROM did nothing in SCREEN 5-8 and scanned SCREEN 2 and 4 in the wrong unit
 - REDCLK and WRTCLK could read or write the wrong block of the clock chip
+- NVBXLN drew a wrong box unless the corners came in top-left, bottom-right order
 
 ## [0.35] - 2026-12-20
 

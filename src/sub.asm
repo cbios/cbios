@@ -483,9 +483,7 @@ dogrph:
                 call    scalxy_sub
                 push    bc              ; X of the one end
                 push    de              ; its Y
-                ld      bc,(GXPOS)
-                ld      de,(GYPOS)
-                call    scalxy_sub      ; BC, E = the other end
+                call    scalxy_gpos     ; BC, E = the other end
                 pop     hl
                 ld      a,l
                 pop     hl              ; HL, A = the one end
@@ -560,6 +558,11 @@ dogrph_draw:                            ; HL = the long side, E = the short
                 pop     de
                 pop     hl
                 ret
+
+; BC, DE = GXPOS, GYPOS, clipped by SCALXY below
+scalxy_gpos:
+                ld      bc,(GXPOS)
+                ld      de,(GYPOS)
 
 ;-------------------------------------
 ; $008D SCALXY
@@ -1088,77 +1091,56 @@ scan_mc_bits:
 
 ;-------------------------------------
 ; $00C9 NVBXLN
-; Function : Draws an open rectangle.
-; Input    : BC = start x
-;            DE = start y
-;            GXPOS = end x (inclusive)
-;            GYPOS = end y (inclusive)
-;            ATRBYT = attribute
-;            LOGOPR = logic operation
-; Changes  : all
-; Notes    : use only in SCREEN 5-8
+; Function : Draws the outline of a rectangle
+; Input    : BC, DE         - X and Y of one corner
+;            GXPOS, GYPOS   - X and Y of the opposite one
+;            ATRBYT, LOGOPR - colour and logical operation
+; Output   : GXPOS, GYPOS   - the end of the last line drawn
+; Registers: AF, BC, DE, HL
+; Remark   : Both corners are clipped by SCALXY. No pixel is drawn twice,
+;            unless the rectangle is two pixels high.
 nvbxln:
-                ld      a,(ACPAGE)
-                ld      d,a
+                call    scalxy_sub
                 push    de
-
-                ; (BC,DE)-(GXPOS,DE)
-
-                ld      (DX),bc
-                ld      (DY),de
-
-                ld      hl,(GXPOS)
+                push    bc
+                call    scalxy_gpos
+                pop     hl
                 and     a
-                sbc     hl,bc
-                ld      (NX),hl
-
-                ld      hl,$0000
-                ld      (NY),hl
-
-                xor     a
-                ld      (ARG_),a
-                ld      a,(ATRBYT)
-                ld      (CDUMMY),a
-
-                call    exec_line
-
-                ;  (BC,GYPOS)-(GXPOS,GYPOS)
-
-                ld      hl,(GYPOS)
-                ld      a,(ACPAGE)
-                ld      h,a
-                ld      (DY),hl
-                call    exec_line
-
-                ;  (BC,DE)-(BC,GYPOS)
-
-                pop     de
-                ld      (DY),de
-
-                ld      a,1
-                ld      (ARG_),a
-
-                ld      a,(GYPOS)
-                sub     e
-                ld      (NX),a
-                call    exec_line
-
-                ;  (GXPOS,DE)-(GSPOS,GYPOS)
-
-                ld      hl,(GXPOS)
-                ld      (DX),hl
-                call    exec_line
-                ret
-
-exec_line:
-                call    exec_cmd
-
-                ld      a,(LOGOPR)
-                and     $0f
-                or      $70             ; LINE
-                out     (c),a
-                ei
-                ret
+                sbc     hl,bc           ; Z: one pixel wide
+                add     hl,bc           ; C: HL < BC, keeps Z
+                jr      nc,nvbxln_x
+                push    hl
+                ld      h,b
+                ld      l,c
+                pop     bc
+nvbxln_x:                               ; BC = the left side, HL the right
+                ld      (GXPOS),hl
+                pop     hl
+                ex      de,hl
+                ld      (GYPOS),hl
+                jr      z,nvbxln_line
+                ld      a,l
+                cp      e
+                jr      z,nvbxln_line   ; one pixel high
+                jr      nc,nvbxln_y
+                ex      de,hl
+nvbxln_y:                               ; DE = the top, HL the bottom
+                call    nvbxln_row      ; the bottom
+                call    nvbxln_row      ; the top
+                inc     e
+                dec     l
+                ld      (GYPOS),hl
+                push    bc
+                ld      bc,(GXPOS)
+                call    dogrph          ; the right side, between the two
+                pop     bc
+                ld      (GXPOS),bc
+nvbxln_line:
+                jp      dogrph          ; the left side
+nvbxln_row:
+                ex      de,hl
+                ld      (GYPOS),de
+                jr      nvbxln_line
 
 ;-------------------------------------
 ; $00CD NVBXFL
