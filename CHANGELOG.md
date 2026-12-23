@@ -25,6 +25,7 @@ date.
 - BLTVM and BLTMV in the sub-ROM are faster
 - The sub-ROM is now two files: cbios_sub_msx2.rom and cbios_sub_msx2+.rom replace cbios_sub.rom; a machine file of your own needs the new name
 - The "No cartridge found." screen says that C-BIOS starts disks too when there is a disk drive
+- The MSX1 main ROMs hold no MSX2 code, and their start-up no longer writes VDP register 8, which an MSX1 does not have
 
 ### Fixed
 - The start-up's RAM search left $F0 in the first byte of every RAM page; a disk's boot loader that ran through empty RAM reset the machine

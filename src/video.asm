@@ -1306,8 +1306,10 @@ init_vdp:
                 call    wrtvdp
                 ld      bc,$0104        ; R#4
                 call    wrtvdp
+        IF VDP != TMS99X8
                 ld      bc,$0808        ; R#8
                 call    wrtvdp
+        ENDIF
 
                 ld      a,1
                 ld      (CSRY),a

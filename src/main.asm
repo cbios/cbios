@@ -1643,9 +1643,11 @@ wait_b:
 ; HL = string with null termination
 
 prn_text:
+        IF VDP != TMS99X8
                 ld      a,(SCRMOD)
                 cp      5
                 jr      nc,prn_text_graph
+        ENDIF
 prn_text_char:
                 ld      a,(hl)
                 or      a
@@ -1653,6 +1655,7 @@ prn_text_char:
                 call    chput
                 inc     hl
                 jr      prn_text_char
+        IF VDP != TMS99X8
 prn_text_graph:
                 ld      a,(hl)
                 or      a
@@ -1661,6 +1664,7 @@ prn_text_graph:
                 call    extrom
                 inc     hl
                 jr      prn_text_graph
+        ENDIF
 
 ;--------------------------------
 ; Determine bytes per line in the current text mode.
@@ -2727,12 +2731,6 @@ sel_stc1:
                 and     a
                 ret
 
-joy_end:
-                ld      a,$00
-                pop     bc
-                and     a
-                ret
-
 joypos_joy_tbl:
                 ;         0   1   2   3   4   5   6   7
                 db      $00,$01,$05,$00,$07,$08,$06,$07
@@ -3374,6 +3372,7 @@ key_store_nowrap:
                 ret
 
 
+        IF VDP != TMS99X8
 ;--------------------------------
 ; $015C SUBROM
 ; Function : Calls a routine in SUB-ROM
@@ -3435,6 +3434,7 @@ extrom_skip_ei:
                 exx
                 ex      af,af'
                 ret
+        ENDIF
 
 ;------------------------------------
 hang_up_mode:
@@ -3777,16 +3777,21 @@ unk7D17_text:   db      "unknown@7D17",0
 ; NMS8250 disk ROM can call to this address.
                 ds      $7D31 - $
 ; Restore screen parameters from RTC and print welcome message.
+        IF VDP != TMS99X8
                 ld      ix,$0189        ; SETSCR
                 call    extrom
                 ; Print BASIC copyright message.
+        ENDIF
                 ret
+
+        IF VDP != TMS99X8
 
 ; NMS8250 disk ROM calls to this address.
 ; Restore screen parameters from RTC.
 call_sdfscr:
                 ld      ix,$0185        ; SDFSCR
                 jp      extrom
+        ENDIF
 
 ; NMS8250 disk ROM can call to this address.
                 ds      $7E14 - $
