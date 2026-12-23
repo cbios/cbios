@@ -1404,6 +1404,74 @@ bigfil_lp:
                 ei
                 ret
 
+        IF MODEL_MSX = MODEL_SUBROM
+; The sub-ROM's NSETRD and NSETWR: set the VRAM address to read or write
+; Input:   HL = VRAM address
+;    (ACPAGE) = active VRAM page, in every mode
+; Changes: AF
+; Note: The address wraps within 64K.
+nsetrd:
+                call    nset_addr
+                jr      nset_high
+nsetwr:
+                call    nset_addr
+                or      $40
+nset_high:
+                out     (VDP_ADDR),a    ; A13..A8
+                ei
+                ret
+
+; Output : A = A13..A8, not sent yet; interrupts disabled
+nset_addr:
+                push    hl
+                push    de
+                ex      de,hl
+                ld      hl,(ACPAGE)     ; L = the page
+                ld      a,(SCRMOD)
+                cp      7
+                jr      nc,nset_64k
+                cp      5
+                jr      nc,nset_32k
+                or      a
+                jr      nz,nset_16k
+                ld      a,(LINLEN)
+                cp      41
+                jr      c,nset_4k
+                jr      nset_8k
+nset_64k:
+                add     hl,hl
+nset_32k:
+                add     hl,hl
+nset_16k:
+                add     hl,hl
+nset_8k:
+                add     hl,hl
+nset_4k:
+                add     hl,hl
+                add     hl,hl
+                add     hl,hl
+                add     hl,hl           ; HL = the page's address / 256
+                ld      a,l
+                add     a,d
+                ld      d,a
+                rr      h               ; CF = A16
+                rla
+                rla
+                rla
+                and     7               ; A16 A15 A14
+                di
+                out     (VDP_ADDR),a
+                ld      a,$8E
+                out     (VDP_ADDR),a    ; R#14
+                ld      a,e
+                out     (VDP_ADDR),a    ; A7..A0
+                ld      a,d
+                and     $3F
+                pop     de
+                pop     hl
+                ret
+
+        ELSE
 ;--------------------------------
 ; 016Eh NSETRD
 ; Set VRAM address and read mode.
@@ -1470,8 +1538,7 @@ nset_32k:       push    hl
                 ld      a,l
                 out     (VDP_ADDR),a    ; A7..A0
                 ret
-
-
+        ENDIF
 
 ;--------------------------------
 ; 0174h NRDVRM
@@ -1640,6 +1707,8 @@ init_sc4:
 
                 ld      a,$04
                 ld      (SCRMOD),a
+                ld      hl,0
+                ld      (DPPAGE),hl     ; and ACPAGE
 
                 call    chgclr
 
