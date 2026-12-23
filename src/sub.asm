@@ -1892,6 +1892,12 @@ chgmod:
 
                 ld      hl,0
                 ld      (DPPAGE),hl     ; and ACPAGE
+        IF VDP = V9958
+                ld      (RG25SAV + 1),hl ; no horizontal scroll
+                ld      a,(RG25SAV)     ; ends SCREEN 10-12: YJK and YAE off,
+                and     $E4             ; and the scroll's MSK and SP2
+                ld      (RG25SAV),a
+        ENDIF
                 xor     a
                 ld      (RG8SAV + 23 - 8),a
                 ld      hl,RG1SAV
