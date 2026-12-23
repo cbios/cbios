@@ -2735,50 +2735,142 @@ beep_tones:     db      $55,0,0,0, $A6,0,0,0, $2A,$35,0,0, $6B,$47,$55,0
 
 ;-------------------------------------
 ; $0181 PROMPT
-; Function:  Shows prompt (normally "Ok")
-; Registers: All
-; NOTE: this implementation is still a stub!
+; Function:  Prints the prompt that SET PROMPT stored in the clock chip, or
+;            "Ok", and a new line. Block 3 holds it: the ID 2, then up to 6
+;            characters, the low four bits first.
+; Registers: All but IY
+; Remark:    Interrupts are on afterwards.
 prompt:
-                push    hl
-                push    af
-                ld      hl,prompt_text
-                call    print_debug
-                pop     af
-                pop     hl
-                ret
-prompt_text:    db      "PROMPT",0
+                ld      c,$30
+                call    redclk
+                cp      2
+                ld      hl,prompt_ok
+                jp      nz,print_line
+                ld      b,6
+prompt_lp:
+                inc     c
+                call    redclk_byte
+                jr      z,prompt_end
+                call    chput_main
+                djnz    prompt_lp
+prompt_end:
+                ld      hl,prompt_crlf
+                jp      print_line
 
 ;-------------------------------------
 ; $0185 SDFSCR
-; Function:  Recovers screen-parameters from RTC.
-; Input:     F = NC when called from MSX-DOS
-;                 C to display function keys
-; Registers: All
-; NOTE: this implementation is still a stub!
+; Function:  Applies the settings in the clock chip, block 2, whatever its ID:
+;            screen mode 0 or 1, interlace, width, colours, key click, printer
+;            type and cassette speed. The function key line is off afterwards,
+;            ATRBYT is the foreground colour.
+; Registers: All but IY
 sdfscr:
-                push    hl
-                push    af
-                ld      hl,sdfscr_text
-                call    print_debug
-                pop     af
-                pop     hl
-                ret
-sdfscr_text:    db      "SDFSCR",0
+                ld      c,$29           ; bit 3: 2400 baud, 2: no MSX printer,
+                call    redclk          ; 1: key click, 0: key line, for SETSCR
+                ld      b,a
+                rr      b
+                rr      b
+                sbc     a,a             ; $FF if the bit is set, else 0
+                ld      (CLIKSW),a
+                rr      b
+                sbc     a,a
+                ld      (NTMSXP),a
+                ld      hl,CS120
+                rr      b
+                jr      nc,sdfscr_tape
+                ld      hl,CS240
+sdfscr_tape:
+                ld      de,LOW_         ; and HIGH_ and HEADER
+                ld      bc,5
+                ldir
+                xor     a
+                ld      (CNSDFG),a
+                ld      hl,BDRCLR       ; then BAKCLR and FORCLR
+                ld      bc,3*256 + $28
+sdfscr_colour:
+                call    redclk
+                ld      (hl),a
+                dec     hl
+                dec     c
+                djnz    sdfscr_colour
+                ld      (ATRBYT),a      ; the foreground
+                ld      c,$24
+                call    redclk_byte
+                ld      b,a             ; B = the width
+sdfscr_clmlst:
+                sub     14              ; CLMLST: 14 less than the last multiple
+                jr      nc,sdfscr_clmlst ; of 14 in the width
+                cpl
+                add     a,b
+                sub     27
+                ld      (CLMLST),a
+                ld      c,$23           ; bit 1: interlace, 0: SCREEN 1
+                call    redclk
+                ld      hl,RG8SAV + 9 - 8
+                res     3,(hl)
+                bit     1,a
+                jr      z,sdfscr_mode
+                set     3,(hl)
+sdfscr_mode:
+                rra
+                ld      a,b
+                jr      c,sdfscr_screen1
+                ld      (LINL40),a
+                jp      initxt
+sdfscr_screen1:
+                ld      (LINL32),a
+                jp      init32
 
 ;-------------------------------------
 ; $0189 SETSCR
-; Function:  Recovers screen parameters from RTC and display welcome message
-; Registers: All
-; NOTE: this implementation is still a stub!
+; Function:  SDFSCR, then the function key line if the settings have it on, and
+;            the version
+; Registers: All but IY
+; Remark:    Interrupts are on afterwards.
 setscr:
-                push    hl
-                push    af
+                call    sdfscr
+                ld      c,$29
+                call    redclk
+                rra
+                call    c,dspfnk
                 ld      hl,setscr_text
-                call    print_debug
-                pop     af
-                pop     hl
+; Prints the string at HL, up to a 0, or up to two spaces and then a new line.
+print_line:
+                ld      a,(hl)
+                or      a
+                ret     z
+                inc     hl
+                cp      ' '
+                jr      nz,print_line_chr
+                cp      (hl)
+                jp      z,prompt_end
+print_line_chr:
+                call    chput_main
+                jr      print_line
+
+prompt_ok:      db      "Ok"
+prompt_crlf:    db      $0D,$0A,0
+setscr_text:
+                include "../derived/asm/version.asm"
+
+; CHPUT in the main ROM. Registers: IX, IY
+chput_main:
+                ld      ix,$00A2
+                jp      call_main
+
+; A = the byte in the clock chip's memory at C, low half, and C + 1
+; Output: Z - it is 0. C := C + 1. Changes: E
+redclk_byte:
+                call    redclk
+                ld      e,a
+                inc     c
+                call    redclk
+                rlca
+                rlca
+                rlca
+                rlca
+                or      e
                 ret
-setscr_text:    db      "SETSCR",0
 
 ;
 ; internal, wait for VDP command to end and execute the next one

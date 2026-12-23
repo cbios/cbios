@@ -1356,10 +1356,7 @@ init_vdp:
                 ei
         ENDIF
         ENDIF
-                ret
 
-; TODO: Is it safe to enable this on MSX1 machines?
-;       Or can we autodetect the VDP?
         IF VDP != TMS99X8
                 ; Write colour burst settings.
                 ld      bc,$0014        ; B = $00, C = 20

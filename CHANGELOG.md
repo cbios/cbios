@@ -19,6 +19,7 @@ date.
 - KYKLOK and PUTCHR in the sub-ROM, on Japanese machines
 - BEEP on MSX2 and MSX2+ plays the sound and volume of SET BEEP
 - An MSX2 or MSX2+ whose clock chip holds no valid settings gets default ones at start-up
+- PROMPT, SDFSCR and SETSCR in the sub-ROM; MSX-DOS on MSX2 and MSX2+ starts in the screen mode, width and colours stored in the clock chip
 
 ### Changed
 - cbios_disk.rom is zerobas tag cbios-disk-rom-9: on MSX2 and newer the clock chip gives the date and time; with one drive, PHYDIO, DSKIO and DSKFMT ask for the right disk, and an open file stays on its own disk
@@ -63,6 +64,7 @@ date.
 - The VRAM calls that follow ACPAGE wrote once too often to the VDP when it was not 0 in SCREEN 0-4, which spoiled the caller's next register write
 - CLS on MSX2 always cleared page 0 in SCREEN 0-4, and did not set the border colour in SCREEN 2-4
 - CHKNEW changed A, VDPSTA turned interrupts on, and GTPAD and NEWPAD read the mouse port for function numbers above 19
+- VDP registers 20-22, the colour burst, were not set at start-up on MSX2 and MSX2+
 
 ## [0.35] - 2026-12-20
 

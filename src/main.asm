@@ -1098,10 +1098,14 @@ vramsize_done:
 ; TODO: This breaks boot of MG2, so disabled for now.
 ;                jp      disk_intr
 
-                ld      hl,str_nocart
-                call    prn_text
                 ld      a,(H_PHYD)
                 cp      $C9                     ; no disk ROM: still a RET
+                push    af
+                ld      hl,str_proginfo         ; a disk ROM cleared the screen
+                call    nz,prn_text
+                ld      hl,str_nocart
+                call    prn_text
+                pop     af
                 ld      hl,str_disks
                 call    nz,prn_text
                 ld      hl,str_restart
