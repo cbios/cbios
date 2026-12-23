@@ -218,27 +218,22 @@ MODEL_MSX:      equ     MODEL_SUBROM
 
 ; $00D1 CHGMOD Set screen mode.
                 ds      $00D1 - $,$C9
-                ei
                 jp      chgmod
 
 ; $00D5 INITXT Set VDP for 40x24 text mode (SCREEN0).
                 ds      $00D5 - $,$C9
-                ei
                 jp      initxt
 
 ; $00D9 INIT32 Set VDP for 32x24 text mode (SCREEN1).
                 ds      $00D9 - $,$C9
-                ei
                 jp      init32
 
 ; $00DD INIGRP Set VDP for graphics mode (SCREEN2).
                 ds      $00DD - $,$C9
-                ei
                 jp      inigrp
 
 ; $00E1 INIMLT Set VDP for multicolour mode (SCREEN3).
                 ds      $00E1 - $,$C9
-                ei
                 jp      inimlt
 
 ; $00E5 SETTXT Set VDP for 40x24 text mode (SCREEN0).
@@ -1528,16 +1523,216 @@ setpag:
                 push    hl
                 push    de
                 push    bc
-                ld      a,(DPPAGE)
-                ld      c,a
                 ld      a,(SCRMOD)
                 cp      9
-                di
-                call    c,setmode
-                ei
+                call    c,setmode_dppage
                 pop     bc
                 pop     de
                 pop     hl
+                ret
+
+;-------------------------------------
+; $00E5 SETTXT, $00E9 SETT32, $00ED SETGRP, $00F1 SETMLT
+; Function : Switch the VDP, not the work area, to SCREEN 0, 1, 2 or 3
+; Input    : LINLEN (SCREEN 0: 80 columns above 40), the addresses of the
+;            mode's tables, DPPAGE
+; Registers: All; interrupts are on afterwards
+settxt:
+                xor     a
+                db      $21             ; LD HL,nn: skips the next LD A
+sett32:
+                ld      a,1
+                db      $21
+setgrp:
+                ld      a,2
+                db      $21
+setmlt:
+                ld      a,3
+setmode_dppage:
+                ld      bc,(DPPAGE)     ; C = the page shown
+                di
+                call    setmode
+                ei
+                ret
+
+;-------------------------------------
+; $00D1 CHGMOD, $00D5 INITXT, $00D9 INIT32, $00DD INIGRP, $00E1 INIMLT
+; Function : Switch to a screen mode, 0-8, and clear it
+; Input    : CHGMOD: A - the mode; above 8 nothing happens
+;            LINL40, LINL32, the colours, the addresses of the mode's tables
+; Output   : SCRMOD, OLDSCR, LINLEN, the ...BAS cells, the pages
+; Registers: All
+; Remark   : Interrupts are off afterwards, as CALSLT turned them off; the
+;            main ROM's EXTROM puts them back as they were.
+initxt:
+                xor     a
+                db      $21             ; LD HL,nn: skips the next LD A
+init32:
+                ld      a,1
+                db      $21
+inigrp:
+                ld      a,2
+                db      $21
+inimlt:
+                ld      a,3
+chgmod:
+                cp      9
+                ei
+                ret     nc
+                ld      (SCRMOD),a
+                ld      e,a
+                call    disscr
+
+                ld      hl,0
+                ld      (DPPAGE),hl     ; and ACPAGE
+                xor     a
+                ld      (RG8SAV + 23 - 8),a
+                ld      hl,RG1SAV
+                res     7,(hl)          ; no use on MSX2
+                set     5,(hl)          ; VDP interrupts on
+                ; The aspect ratio is 1, in SCREEN 6 and 7 (512 pixels) 2
+                ld      hl,$0100
+                ld      b,h
+                ld      c,l
+                ld      a,e
+                sub     6
+                cp      2
+                jr      nc,chgmod_aspect
+                inc     h
+                ld      bc,$0080
+chgmod_aspect:
+                ld      (ASPCT1),hl
+                ld      (ASPCT2),bc
+
+                ld      a,e
+                cp      5
+                jr      nc,chgmod_bitmap
+                cp      2
+                jr      nc,chgmod_bases
+                ld      (OLDSCR),a
+                or      a
+                ld      a,(LINL32)
+                jr      nz,chgmod_linlen
+                ld      a,(LINL40)
+chgmod_linlen:
+                ld      (LINLEN),a
+                ld      a,e
+chgmod_bases:
+                bit     2,a
+                jr      z,chgmod_not4
+                rrca                    ; SCREEN 4 has SCREEN 2's cells
+chgmod_not4:
+                add     a,a
+                ld      l,a
+                add     a,a
+                add     a,a
+                add     a,l
+                add     a,TXTNAM & $FF
+                ld      l,a
+                ld      h,TXTNAM / 256  ; HL = the mode's NAM, COL, CGP, ATR, PAT
+                ld      de,NAMBAS
+                ldi
+                ldi
+                inc     hl
+                inc     hl
+                ldi
+                ldi                     ; CGPBAS
+                ld      a,(SCRMOD)
+                or      a
+                jr      z,chgmod_text
+                push    hl
+                inc     hl
+                inc     hl
+                ldi
+                ldi                     ; PATBAS
+                pop     hl
+                ldi
+                ldi                     ; ATRBAS
+                bit     2,a
+                jr      z,chgmod_regs
+                ld      bc,$1E00        ; past SCREEN 4's sprite colours
+                jr      chgmod_atrbas
+chgmod_text:
+                ld      hl,$0800        ; the blink table of 80 columns
+                ld      (TXTCOL),hl
+                ld      a,(LINLEN)
+                cp      41
+                jr      c,chgmod_regs
+                ld      h,$10
+                ld      (CGPBAS),hl
+                jr      chgmod_regs
+chgmod_bitmap:
+                ld      hl,0
+                ld      (NAMBAS),hl
+                cp      7
+                ld      hl,$7800
+                ld      bc,$7600
+                jr      c,chgmod_patbas
+                ld      hl,$F000
+                ld      bc,$FA00
+chgmod_patbas:
+                ld      (PATBAS),hl
+chgmod_atrbas:
+                ld      (ATRBAS),bc
+
+                ; The registers before the tables: in SCREEN 7 and 8 the VDP
+                ; puts bytes at other places in its memory.
+chgmod_regs:
+                ld      a,(SCRMOD)
+                ld      c,0
+                di
+                call    setmode
+                call    chgclr
+                ld      a,(SCRMOD)
+                cp      2
+                jr      nc,chgmod_graphic
+        IF COMPILE_FONT != NO
+                call    init_font
+        ENDIF
+                ld      a,(SCRMOD)
+                or      a
+                call    nz,clrspr_tables
+                call    cls
+                ld      ix,$00C9        ; FNKSB: the function key line
+                call    call_main
+                jr      chgmod_end
+chgmod_graphic:
+                cp      5
+                call    c,chgmod_names
+                call    cls
+                call    clrspr_tables
+chgmod_end:
+                call    enascr
+                di
+                ret
+
+; Fills the name table of SCREEN 2-4: 0-255 three times, in SCREEN 3 each four
+; rows the same 32 numbers.
+chgmod_names:
+                ld      hl,(NAMBAS)
+                call    setwrt
+                ld      d,0             ; the row
+chgmod_names_row:
+                ld      a,(SCRMOD)
+                cp      3
+                ld      a,d
+                jr      z,chgmod_names_sc3
+                add     a,a
+                add     a,a
+chgmod_names_sc3:
+                add     a,a
+                add     a,a
+                add     a,a
+                and     $E0
+                ld      b,32
+chgmod_names_byte:
+                out     (VDP_DATA),a
+                inc     a
+                djnz    chgmod_names_byte
+                inc     d
+                ld      a,d
+                cp      24
+                jr      nz,chgmod_names_row
                 ret
 
 ; Makes the copies of the registers fit a screen mode and page, and sends all

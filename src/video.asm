@@ -383,16 +383,44 @@ ldir_tail:      ld      c,b             ; BC := 0
 ; Function : Switches to given screenmode
 ; Input    : A  - screen mode
 ; Registers: All
-chgmod:
+        IF VDP != TMS99X8
         IF CALL_SUB = YES
-                cp      9
-                ret     nc              ; no such screen mode: nothing
+; CHGMOD, the INI calls and the SET calls: the sub-ROM's. Each db $01 (LD BC,nn)
+; skips the next LD L.
+chgmod:
+                ld      l,$D1
+                db      $01
+initxt:
+                ld      l,$D5
+                db      $01
+init32:
+                ld      l,$D9
+                db      $01
+inigrp:
+                ld      l,$DD
+                db      $01
+inimlt:
+                ld      l,$E1
+                db      $01
+settxt:
+                ld      l,$E5
+                db      $01
+sett32:
+                ld      l,$E9
+                db      $01
+setgrp:
+                ld      l,$ED
+                db      $01
+setmlt:
+                ld      l,$F1
+                ld      h,0
                 push    ix
-                ld      ix,$00d1
-                jp      init_text_sub
+                push    hl
+                pop     ix
+                jp      subrom
+        ENDIF
         ELSE
-
-        IF VDP = TMS99X8
+chgmod:
                 ; 4..$80 is SCREEN 3, $81..$FF SCREEN 0.
                 cp      4
                 jr      c,chgmod_mode
@@ -400,11 +428,6 @@ chgmod:
                 sbc     a,a
                 and     3
 chgmod_mode:
-        ELSE
-                ; Ignore a non-existing screen mode.
-                cp      9
-                ret     nc
-        ENDIF
                 ; Redirect to initialisation routine.
                 ld      hl,chgmod_tbl
                 jp      jump_table
@@ -413,55 +436,11 @@ chgmod_tbl:
                 dw      init32          ; SCREEN1
                 dw      inigrp          ; SCREEN2
                 dw      inimlt          ; SCREEN3
-        IF VDP != TMS99X8
-                dw      init_sc4        ; SCREEN4
-                dw      init_sc5        ; SCREEN5
-                dw      init_sc6        ; SCREEN6
-                dw      init_sc7        ; SCREEN7
-                dw      init_sc8        ; SCREEN8
-        ENDIF
 
 ; TODO: Now that we rewrite most regs at the end of CHGMOD,
 ;       the ini* routines can just update RG?SAV instead of calling wrtvdp.
 chgmod_finish:
                 ; Generic state resets.
-        IF VDP != TMS99X8
-                ; The aspect ratio: ASPCT1, ASPCT2 = $100, $100; in
-                ; SCREEN 6 and 7 (512 pixels wide) $200, $80.
-                ld      a,(SCRMOD)
-                ld      hl,$0100
-                ld      d,h
-                ld      e,l
-                sub     6
-                cp      2
-                jr      nc,chgmod_finish_aspect
-                add     hl,hl
-                ld      e,$80
-                dec     d
-chgmod_finish_aspect:
-                ld      (ASPCT1),hl
-                ld      (ASPCT2),de
-
-                ld      hl,RG1SAV
-                res     7,(hl)          ; bit 7 has no use on MSX2
-                set     5,(hl)          ; VDP interrupt on
-
-                ld      hl,RG8SAV+9-8
-                ld      a,(SCRMOD)
-                cp      5
-                jr      nc,chgmod_finish_lines_212
-                res     7,(hl)          ; 192 lines mode
-                jr      chgmod_finish_lines_end
-chgmod_finish_lines_212:
-                set     7,(hl)          ; 212 lines mode
-chgmod_finish_lines_end:
-                ; Turn off page blinking.
-                xor     a
-                ld      (RG8SAV+13-8),a
-                ; Reset vertical scrolling.
-                xor     a
-                ld      (RG8SAV+23-8),a
-        ENDIF
 
                 ; Write new values from system RAM to the VDP.
                 di
@@ -477,29 +456,6 @@ chgmod_finish_lp:
                 or      a
                 jr      nz,chgmod_finish_lp
 
-        IF VDP != TMS99X8
-                ; Setup indirect access to R#8, auto-increment.
-                ld      a,8
-                out     (VDP_ADDR),a
-                ld      a,$80 + 17
-                out     (VDP_ADDR),a
-                ; Write R#8 - R#14.
-                ld      hl,RG8SAV
-                ld      bc,7 * $100 + VDP_REGS
-                otir
-                ; Skip these registers:
-                inc     hl              ; R#15: status register selection
-                inc     hl              ; R#16: palette index register
-                inc     hl              ; R#17: indirect register access
-                ; Setup indirect access to R#18, auto-increment.
-                ld      a,18
-                out     (VDP_ADDR),a
-                ld      a,$80 + 17
-                out     (VDP_ADDR),a
-                ; Write R#18 - R#23.
-                ld      bc,6 * $100 + VDP_REGS
-                otir
-        ENDIF
                 ei
                 jp      enascr
         ENDIF
@@ -589,20 +545,13 @@ clrspr:
         IF VDP = TMS99X8
                 jp      clrspr_attr_spritemode1 ; MSX1: mode 1 for any SCRMOD
         ELSE
+clrspr_tables:                          ; the attributes, then the colours
                 call    clrspr_attr
 
 ; Clear sprite colour table.
                 ld      a,(SCRMOD)
                 cp      4               ; sprite mode 2?
                 ret     c
-        IF CALL_SUB = NO
-                jr      clrspr_col
-
-;--------------------------------
-; Set up the sprites of SCREEN 4-8: attributes, then colours.
-clrspr_spritemode2:
-                call    clrspr_attr_spritemode2
-        ENDIF
 
 ; Fill the sprite colour table, $200 bytes before ATRBAS, with FORCLR.
 clrspr_col:
@@ -676,6 +625,8 @@ clrspr_attr_8:
                 ei
                 ret
 
+        IF VDP = TMS99X8
+; The mode setup of MSX1; the sub-ROM's is in sub.asm.
 ;--------------------------------
 ; $006C INITXT
 ; Function : Switch to SCREEN 0
@@ -683,11 +634,6 @@ clrspr_attr_8:
 ; Output   : NAMBAS, CGPBAS, LINLEN, SCRMOD, OLDSCR
 ; Registers: All
 initxt:
-        IF CALL_SUB = YES
-                push    ix
-                ld      ix,$00d5 ; INIT
-                jr      init_text_sub
-        ELSE
                 ; Disable video output.
                 call    disscr
 
@@ -695,13 +641,6 @@ initxt:
                 ld      a,$00
                 ld      (SCRMOD),a
                 ld      (OLDSCR),a
-
-        IF VDP != TMS99X8
-                ; No VRAM pages.
-                xor     a
-                ld      (DPPAGE),a
-                ld      (ACPAGE),a
-        ENDIF
 
                 ; Line length.
                 ld      a,(LINL40)
@@ -716,13 +655,6 @@ initxt:
                 ld      hl,(TXTNAM)     ; name table
                 ld      (NAMBAS),hl
                 ld      hl,(TXTCGP)     ; pattern table
-        IF VDP != TMS99X8
-                ld      a,(LINLEN)
-                cp      41
-                jr      c,initxt_width40
-                ld      hl,$1000
-initxt_width40:
-        ENDIF
                 ld      (CGPBAS),hl     ; ATRBAS and PATBAS stay as they were
 
                 ; Update VDP regs and VRAM.
@@ -732,16 +664,11 @@ initxt_width40:
                 call    init_font
         ENDIF
                 call    cls_screen0
-        IF MODEL_MSX = MODEL_SUBROM
-                jp      chgmod_finish
-        ELSE
 ; INITXT and INIT32 on MSX1: after the mode is set up, the function key line
 ; is drawn when it is on.
 init_text_finish:
                 call    chgmod_finish
                 jp      fnksb
-        ENDIF
-        ENDIF
 
 ;--------------------------------
 ; $006F INIT32
@@ -750,19 +677,6 @@ init_text_finish:
 ; Output   : NAMBAS, CGPBAS, LINLEN, SCRMOD, OLDSCR
 ; Registers: All
 init32:
-        IF CALL_SUB = YES
-                push    ix
-                ld      ix,$00d9
-; INITXT, INIT32 and CHGMOD on MSX2: the sub-ROM sets the mode up; then, in
-; SCREEN 0 and 1, the function key line is drawn when it is on.
-init_text_sub:
-                call    extrom
-                pop     ix
-                ld      a,(SCRMOD)
-                cp      2
-                ret     nc
-                jp      fnksb
-        ELSE
                 ; Disable video output.
                 call    disscr
 
@@ -792,25 +706,10 @@ init_text_sub:
                 ld      a,(LINL32)
                 ld      (LINLEN),a
 
-        IF VDP != TMS99X8
-                xor     a
-                ld      (DPPAGE),a
-                ld      (ACPAGE),a
-        ENDIF
                 call    sett32
-        IF VDP = TMS99X8
                 call    cls_screen1     ; MSX1: the names, then the sprites
                 call    clrspr_attr_spritemode1
-        ELSE
-                call    clrspr_attr_spritemode1 ; MSX2: the other way round
-                call    cls_screen1
-        ENDIF
-        IF MODEL_MSX = MODEL_SUBROM
-                jp      chgmod_finish
-        ELSE
                 jp      init_text_finish
-        ENDIF
-        ENDIF
 
 ;--------------------------------
 ; $0072 INIGRP
@@ -819,11 +718,6 @@ init_text_sub:
 ; Output   : PATBAS, ATRBAS, SCRMOD; on MSX2 also NAMBAS, CGPBAS
 ; Registers: All
 inigrp:
-        IF CALL_SUB = YES
-                push    ix
-                ld      ix,$00dd
-                jp      subrom
-        ELSE
                 ; Disable video output.
                 call    disscr
 
@@ -833,9 +727,6 @@ inigrp:
                 call    chgclr
 
                 ld      hl,(GRPNAM)
-        IF VDP != TMS99X8
-                ld      (NAMBAS),hl     ; MSX1 leaves NAMBAS and CGPBAS alone
-        ENDIF
                 call    setwrt
                 ld      b,3
                 xor     a
@@ -847,27 +738,16 @@ inigrp_lp:
                 djnz    inigrp_lp
                 ei
 
-        IF VDP != TMS99X8
-                ld      hl,(GRPCGP)
-                ld      (CGPBAS),hl
-        ENDIF
-
                 ld      hl,(GRPATR)
                 ld      (ATRBAS),hl
 
                 ld      hl,(GRPPAT)
                 ld      (PATBAS),hl
 
-        IF VDP != TMS99X8
-                xor     a
-                ld      (DPPAGE),a
-                ld      (ACPAGE),a
-        ENDIF
                 call    setgrp
                 call    cls_screen2     ; the tables, then the sprites
                 call    clrspr_attr_spritemode1
                 jp      chgmod_finish
-        ENDIF
 
 ;------------------------------
 ; $0075 INIMLT
@@ -876,11 +756,6 @@ inigrp_lp:
 ; Output   : PATBAS, ATRBAS, SCRMOD; on MSX2 also NAMBAS, CGPBAS
 ; Registers: All
 inimlt:
-        IF CALL_SUB = YES
-                push    ix
-                ld      ix,$00e1
-                jp      subrom
-        ELSE
                 ; Disable video output.
                 call    disscr
 
@@ -890,9 +765,6 @@ inimlt:
                 call    chgclr
 
                 ld      hl,(MLTNAM)
-        IF VDP != TMS99X8
-                ld      (NAMBAS),hl     ; MSX1 leaves NAMBAS and CGPBAS alone
-        ENDIF
                 call    setwrt
                 xor     a
                 ld      c,6
@@ -916,35 +788,16 @@ inimlt_loop3:
                 jr      nz,inimlt_loop1
                 ei
 
-        IF VDP != TMS99X8
-                ld      hl,(MLTCGP)
-                ld      (CGPBAS),hl
-        ENDIF
                 ld      hl,(MLTATR)
                 ld      (ATRBAS),hl
                 ld      hl,(MLTPAT)
                 ld      (PATBAS),hl
 
-        IF VDP != TMS99X8
-                xor     a
-                ld      (DPPAGE),a
-                ld      (ACPAGE),a
-        ENDIF
-
                 call    setmlt
                 call    cls_screen3     ; the patterns, then the sprites
                 call    clrspr_attr_spritemode1
                 jp      chgmod_finish
-        ENDIF
 
-
-; The bits of RG0SAV the SET calls keep: an MSX1 keeps only bit 0 (external
-; video), an MSX2 everything but the mode bits M3-M5.
-        IF VDP = TMS99X8
-R0_KEEP:        equ     $01
-        ELSE
-R0_KEEP:        equ     $F1
-        ENDIF
 
 ;------------------------------
 ; $0078 SETTXT
@@ -952,14 +805,9 @@ R0_KEEP:        equ     $F1
 ; Input    : TXTNAM, TXTCGP
 ; Registers: All
 settxt:
-        IF VDP != TMS99X8
-                ld      a,(LINLEN)
-                cp      41
-                jr      nc,settxt80
-        ENDIF
 
                 ld      a,(RG0SAV)
-                and     R0_KEEP         ; MSX1: bit 0 only; MSX2: all but M3-M5
+                and     $01             ; only bit 0, external video
                 ld      b,a
                 ld      c,0
                 call    wrtvdp          ; write VDP R#0
@@ -973,54 +821,11 @@ settxt:
 
                 ; Set the VDP base address registers.
                 ld      de,TXTNAM
-        IF VDP = TMS99X8
                 ; MSX1 sets all five, MSX2 only the name and pattern
                 ; generator tables.
                 jr      set_base_5
-        ELSE
-                ld      c,2
-
-                xor     a
-                call    set_base_address
-                inc     de              ; Skip TXTCOL.
-                inc     de
-                inc     c
-                xor     a
-                call    set_base_address
-
-                ret
-        ENDIF
 
 ; Switches VDP to TEXT2 mode (SCREEN 0, WIDTH 80).
-        IF VDP != TMS99X8
-settxt80:
-                ld      a,(RG0SAV)
-                and     $F1             ; MASK 11110001
-                or      $04
-                ld      b,a
-                ld      c,0
-                call    wrtvdp          ; write VDP R#0
-
-                ld      a,(RG1SAV)
-                and     $E7             ; MASK 11100111
-                or      $10
-                ld      b,a
-                inc     c
-                call    wrtvdp          ; write VDP R#1
-
-                ; TODO: Use TXT??? or ???BAS for base addresses.
-                ; Set the VDP base address registers.
-                ld      de,NAMBAS
-                ld      c,2
-
-                ld      a,$03
-                call    set_base_address
-                inc     c
-                xor     a
-                call    set_base_address
-
-                ret
-        ENDIF
 
 ;------------------------------
 ; $007B SETT32
@@ -1029,7 +834,7 @@ settxt80:
 ; Registers: All
 sett32:
                 ld      a,(RG0SAV)
-                and     R0_KEEP         ; MSX1: bit 0 only; MSX2: all but M3-M5
+                and     $01             ; only bit 0, external video
                 ld      b,a
                 ld      c,0
                 call    wrtvdp          ; write VDP R#0
@@ -1051,9 +856,6 @@ sett32:
 ; Registers: All
 setgrp:
                 ld      a,(RG0SAV)
-        IF VDP != TMS99X8
-                and     $F1             ; MSX2: clear M3-M5; MSX1 keeps every bit
-        ENDIF
                 or      $02             ; M3 = 1
                 ld      b,a
                 ld      c,0
@@ -1091,7 +893,7 @@ setgrp:
 ; Registers: All
 setmlt:
                 ld      a,(RG0SAV)
-                and     R0_KEEP         ; MSX1: bit 0 only; MSX2: all but M3-M5
+                and     $01             ; only bit 0, external video
                 ld      b,a
                 ld      c,0
                 call    wrtvdp
@@ -1175,6 +977,7 @@ set_base_address_loop:
 
 set_base_address_table:
                 db      $00,$00,$06,$0A,$05,$09,$05
+        ENDIF
 
 ;------------------------------
 ; $0084 CALPAT
@@ -1693,300 +1496,6 @@ init_font:
                 call    calslt
                 ei
                 ret
-        ENDIF
-        ENDIF
-
-        IF CALL_SUB = NO
-        IF VDP != TMS99X8
-;------------------------------
-; Initialise SCREEN4 (graphic 3).
-init_sc4:
-; TODO: Try to reduce code duplication from inigrp.
-                ; Disable video output.
-                call    disscr
-
-                ld      a,$04
-                ld      (SCRMOD),a
-                ld      hl,0
-                ld      (DPPAGE),hl     ; and ACPAGE
-
-                call    chgclr
-
-                ld      hl,(GRPNAM)
-                ld      (NAMBAS),hl
-                call    setwrt
-                ld      b,3
-                xor     a
-                di
-init_sc4_lp:
-                out     (VDP_DATA),a
-                inc     a
-                jr      nz,init_sc4_lp
-                djnz    init_sc4_lp
-                ei
-
-                ld      hl,(GRPCGP)
-                ld      (CGPBAS),hl
-
-                ld      hl,$1E00        ; past SCREEN 4's sprite colours
-                ld      (ATRBAS),hl
-
-                ld      hl,(GRPPAT)
-                ld      (PATBAS),hl
-
-                ld      a,(RG0SAV)
-                and     $F1             ; MASK 11110001
-                or      $04             ; M4 = 1
-                ld      b,a
-                ld      c,0
-                call    wrtvdp          ; write VDP R#0
-
-                ld      a,(RG1SAV)
-                and     $E7             ; MASK 11100111
-                ld      b,a
-                inc     c
-                call    wrtvdp          ; write VDP R#1
-
-                ; TODO: This should be done for SCREEN2 as well,
-                ;       but on MSX1 this reg doesn't exist.
-                ld      bc,$000E        ; B = $00, C = 14
-                call    wrtvdp          ; VDP R#14
-
-                ; Set the VDP base address registers.
-                ld      de,GRPNAM
-                ld      c,2
-
-                xor     a
-                call    set_base_address
-                ld      a,$7F
-                call    set_base_address
-                ld      a,$03
-                call    set_base_address
-                ld      de,ATRBAS
-                ld      a,$03
-                call    set_base_address
-                ld      de,GRPPAT
-                xor     a
-                call    set_base_address
-
-                ; TODO: This should be done for SCREEN2 as well,
-                ;       but on MSX1 these regs don't exist.
-                ld      hl,RG8SAV+10-8
-                ld      (hl),0          ; VDP R#10
-                inc     hl
-                ld      (hl),0          ; VDP R#11
-
-                ld      bc,$000E        ; B = $00, C = 14
-                call    wrtvdp          ; VDP R#14
-
-                call    cls_screen2     ; the tables, then the sprites
-                call    clrspr_spritemode2
-                jp      chgmod_finish
-
-
-;------------------------------
-;Initializes SCREEN 5
-init_sc5:
-                ; Disable video output.
-                call    disscr
-
-                ld      a,$05
-                ld      (SCRMOD),a
-
-                call    chgclr
-
-                ld      a,(RG0SAV)
-                and     $F1             ; MASK 11110001
-                or      $06             ; M4,M3 = 1
-                ld      b,a             ; B = R#0 data
-                ld      c,0
-                call    wrtvdp          ; VDP R#0
-
-                ld      a,(RG1SAV)
-                and     $E7             ; MASK 11100111
-                or      $20             ; doesn't stop interrupt
-                ld      b,a
-                inc     c
-                call    wrtvdp          ; VDP R#1
-
-                ld      hl,$0000
-                ld      (NAMBAS),hl
-                ld      hl,$7800
-                ld      (PATBAS),hl
-                ld      hl,$7600
-                ld      (ATRBAS),hl
-
-                xor     a
-                ld      (DPPAGE),a
-                ld      (ACPAGE),a
-                ld      bc,$1F02        ; B = $1F, C = 2
-                call    wrtvdp          ; VDP R#2
-
-                ; Set sprite attribute table base.
-                ld      bc,$EF05        ; B = $EF, C = 5
-                call    wrtvdp          ; VDP R#5
-                ld      bc,$000B        ; B = $00, C = 11
-                call    wrtvdp          ; VDP R#11
-
-                ; Set sprite pattern table base.
-                ld      bc,$0F06        ; B = $0F, C = 6
-                call    wrtvdp          ; VDP R#6
-
-                call    clrspr_spritemode2
-                call    cls_screen5
-                jp      chgmod_finish
-
-;------------------------------
-; Initialise SCREEN6 (graphic 5).
-init_sc6:
-                ; Disable video output.
-                call    disscr
-
-                ld      a,$06
-                ld      (SCRMOD),a
-
-                call    chgclr
-
-                ld      a,(RG0SAV)
-                and     $F1             ; MASK 11110001
-                or      $08             ; M5 = 1
-                ld      b,a             ; B = R#0 data
-                ld      c,0
-                call    wrtvdp          ; VDP R#0
-
-                ld      a,(RG1SAV)
-                and     $E7             ; MASK 11100111
-                ld      b,a
-                inc     c
-                call    wrtvdp          ; VDP R#1
-
-                ld      hl,$0000
-                ld      (NAMBAS),hl
-                ld      hl,$7800
-                ld      (PATBAS),hl
-                ld      hl,$7600
-                ld      (ATRBAS),hl
-
-                xor     a
-                ld      (DPPAGE),a
-                ld      (ACPAGE),a
-                ld      bc,$1F02        ; B = $1F, C = 2
-                call    wrtvdp          ; VDP R#2
-
-                ; Set sprite attribute table base.
-                ld      bc,$EF05        ; B = $EF, C = 5
-                call    wrtvdp          ; VDP R#5
-                ld      bc,$000B        ; B = $00, C = 11
-                call    wrtvdp          ; VDP R#11
-
-                ; Set sprite pattern table base.
-                ld      bc,$0F06        ; B = $0F, C = 6
-                call    wrtvdp          ; VDP R#6
-
-                call    clrspr_spritemode2
-                call    cls_screen6
-                jp      chgmod_finish
-
-;------------------------------
-; Initialise SCREEN7 (graphic 6).
-init_sc7:
-                ; Disable video output.
-                call    disscr
-
-                ld      a,$07
-                ld      (SCRMOD),a
-
-                call    chgclr
-
-                ld      a,(RG0SAV)
-                and     $F1             ; MASK 11110001
-                or      $0A             ; M5,M3 = 1
-                ld      b,a             ; B = R#0 data
-                ld      c,0
-                call    wrtvdp          ; VDP R#0
-
-                ld      a,(RG1SAV)
-                and     $E7             ; MASK 11100111
-                ld      b,a             ; B = R#1 data
-                inc     c
-                call    wrtvdp          ; VDP R#1
-
-                ld      hl,$0000
-                ld      (NAMBAS),hl
-                ld      hl,$F000
-                ld      (PATBAS),hl
-                ld      hl,$FA00
-                ld      (ATRBAS),hl
-
-                xor     a
-                ld      (DPPAGE),a
-                ld      (ACPAGE),a
-                ld      bc,$1F02        ; B = $1F, C = 2
-                call    wrtvdp          ; write VDP R#2
-
-                ; Set sprite attribute table base.
-                ld      bc,$F705        ; B = $F7, C = 5
-                call    wrtvdp          ; write VDP R#5
-                ld      bc,$010B        ; B = $01, C = 11
-                call    wrtvdp          ; write VDP R#11
-
-                ; Set sprite pattern table base.
-                ld      bc,$1E06        ; B = $1E, C = 6
-                call    wrtvdp          ; write VDP R#6
-
-                call    clrspr_spritemode2
-                call    cls_screen7
-                jp      chgmod_finish
-
-;------------------------------
-; Initialise SCREEN8 (graphic 7).
-init_sc8:
-                ; Disable video output.
-                call    disscr
-
-                ld      a,$08
-                ld      (SCRMOD),a
-
-                call    chgclr
-
-                ld      a,(RG0SAV)
-                or      $0E             ; M5,M4,M3 = 1
-                ld      b,a             ; B = R#0 data
-                ld      c,0
-                call    wrtvdp          ; VDP R#0
-
-                ld      a,(RG1SAV)
-                and     $E7             ; MASK 11100111
-                ld      b,a             ; B = R#1 data
-                inc     c
-                call    wrtvdp          ; VDP R#1
-
-                ld      hl,$0000
-                ld      (NAMBAS),hl
-                ld      hl,$F000
-                ld      (PATBAS),hl
-                ld      hl,$FA00
-                ld      (ATRBAS),hl
-
-                xor     a
-                ld      (DPPAGE),a
-                ld      (ACPAGE),a
-                ld      bc,$1F02        ; B = $1F, C = 2
-                call    wrtvdp          ; write VDP R#2
-
-                ; Set sprite attribute table base.
-                ld      bc,$F705        ; B = $F7, C = 5
-                call    wrtvdp          ; write VDP R#5
-                ld      bc,$010B        ; B = $01, C = 11
-                call    wrtvdp          ; write VDP R#11
-
-                ; Set sprite pattern table base.
-                ld      bc,$1E06        ; B = $1E, C = 6
-                call    wrtvdp          ; write VDP R#6
-
-                call    clrspr_spritemode2
-                call    cls_screen8
-                jp      chgmod_finish
         ENDIF
         ENDIF
 
