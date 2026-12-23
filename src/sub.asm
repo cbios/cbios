@@ -1974,23 +1974,7 @@ knjprt_text:    db      "KNJPRT",0
 ; Output:    A  - Read value in lowest four bits
 ; Registers: F
 redclk:
-                push    bc
-                ld      a,13
-                out     (RTC_ADDR),a
-                ld      a,c
-                rrca
-                rrca
-                rrca
-                rrca
-                and     3
-                ld      b,a
-                in      a,(RTC_DATA)
-                or      b
-                pop     bc
-                out     (RTC_DATA),a
-                ld      a,c
-                and     15
-                out     (RTC_ADDR),a
+                call    rtc_select
                 in      a,(RTC_DATA)
                 and     15
                 ret
@@ -2005,8 +1989,15 @@ redclk:
 ;            A  - Value to write
 ; Registers: F
 wrtclk:
-                push    bc
-                ld      b,a
+                push    af
+                call    rtc_select
+                pop     af
+                and     15
+                out     (RTC_DATA),a
+                ret
+
+; Select clock-RAM block and address C (xxBBAAAA). Changes AF.
+rtc_select:
                 push    bc
                 ld      a,13
                 out     (RTC_ADDR),a
@@ -2015,19 +2006,16 @@ wrtclk:
                 rrca
                 rrca
                 rrca
-                and     3
                 ld      b,a
                 in      a,(RTC_DATA)
-                or      b
-                pop     bc
+                xor     b
+                and     $0C             ; keep the timer and alarm enables
+                xor     b
                 out     (RTC_DATA),a
+                pop     bc
                 ld      a,c
                 and     15
                 out     (RTC_ADDR),a
-                ld      a,b
-                and     15
-                out     (RTC_DATA),a
-                pop     bc
                 ret
 
 ; Empty space until end of page.
