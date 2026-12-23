@@ -986,6 +986,9 @@ chkram_done:
 
                 call    initio
                 call    inifnk
+        IF VDP != TMS99X8
+                call    init_clock
+        ENDIF
 
                 ld      b,15
                 ld      de,logo_ident
@@ -2401,11 +2404,19 @@ totext:
 
 ;--------------------------------
 ; $00C0 BEEP
-; Function : Sounds a short beep on PSG channel A, then resets the sound
-;            system with GICINI
-; Registers: AF, BC, E
-; Remark   : Interrupts are on during the beep and afterwards.
+; Function : Sounds a short beep, then resets the sound system with GICINI;
+;            on MSX2 and newer the sub-ROM's BEEP, with SET BEEP's sound
+; Registers: AF, BC, E; on MSX2 and newer AF, BC, DE, HL
+; Remark   : Interrupts are on during the beep and, but for an MSX2+,
+;            afterwards.
 beep:
+        IF VDP != TMS99X8
+                push    ix
+                ld      ix,$017D
+                call    extrom
+                pop     ix
+                ret
+        ELSE
                 xor     a
                 ld      e,$55           ; channel A's tone period: $055
                 call    wrtpsg
@@ -2425,6 +2436,7 @@ beep_wait:
                 or      c
                 jr      nz,beep_wait
                                         ; on into GICINI
+        ENDIF
 
 ;--------------------------------
 ; $0090 GICINI  Initialize Sound IC
@@ -3541,6 +3553,83 @@ lp_strprn:
 
                 ds      $1bbf - $
                 include "font.asm"
+
+        IF VDP != TMS99X8
+; The settings in the clock chip, block 2: SCREEN mode (register 3, bit 0),
+; width (registers 4 and 5, low and high), colours, beep. They are valid with
+; the ID 10 in register 0 and a width of 1-80, or 1-32 in SCREEN 1. If not,
+; writes this region's defaults and clears block 3 (title, password or prompt).
+; Registers: AF, BC, HL
+init_clock:
+                ld      a,13
+                out     (RTC_ADDR),a
+                ld      a,8+2           ; the clock runs, block 2
+                out     (RTC_DATA),a
+                xor     a
+                call    clock_read
+                cp      10
+                jr      nz,init_clock_set
+                ld      a,5
+                call    clock_read
+                rlca
+                rlca
+                rlca
+                rlca
+                ld      b,a
+                ld      a,4
+                call    clock_read
+                or      b
+                ld      b,a
+                dec     b               ; width - 1
+                ld      a,3
+                call    clock_read
+                rra
+                ld      a,79
+                jr      nc,init_clock_width
+                ld      a,31
+init_clock_width:
+                cp      b
+                ret     nc
+init_clock_set:
+                ld      hl,clock_defaults
+                ld      bc,13*256 + RTC_DATA
+init_clock_lp:
+                ld      a,b
+                dec     a
+                out     (RTC_ADDR),a
+                outi                    ; B := B - 1
+                jr      nz,init_clock_lp
+                ld      a,13
+                out     (RTC_ADDR),a
+                ld      a,8+3           ; block 3
+                out     (RTC_DATA),a
+init_clock_clr:
+                ld      a,b
+                out     (RTC_ADDR),a
+                xor     a
+                out     (RTC_DATA),a
+                inc     b
+                ld      a,b
+                cp      13
+                jr      nz,init_clock_clr
+                ret
+
+clock_read:
+                out     (RTC_ADDR),a
+                in      a,(RTC_DATA)
+                and     15
+                ret
+
+; Registers 12-0: one more, title colour, beep, switches (key line and click
+; on), border, background, foreground, width (high, low), mode, adjust Y and X,
+; the ID.
+clock_defaults:
+        IF LOCALE_CHSET = LOCAL_CHSET_JP
+                db      0,0,0,3,7,4,15,1,13,1,0,0,10    ; SCREEN 1, width 29
+        ELSE
+                db      2,0,1,3,4,4,15,2,5,0,0,0,10     ; SCREEN 0, width 37
+        ENDIF
+        ENDIF
 ;
 ; This routine is called just after displaying the logo.
 ; This fixes the Mirai sprite garbage bug.

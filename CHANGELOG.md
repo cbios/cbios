@@ -17,6 +17,8 @@ date.
 - DELLNO and INSLNO in the sub-ROM
 - PUTVRM in the sub-ROM
 - KYKLOK and PUTCHR in the sub-ROM, on Japanese machines
+- BEEP on MSX2 and MSX2+ plays the sound and volume of SET BEEP
+- An MSX2 or MSX2+ whose clock chip holds no valid settings gets default ones at start-up
 
 ### Changed
 - cbios_disk.rom is zerobas tag cbios-disk-rom-9: on MSX2 and newer the clock chip gives the date and time; with one drive, PHYDIO, DSKIO and DSKFMT ask for the right disk, and an open file stays on its own disk

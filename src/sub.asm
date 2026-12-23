@@ -2617,18 +2617,121 @@ palette_vram_init:
 
 ;-------------------------------------
 ; $017D BEEP
-; Function : Generates beep
-; Registers: All
-; NOTE: this implementation is still a stub!
+; Function:  Plays the beep that SET BEEP stored in the clock chip (block 2,
+;            register 10: bits 3-2 the sound, bits 1-0 the volume), then
+;            GICINI
+; Registers: All but IY
+; Remark:    Interrupts are on during the beep, and on an MSX2 afterwards; on
+;            an MSX2+ the caller's state comes back, through EXTROM.
 beep:
-                push    hl
+                ld      a,13            ; the clock chip's MODE is put back
+                out     (RTC_ADDR),a
+                in      a,(RTC_DATA)
                 push    af
-                ld      hl,beep_text
-                call    print_debug
+                ld      c,$2A
+                call    redclk
+                ld      b,a
+                ld      a,13
+                out     (RTC_ADDR),a
                 pop     af
-                pop     hl
+                out     (RTC_DATA),a
+                ld      a,b
+                and     3
+                ld      e,a
+                ld      d,0
+                ld      hl,beep_volumes
+                add     hl,de
+                ld      c,(hl)          ; C = volume
+                ld      e,4
+                add     hl,de
+                ld      a,b
+                ld      b,(hl)          ; a volume step lasts B * H * 18 cycles
+                and     $0C
+                ld      e,a             ; 4 * the sound
+                ld      ix,beep_tones
+                add     ix,de
+                ld      hl,167*256 + $BE ; L = mixer: channel A
+                sub     4
+                jr      nz,beep_length
+                ld      l,$B8           ; sound 1 is a chord: A, B and C
+                ld      de,$02A7
+                call    beep_period
+                ld      de,$04A8
+                call    beep_period     ; A = 0
+beep_length:
+                cp      8
+                jr      c,beep_mixer    ; sounds 1 and 2: 365 ms a tone
+                ld      h,54
+                jr      z,beep_mixer    ; sound 3: 122 ms
+                ld      h,240           ; sound 0; its bit 2 is 0
+beep_mixer:
+                ld      d,7
+                ld      e,l
+                call    beep_psg
+beep_note:
+                ld      a,(ix+0)
+                or      a
+                jr      z,beep_end
+                inc     ix
+                ld      e,a
+                ld      d,0
+                call    beep_period
+                push    bc
+beep_step:                              ; from volume C down to 1
+                ld      d,8
+                ld      e,c
+                call    beep_psg
+                bit     2,h
+                jr      nz,beep_abc
+                ld      bc,34*256 + 1   ; sound 0: one step of 43 ms
+                jr      beep_wait
+beep_abc:
+                inc     d
+                call    beep_psg
+                inc     d
+                call    beep_psg
+beep_wait:
+                ld      d,b
+beep_wait_h:
+                ld      e,h
+beep_wait_e:
+                dec     e
+                jr      nz,beep_wait_e
+                dec     d
+                jr      nz,beep_wait_h
+                dec     c
+                jr      nz,beep_step
+                pop     bc
+                jr      beep_note
+beep_end:
+                ld      ix,$0090        ; GICINI
+        IF VDP = V9958
+                call    call_main
+                di
                 ret
-beep_text:      db      "BEEP",0
+        ELSE
+                jp      call_main
+        ENDIF
+
+; PSG registers D and D+1, a tone's period := E. Output: A, E = 0
+beep_period:
+                call    beep_psg
+                inc     d
+                ld      e,0
+; PSG register D := E; the interrupt routine selects registers too.
+; Changes: A
+beep_psg:
+                di
+                ld      a,d
+                out     (PSG_REGS),a
+                ld      a,e
+                out     (PSG_DATA),a
+                ei
+                ret
+
+beep_volumes:   db      4,7,10,15
+                db      105,60,42,28    ; 420 / volume
+beep_tones:     db      $55,0,0,0, $A6,0,0,0, $2A,$35,0,0, $6B,$47,$55,0
 
 ;-------------------------------------
 ; $0181 PROMPT
