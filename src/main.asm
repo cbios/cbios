@@ -1068,6 +1068,7 @@ vramsize_done:
                 ld      (BAKCLR),a
                 ld      a,COLOR_FORE
                 ld      (FORCLR),a
+                ld      (ATRBYT),a
                 ld      a,29
                 ld      (LINL32),a
                 call    init32
@@ -1080,6 +1081,9 @@ vramsize_done:
                 call    prn_text
 
                 call    search_roms
+        IF VDP != TMS99X8
+                call    call_sdfscr     ; the clock chip's screen settings
+        ENDIF
                 call    H_STKE
                 call    run_basic_roms
 
@@ -1101,8 +1105,12 @@ vramsize_done:
                 ld      a,(H_PHYD)
                 cp      $C9                     ; no disk ROM: still a RET
                 push    af
-                ld      hl,str_proginfo         ; a disk ROM cleared the screen
-                call    nz,prn_text
+                ld      hl,str_proginfo
+        IF VDP = TMS99X8
+                call    nz,prn_text             ; a disk ROM cleared the screen
+        ELSE
+                call    prn_text                ; SDFSCR did
+        ENDIF
                 ld      hl,str_nocart
                 call    prn_text
                 pop     af
@@ -1466,15 +1474,21 @@ init_ram:
                 ld      (QUEUES),hl
 
 ; other settings
+        IF LOCALE_BASIC = LOCAL_BASIC_JP
+                ld      a,39
+        ELSE
                 ld      a,37
+        ENDIF
                 ld      (LINL40),a
                 ld      a,32            ; Set to 29 after splash screen.
                 ld      (LINL32),a
                 ;TODO: Rely on call to INIT32 instead.
                 ld      a,(LINL32)
                 ld      (LINLEN),a
-                ld      a,24
-                ld      (CRTCNT),a
+                ld      hl,14*256 + 24
+                ld      (CRTCNT),hl     ; and CLMLST
+                ld      hl,CLIKSW       ; 0 here
+                inc     (hl)
 
                 ld      a,COLOR_BORDER
                 ld      (BDRCLR),a
@@ -3559,10 +3573,11 @@ lp_strprn:
                 include "font.asm"
 
         IF VDP != TMS99X8
-; The settings in the clock chip, block 2: SCREEN mode (register 3, bit 0),
-; width (registers 4 and 5, low and high), colours, beep. They are valid with
-; the ID 10 in register 0 and a width of 1-80, or 1-32 in SCREEN 1. If not,
-; writes this region's defaults and clears block 3 (title, password or prompt).
+; The settings in the clock chip, block 2: adjust X and Y (registers 1 and 2),
+; SCREEN mode (3, bit 0), width (4 and 5, low and high), colours, beep. They
+; are valid with the ID 10 in register 0 and a width of 1-80, or 1-32 in
+; SCREEN 1. If not, writes this region's defaults and clears block 3 (title,
+; password or prompt). Then sets the screen's position, VDP R#18.
 ; Registers: AF, BC, HL
 init_clock:
                 ld      a,13
@@ -3574,15 +3589,7 @@ init_clock:
                 cp      10
                 jr      nz,init_clock_set
                 ld      a,5
-                call    clock_read
-                rlca
-                rlca
-                rlca
-                rlca
-                ld      b,a
-                ld      a,4
-                call    clock_read
-                or      b
+                call    clock_byte
                 ld      b,a
                 dec     b               ; width - 1
                 ld      a,3
@@ -3593,7 +3600,11 @@ init_clock:
                 ld      a,31
 init_clock_width:
                 cp      b
-                ret     nc
+                jr      c,init_clock_set
+                ld      a,2
+                call    clock_byte
+                ld      b,a
+                jr      init_clock_adjust
 init_clock_set:
                 ld      hl,clock_defaults
                 ld      bc,13*256 + RTC_DATA
@@ -3605,17 +3616,33 @@ init_clock_lp:
                 jr      nz,init_clock_lp
                 ld      a,13
                 out     (RTC_ADDR),a
+                ld      b,a
                 ld      a,8+3           ; block 3
                 out     (RTC_DATA),a
 init_clock_clr:
                 ld      a,b
+                dec     a
                 out     (RTC_ADDR),a
                 xor     a
                 out     (RTC_DATA),a
-                inc     b
-                ld      a,b
-                cp      13
-                jr      nz,init_clock_clr
+                djnz    init_clock_clr
+init_clock_adjust:                      ; B = Y and X, 0 with the defaults
+                ld      c,18
+                jp      wrtvdp
+
+; A = the byte in registers A (high half) and A - 1. Changes: BC
+clock_byte:
+                ld      c,a
+                call    clock_read
+                rlca
+                rlca
+                rlca
+                rlca
+                ld      b,a
+                ld      a,c
+                dec     a
+                call    clock_read
+                or      b
                 ret
 
 clock_read:
