@@ -8,6 +8,9 @@ date.
 
 ## [Unreleased]
 
+### Fixed
+- The start-up's RAM search left $F0 in the first byte of every RAM page; a disk's boot loader that ran through empty RAM reset the machine
+
 ## [0.35] - 2026-12-20
 
 ### Changed

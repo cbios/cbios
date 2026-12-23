@@ -673,15 +673,16 @@ chkram_sslot:
                 ; Find the longest contiguous memory area for this slot
                 ; configuration.  Note that there is always ROM in pages
                 ; 1 and 0.
+                ; Each byte must take its own complement, then gets its value
+                ; back: a disk's boot loader may run through empty RAM.
                 ld      hl,$FF00
 chkram_find:
-                ld      a,$0F
-                ld      (hl),a
-                cp      (hl)
-                jr      nz,chkram_find_end
+                ld      a,(hl)
                 cpl
                 ld      (hl),a
                 cp      (hl)
+                cpl                     ; (CPL keeps Z)
+                ld      (hl),a
                 jr      nz,chkram_find_end
                 dec     h
                 jr      chkram_find
