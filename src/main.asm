@@ -1827,22 +1827,24 @@ getypr_dbl:
 
 ;--------------------------------
 ; $0030 CALLF
+; Function: CALSLT with the slot ID and the address inline after the call
+; Remark  : the called routine gets IY = slot ID, caller's F
 callf:
-                ex      af,af'
                 exx
-                pop     hl              ; Get data from return address.
-                ld      a,(hl)
+                pop     hl              ; the inline data
+                push    af
+                pop     de              ; E = the caller's F
+                ld      d,(hl)          ; D = slot ID
+                push    de
+                pop     iy
                 inc     hl
                 ld      e,(hl)
                 inc     hl
                 ld      d,(hl)
                 inc     hl
-                push    de              ; IX = call address
-                pop     ix
-                push    af              ; IY = slot
-                pop     iy
-                push    hl              ; Update return address.
-                ex      af,af'
+                push    de
+                pop     ix              ; IX = call address
+                push    hl              ; the return address, past the data
                 exx
                 jp      calslt          ; Perform inter-slot call.
 
