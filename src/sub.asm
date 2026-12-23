@@ -308,8 +308,15 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 ds      $011D - $,$C9
                 ei
                 jp      dspfnk
+
 ; $0121 DELLNO
+                ds      $0121 - $,$C9
+                jp      dellno
+
 ; $0125 INSLNO
+                ds      $0125 - $,$C9
+                jp      inslno
+
 ; $0129 PUTVRM
 
 ; $012D WRTVDP Write to VDP register.
@@ -1511,7 +1518,194 @@ clrtxt_clear:                           ; an interrupt comes during LD A,I
         ENDIF
                 bit     2,c             ; P/V as it was
                 ret     nz
+clrtxt_di:
                 di
+                ret
+
+;-------------------------------------
+; $0121 DELLNO
+; Function : Deletes a row of text: the rows below it move up and the bottom
+;            row becomes blank. Nothing happens below the bottom row.
+; Input    : L - the row, from 1; ACPAGE (the blank row is always in page 0)
+; Registers: All
+; Remark   : Interrupts are on afterwards, but with a V9958 as they were.
+dellno:
+                call    line_count
+                jr      c,line_none
+                ld      e,h
+                push    de              ; E = the row to blank
+                jr      z,line_blank
+                push    af
+                push    hl
+                call    line_linttb
+                inc     hl
+                ldir
+                ld      hl,FSTPOS
+                dec     (hl)            ; INLIN's start row moves up too
+                pop     hl
+                call    line_addr
+                jr      line_move
+
+;-------------------------------------
+; $0125 INSLNO
+; Function : Inserts a blank row of text: the row and those below it move
+;            down and the bottom row is lost. Nothing happens below that row.
+; Input    : L - the row, from 1; ACPAGE (the blank row is always in page 0)
+; Registers: All
+; Remark   : Interrupts are on afterwards, but with a V9958 as they were.
+inslno:
+                call    line_count
+                jr      c,line_none
+                ld      e,l
+                push    de              ; E = the row to blank
+                jr      z,line_blank
+                push    af
+                ld      l,h
+                push    hl
+                call    line_linttb
+                push    hl
+                dec     hl
+                lddr
+                pop     hl
+                ld      (hl),h          ; the bottom row's line ends there
+                pop     hl
+                call    line_addr
+                xor     a               ; BC = -BC
+                ld      b,a
+                sub     c
+                ld      c,a
+                dec     b
+line_move:                              ; row HL + BC to row HL, and so on
+                pop     af
+line_move_loop:
+                push    af
+                push    bc
+                ld      d,h
+                ld      e,l
+                add     hl,bc
+                push    hl
+                call    line_copy
+                pop     hl
+                pop     bc
+                pop     af
+                dec     a
+                jr      nz,line_move_loop
+line_blank:
+                pop     hl
+                ld      h,1
+                ld      ix,$0168        ; EOL
+                jp      call_main
+line_none:
+                ei
+                ret
+
+; Input    : L - a row
+; Output   : H - the bottom row, above the function key line
+;            A - the number of rows below row L; Z: none, C: L is below H
+; Registers: BC, DE
+; Remark   : With a V9958 and interrupts off, the caller's RET turns them off
+;            again, unless L is below H.
+line_count:
+                ld      a,(CNSDFG)      ; -1: the key line is on
+                ld      h,a
+                ld      a,(CRTCNT)
+                add     a,h
+                ld      h,a
+                sub     l
+        IF VDP = V9958
+                ret     c
+                ld      b,a
+                pop     de
+                ld      a,i             ; P/V: interrupts on
+                jp      pe,line_count_int
+                ld      a,i             ; see CLRTXT
+                jp      pe,line_count_int
+                push    hl
+                ld      hl,clrtxt_di
+                ex      (sp),hl
+line_count_int:
+                push    de
+                ld      a,b
+                or      a
+        ENDIF
+                ret
+
+; Input    : L - a row, A - a number
+; Output   : HL, DE - the row's entry in LINTTB, BC = A
+; Registers: F
+line_linttb:
+                ld      c,a
+                ld      b,0
+                ld      h,b
+                ld      de,LINTTB-1
+                add     hl,de
+                ld      d,h
+                ld      e,l
+                ret
+
+; Input    : L - a row, from 1
+; Output   : HL - the VRAM address of its first character, BC - a row's width
+; Registers: AF, DE
+line_addr:
+                ld      e,l
+                ld      a,(SCRMOD)
+                call    mode_width
+                ld      bc,80
+                or      a
+                jr      z,line_addr_width
+                ld      c,40
+                dec     a
+                jr      z,line_addr_width
+                ld      c,32
+line_addr_width:
+                ld      a,(LINLEN)
+                ld      l,a
+                ld      a,c
+                sub     l
+                inc     a
+                srl     a               ; the left margin, rounded up
+                ld      hl,(NAMBAS)
+                ld      d,b
+                push    de
+                ld      e,a
+                add     hl,de
+                pop     de
+line_addr_row:
+                dec     e
+                ret     z
+                add     hl,bc
+                jr      line_addr_row
+
+; Copies LINLEN characters in the active page, 40 at a time (LINWRK's size)
+; Input    : HL - from, DE - to
+; Registers: All
+line_copy:
+                ld      a,(LINLEN)
+line_copy_part:
+                ld      bc,40
+                cp      c
+                jr      nc,line_copy_size
+                ld      c,a
+line_copy_size:
+                sub     c
+                push    af              ; the characters after this part
+                push    de
+                push    bc
+                ld      de,LINWRK
+                push    de
+                call    ldirmv_new      ; keeps HL
+                pop     de
+                pop     bc
+                ex      (sp),hl
+                push    bc
+                call    ldirvm_new      ; keeps HL too
+                pop     bc
+                add     hl,bc
+                ex      de,hl
+                pop     hl
+                add     hl,bc
+                pop     af
+                jr      nz,line_copy_part
                 ret
 
 ;-------------------------------------

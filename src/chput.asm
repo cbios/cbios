@@ -334,9 +334,12 @@ chput_esc_k:
 ; cursor's VRAM address. Also the function key line's span (fnk_span).
 chput_esc_k_fill:
                 ld      a,(LINLEN)
-                inc     a                       ; because CSRX is 1-based
                 ld      hl,CSRX
                 sub     (hl)
+                jr      nc,chput_esc_k_count
+                xor     a                       ; past the end: one cell
+chput_esc_k_count:
+                inc     a                       ; because CSRX is 1-based
                 ld      c,a
                 ld      b,0
                 ld      a,32

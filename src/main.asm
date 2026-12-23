@@ -3430,7 +3430,7 @@ calbas:
         IF MODEL_MSX != MODEL_MSX1
 ;--------------------------------
 ; $0168 EOL
-; Function : Deletes to the end of the line
+; Function : Deletes to the end of the line, at least one character
 ; Input    : H  - x-coordinate of cursor
 ;            L  - y-coordinate of cursor
 ; Registers: All
