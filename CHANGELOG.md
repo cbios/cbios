@@ -39,6 +39,7 @@ date.
 - CLS in SCREEN 5-7 used a wrong fill colour for some values of BAKCLR and left out the function key line
 - CHGCLR in the sub-ROM set wrong colours for values above 15
 - WRTVDP in the MSX2+ sub-ROM kept no copies of R#25-R#27
+- WRTVDP did not pass on a change of R#0's external video bit to R#9 and the AV control port
 
 ## [0.35] - 2026-12-20
 

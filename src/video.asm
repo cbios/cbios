@@ -55,13 +55,19 @@ wrtvdp_r1:                              ; VDP R#1 := A
 ; Function : write data in the VDP-register
 ; Input    : B  - data to write
 ;            C  - number of the register
-; Output   : RG0SAV(F3DF)-RG7SAV(F3E6)
+; Output   : RG0SAV(F3DF)-RG7SAV(F3E6), RG8SAV(FFE7)-RG23SAV(FFF6) and, with
+;            a V9958, RG25SAV(FFFA)-RG27SAV(FFFC)
 ; Registers: AF, BC
 ; C is kept. The VDP sees only the low bits of C, so a register number with
 ; bit 7 set (High Way Star writes $80-$87) still writes registers 0-7, but
 ; leaves RG0SAV-RG7SAV alone: on MSX1 B is stored at RG0SAV + C, past them;
 ; on MSX2 only registers below $80 have a copy in RAM.
 wrtvdp:
+        IF VDP != TMS99X8
+                ld      a,c
+                or      a
+                call    z,wrtvdp_extvid
+        ENDIF
                 di
                 ld      a,b
                 out     (VDP_ADDR),a
@@ -99,6 +105,38 @@ wrtvdp_sav:
 wrtvdp_nosav:
                 pop     hl
                 ret
+
+        IF VDP != TMS99X8
+; When bit 0 of R#0 (external video) becomes bit 0 of B and that is a change,
+; R#9 goes along (bit 4 the same, bit 5 clear), and so does the AV control
+; port (bit 7 set, bit 6 the inverse).
+; Registers: AF
+wrtvdp_extvid:
+                ld      a,(RG0SAV)
+                xor     b
+                rrca
+                ret     nc
+                push    bc
+                ld      a,(AVCSAV)
+                or      $C0
+                bit     0,b
+                jr      z,wrtvdp_extvid_av
+                and     $BF
+wrtvdp_extvid_av:
+                ld      (AVCSAV),a
+                out     ($F7),a
+                ld      a,(RG8SAV + 9 - 8)
+                and     $CF
+                bit     0,b
+                jr      z,wrtvdp_extvid_r9
+                or      $10
+wrtvdp_extvid_r9:
+                ld      b,a
+                ld      c,9
+                call    wrtvdp
+                pop     bc
+                ret
+        ENDIF
 
 ;--------------------------------
 ; $004A RDVRM
