@@ -385,8 +385,14 @@ ldir_tail:      ld      c,b             ; BC := 0
 ; Registers: All
         IF VDP != TMS99X8
         IF CALL_SUB = YES
-; CHGMOD, the INI calls and the SET calls: the sub-ROM's. Each db $01 (LD BC,nn)
-; skips the next LD L.
+; CHGMOD, the INI calls and the SET calls, and SCANR and SCANL in SCREEN 5-8:
+; the sub-ROM's. Each db $01 (LD BC,nn) skips the next LD L.
+scanr_sub:
+                ld      l,$C1
+                db      $01
+scanl_sub:
+                ld      l,$C5
+                db      $01
 chgmod:
                 ld      l,$D1
                 db      $01
@@ -2497,11 +2503,11 @@ pntini_atrbyt:
 ; Registers: AF, BC, DE, HL
 ; Remark   : The run is painted as NSETCX sets pixels; in SCREEN 3 always.
 ;            Nothing is painted or saved when the skip ends the call.
-;            Interrupts are on afterwards. SCREEN 5-8: not implemented.
+;            Interrupts are on afterwards. SCREEN 5-8: the sub-ROM's.
 scanr:
         IF VDP != TMS99X8
                 call    chknew
-                jr      nc,scanr_stub
+                jp      nc,scanr_sub
         ENDIF
                 ld      hl,0
 scanr_skip:
@@ -2580,18 +2586,6 @@ scan_last:
                 rra                     ; SCREEN 2: $01, SCREEN 3: $0F
                 ret
 
-        IF VDP != TMS99X8
-scanr_stub:
-                push    hl
-                push    af
-                ld      hl,scanr_text
-                call    print_debug
-                pop     af
-                pop     hl
-                ret
-scanr_text:     db      "SCANR",0
-        ENDIF
-
 ;--------------------------------
 ; $012F SCANL
 ; Function : PAINT's scan to the left along the graphics cursor's pixel row
@@ -2605,11 +2599,11 @@ scanr_text:     db      "SCANR",0
 ;            K the run length of the last SCANR (FILNAM+1), so that one
 ;            painted run reaches from the left border to the right one.
 ;            SCREEN 3: paints the HL blocks. Interrupts are on afterwards.
-;            SCREEN 5-8: not implemented.
+;            SCREEN 5-8: the sub-ROM's.
 scanl:
         IF VDP != TMS99X8
                 call    chknew
-                jr      nc,scanl_stub
+                jp      nc,scanl_sub
         ENDIF
                 ld      de,0
 scanl_count:
@@ -2648,17 +2642,6 @@ scanl_end:
                 ei
                 ret
 
-        IF VDP != TMS99X8
-scanl_stub:
-                push    hl
-                push    af
-                ld      hl,scanl_text
-                call    print_debug
-                pop     af
-                pop     hl
-                ret
-scanl_text:     db      "SCANL",0
-        ENDIF
         ENDIF                           ; not the sub-ROM
 
 ; vim:ts=8:expandtab:filetype=z8a:syntax=z8a:
