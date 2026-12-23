@@ -15,6 +15,7 @@ date.
 - SCANR and SCANL in the main ROM work in SCREEN 5-8
 - CLRTXT in the sub-ROM
 - DELLNO and INSLNO in the sub-ROM
+- PUTVRM in the sub-ROM
 
 ### Changed
 - cbios_disk.rom is zerobas tag cbios-disk-rom-9: on MSX2 and newer the clock chip gives the date and time; with one drive, PHYDIO, DSKIO and DSKFMT ask for the right disk, and an open file stays on its own disk

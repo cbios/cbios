@@ -318,6 +318,8 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 jp      inslno
 
 ; $0129 PUTVRM
+                ds      $0129 - $,$C9
+                jp      putvrm
 
 ; $012D WRTVDP Write to VDP register.
                 ds      $012D - $,$C9
@@ -1675,6 +1677,29 @@ line_addr_row:
                 ret     z
                 add     hl,bc
                 jr      line_addr_row
+
+;-------------------------------------
+; $0129 PUTVRM
+; Function : Writes a character to the text screen, in the active page
+; Input    : C - the character
+;            H - the column, L - the row, both from 1
+; Registers: AF, DE
+putvrm:
+                push    hl
+                push    bc
+                push    hl
+                call    line_addr
+                pop     de
+                ld      e,d
+                dec     e
+                ld      d,0
+                add     hl,de
+                call    nsetwr
+                pop     bc
+                pop     hl
+                ld      a,c
+                out     (VDP_DATA),a
+                ret
 
 ; Copies LINLEN characters in the active page, 40 at a time (LINWRK's size)
 ; Input    : HL - from, DE - to
