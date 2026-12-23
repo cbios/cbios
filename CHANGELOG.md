@@ -57,6 +57,8 @@ date.
 - After SCREEN 10-12 on MSX2+ the next screen mode was still shown in YJK colours, and it kept the horizontal scroll
 - The text modes loaded C-BIOS's own font instead of the one CGPNT points at
 - Drawing in SCREEN 10 used SCREEN 8's colours and damaged the picture around it
+- The VRAM calls that follow ACPAGE wrote once too often to the VDP when it was not 0 in SCREEN 0-4, which spoiled the caller's next register write
+- CLS on MSX2 always cleared page 0 in SCREEN 0-4, and did not set the border colour in SCREEN 2-4
 
 ## [0.35] - 2026-12-20
 

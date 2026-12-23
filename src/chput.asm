@@ -333,6 +333,11 @@ chput_esc_k:
 ; Blanks the cursor's row from the cursor to the end of the line; HL = the
 ; cursor's VRAM address. Also the function key line's span (fnk_span).
 chput_esc_k_fill:
+        IF VDP != TMS99X8
+                call    chput_esc_k_area
+                jp      filvrm
+chput_esc_k_area:
+        ENDIF
                 ld      a,(LINLEN)
                 ld      hl,CSRX
                 sub     (hl)
@@ -343,8 +348,12 @@ chput_esc_k_count:
                 ld      c,a
                 ld      b,0
                 ld      a,32
+        IF VDP = TMS99X8
                 call    curs2hl
                 jp      filvrm
+        ELSE
+                jp      curs2hl
+        ENDIF
                 
 ; -- Insert line
 chput_esc_ll:

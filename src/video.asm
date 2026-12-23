@@ -1137,6 +1137,7 @@ chknew:
                 cp      5
                 ret
 
+        IF VDP != TMS99X8
 ;--------------------------------
 ; 016Bh BIGFIL
 ; Fills VRAM with a fixed value.
@@ -1165,8 +1166,9 @@ bigfil_lp:
                 ei
                 ret
 
-        IF MODEL_MSX = MODEL_SUBROM
-; The sub-ROM's NSETRD and NSETWR: set the VRAM address to read or write
+;--------------------------------
+; 016Eh NSETRD, 0171h NSETWR
+; Set the VRAM address to read / to write, as SETRD and SETWRT do for 14 bits
 ; Input:   HL = VRAM address
 ;    (ACPAGE) = active VRAM page, in every mode
 ; Changes: AF
@@ -1185,37 +1187,40 @@ nset_high:
 ; Output : A = A13..A8, not sent yet; interrupts disabled
 nset_addr:
                 push    hl
+                ld      a,(ACPAGE)
+                or      a
+                jr      z,nset_send
                 push    de
                 ex      de,hl
-                ld      hl,(ACPAGE)     ; L = the page
+                ld      h,a
+                ld      l,0             ; 64K a page
                 ld      a,(SCRMOD)
                 cp      7
-                jr      nc,nset_64k
+                jr      nc,nset_add
+                srl     h
+                rr      l               ; 32K
                 cp      5
-                jr      nc,nset_32k
+                jr      nc,nset_add
+                srl     h
+                rr      l               ; 16K
                 or      a
-                jr      nz,nset_16k
+                jr      nz,nset_add
+                srl     h
+                rr      l               ; 8K: 80 columns
                 ld      a,(LINLEN)
                 cp      41
-                jr      c,nset_4k
-                jr      nset_8k
-nset_64k:
-                add     hl,hl
-nset_32k:
-                add     hl,hl
-nset_16k:
-                add     hl,hl
-nset_8k:
-                add     hl,hl
-nset_4k:
-                add     hl,hl
-                add     hl,hl
-                add     hl,hl
-                add     hl,hl           ; HL = the page's address / 256
+                jr      nc,nset_add
+                srl     h
+                rr      l               ; 4K
+nset_add:                               ; HL = the page's address / 256
                 ld      a,l
                 add     a,d
                 ld      d,a
                 rr      h               ; CF = A16
+                ex      de,hl
+                pop     de
+nset_send:                              ; CF, HL = the address
+                ld      a,h
                 rla
                 rla
                 rla
@@ -1224,82 +1229,12 @@ nset_4k:
                 out     (VDP_ADDR),a
                 ld      a,$8E
                 out     (VDP_ADDR),a    ; R#14
-                ld      a,e
-                out     (VDP_ADDR),a    ; A7..A0
-                ld      a,d
-                and     $3F
-                pop     de
-                pop     hl
-                ret
-
-        ELSE
-;--------------------------------
-; 016Eh NSETRD
-; Set VRAM address and read mode.
-; Like SETRD, but supports 128K of VRAM.
-; Input:   HL = VRAM address
-;    (ACPAGE) = active VRAM page
-; Changes: AF
-; Note: If an odd-numbered 32K page is active and HL >= $8000,
-;       16-bit wrap around occurs.
-nsetrd:
-                call    nset_addr
-                ld      a,h
-                and     $3F
-                out     (VDP_ADDR),a    ; A13..A8
-                ei
-                ret
-
-;--------------------------------
-; 0171h NSETWR
-; Set VRAM address and write mode.
-; Like SETWRT, but supports 128K of VRAM.
-; Input:   HL = VRAM address
-;    (ACPAGE) = active VRAM page
-; Changes: AF
-; Note: If an odd-numbered 32K page is active and HL >= $8000,
-;       16-bit wrap around occurs.
-nsetwr:
-                call    nset_addr
-                ld      a,h
-                and     $3F
-                or      $40
-                out     (VDP_ADDR),a    ; A13..A8
-                ei
-                ret
-
-nset_addr:
-                ld      a,(ACPAGE)
-                or      a
-                jr      z,nset_32k
-
-                ld      a,(SCRMOD)
-                cp      5
-                jp      c,setwrt
-                cp      7
-                ld      a,(ACPAGE)
-                jr      c,nset_32k      ; SCREEN5/6 -> 32K pages
-                add     a,a             ; SCREEN7/8 -> 64K pages
-nset_32k:       push    hl
-                and     $03             ; A  =  0   0   0   0   0   0   P1  P0
-                rrca
-                ld      l,a             ; L  =  P0  0   0   0   0   0   0   P1
-                and     $80             ; A  =  P0  0   0   0   0   0   0   0
-                xor     h               ; A  = A15 A14 A13 A12 A11 A10  A9  A8
-                rla                     ; CF = A15
-                rl      l               ; L  =  0   0   0   0   0   0   P1 A15
-                rla                     ; CF = A14
-                ld      a,l
-                rla                     ; A  =  0   0   0   0   0   P1 A15 A14
-                di
-                out     (VDP_ADDR),a    ; A16..A14
-                ld      a,$8E
-                out     (VDP_ADDR),a    ; R#14
-                pop     hl
                 ld      a,l
                 out     (VDP_ADDR),a    ; A7..A0
+                ld      a,h
+                and     $3F
+                pop     hl
                 ret
-        ENDIF
 
 ;--------------------------------
 ; 0174h NRDVRM
@@ -1328,11 +1263,10 @@ nwrvrm:
                 pop     af
                 out     (VDP_DATA),a
                 ret
+        ENDIF
 
 
-; VDP routines which only exist in sub rom, but are useful for C-BIOS internal
-; use as well:
-
+        IF MODEL_MSX = MODEL_SUBROM
 ;-------------------------------------
 ; $0131(sub) VDPSTA
 ; Read VDP status register.
@@ -1356,7 +1290,7 @@ vdpsta:
                 ei
                 pop     af
                 ret
-
+        ENDIF
 
 ;--------------------
 ;Initializes VDP routine
@@ -1381,7 +1315,11 @@ init_vdp:
                 ld      a,1
                 ld      (CSRY),a
                 ld      (CSRX),a
+        IF CALL_SUB = YES
+                call    cls
+        ELSE
                 call    cls_screen1
+        ENDIF
 
                 ld      a ,$00
                 ld      hl,$0800
@@ -1486,6 +1424,18 @@ init_font_rom:
 cls_z:
                 ret     nz
 cls:
+        IF CALL_SUB = YES
+                push    hl
+                push    ix
+                ld      ix,$0115        ; CLS in the sub-ROM
+                call    extrom
+                pop     ix
+                ld      a,(SCRMOD)
+                cp      2
+                call    c,fnksb         ; SCREEN 0, 1: the function key line
+                pop     hl
+                ret
+        ELSE
                 ld      a,(SCRMOD)
         IF VDP = TMS99X8
                 cp      4
@@ -1607,26 +1557,6 @@ cls_512:
                 ld      hl,512
                 jr      cls_bitmap
 
-        IF VDP = V9958
-; SCREEN 10 is SCREEN 8 with YJK and YAE set in R#25 and bit 5 of MODE clear. A
-; pixel with bit 3 set has a palette colour in its high four bits, else it is a
-; YJK pixel. The low three bits of both are part of the YJK colour of the four
-; pixels they are in, so drawing keeps them.
-; Output   : Z in SCREEN 10
-; Registers: AF
-yae_check:
-                ld      a,(SCRMOD)
-                cp      8
-                ret     nz
-                ld      a,(RG25SAV)
-                cpl
-                and     $18
-                ret     nz
-                ld      a,(MODE)
-                and     $20
-                ret
-        ENDIF
-
 cls_screen5:
                 call    cls_double
                 jr      cls_256
@@ -1701,6 +1631,27 @@ wait_ce:
                 jr      c,wait_ce
                 ret
 
+        ENDIF
+        ENDIF
+
+        IF VDP = V9958
+; SCREEN 10 is SCREEN 8 with YJK and YAE set in R#25 and bit 5 of MODE clear. A
+; pixel with bit 3 set has a palette colour in its high four bits, else it is a
+; YJK pixel. The low three bits of both are part of the YJK colour of the four
+; pixels they are in, so drawing keeps them.
+; Output   : Z in SCREEN 10
+; Registers: AF
+yae_check:
+                ld      a,(SCRMOD)
+                cp      8
+                ret     nz
+                ld      a,(RG25SAV)
+                cpl
+                and     $18
+                ret     nz
+                ld      a,(MODE)
+                and     $20
+                ret
         ENDIF
 
 ; $0105 GETPAT
