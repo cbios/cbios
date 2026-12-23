@@ -2586,11 +2586,14 @@ snsmat:
 ;            C  = media ID of the disk
 ;            DE = begin sector
 ;            HL = begin address in memory
-; Changes:   all
+; Changes:   all but HL
 ; Remark:    Before the call is called, the Z-flag must be reset, and the
 ;            execution address which was in HL must be at the last stack address
+;            HL is kept: the disk ROM's DSKIO may change it.
 phydio:
+                push    hl
                 call    H_PHYD
+                pop     hl
                 ret
 
 ;--------------------------------

@@ -11,6 +11,7 @@ date.
 ### Fixed
 - The start-up's RAM search left $F0 in the first byte of every RAM page; a disk's boot loader that ran through empty RAM reset the machine
 - GTPAD could give a wrong touch pad position when the pen was lifted during the read; the read is also faster
+- PHYDIO returned HL changed after a disk access
 
 ## [0.35] - 2026-12-20
 
