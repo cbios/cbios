@@ -618,15 +618,11 @@ initxt:
                 ; Update VDP regs and VRAM.
                 call    chgclr
                 call    settxt
+                call    cls             ; and the function key line
         IF COMPILE_FONT != NO
-                call    init_font
+                call    init_font       ; stays whole if tables overlap
         ENDIF
-                call    cls_screen0
-; INITXT and INIT32 on MSX1: after the mode is set up, the function key line
-; is drawn when it is on.
-init_text_finish:
-                call    chgmod_finish
-                jp      fnksb
+                jp      chgmod_finish
 
 ;--------------------------------
 ; $006F INIT32
@@ -657,17 +653,16 @@ init32:
                 ld      hl,(T32ATR)
                 ld      (ATRBAS),hl
 
-        IF COMPILE_FONT != NO
-                call    init_font
-        ENDIF
-
                 ld      a,(LINL32)
                 ld      (LINLEN),a
 
                 call    sett32
-                call    cls_screen1     ; MSX1: the names, then the sprites
+                call    cls             ; and the function key line
+        IF COMPILE_FONT != NO
+                call    init_font
+        ENDIF
                 call    clrspr_attr_spritemode1
-                jp      init_text_finish
+                jp      chgmod_finish
 
 ;--------------------------------
 ; $0072 INIGRP
