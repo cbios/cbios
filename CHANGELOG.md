@@ -14,7 +14,7 @@ date.
 - DOGRPH in the sub-ROM draws a line; SCALXY there scales SCREEN 2 and 4
 
 ### Changed
-- cbios_disk.rom is zerobas tag cbios-disk-rom-8: on MSX2 and newer the clock chip gives the date and time; with one drive, PHYDIO, DSKIO and DSKFMT ask for the right disk, and an open file stays on its own disk
+- cbios_disk.rom is zerobas tag cbios-disk-rom-9: on MSX2 and newer the clock chip gives the date and time; with one drive, PHYDIO, DSKIO and DSKFMT ask for the right disk, and an open file stays on its own disk
 - The "No cartridge found." screen says that C-BIOS starts disks too when there is a disk drive
 
 ### Fixed
@@ -25,6 +25,8 @@ date.
 - ISFLIO did not call its hook H.ISFL
 - The MSX2 and MSX2+ start-up logo overwrote the RAM at $C000-$EA7F, which a program may keep across a reset
 - A _DISK machine without a disk crashed after MSX-DOS's date question; it shows "No cartridge found." now
+- The disk ROM could hang the machine at start-up when a timer interrupt came while it wrote its timer hook
+- With Microsoft's BASIC, OPEN and SAVE on the C-BIOS_Disk extension took file names that a disk ROM refuses, such as A+B
 - SCANR and SCANL in the sub-ROM did nothing in SCREEN 5-8 and scanned SCREEN 2 and 4 in the wrong unit
 - REDCLK and WRTCLK could read or write the wrong block of the clock chip
 - NVBXLN drew a wrong box unless the corners came in top-left, bottom-right order

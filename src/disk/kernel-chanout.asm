@@ -376,7 +376,7 @@ msn_open:
                 ld      hl,FILNAM
                 ld      de,DISK_FCB_NAME
                 call    ldir_11
-                call    msn_nowild          ; a wildcard is Bad file name, in every mode
+                call    msn_nowild          ; a wildcard or a malformed name is Bad file name, in every mode
                 ; A file open under another number is 54 in every mode, two INPUTs too (the VG-8020 + NMS 1200).
                 ; Before this block is marked open, so its row's old name is not looked at.
                 call    hkk_open_check      ; CF = an open file has the name

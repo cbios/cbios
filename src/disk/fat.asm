@@ -903,6 +903,29 @@ fbf_bad:
                 ld      a, 56               ; Bad file name
 fbf_raise:
                 jp      hk_err_exit
+; msn_nowild -- 56, Bad file name, when the name in DISK_FCB_NAME has a `?` or `*`, a character that is not allowed,
+; or a blank before another character of its field, as the VG-8020 + NMS 1200 answers OPEN (every mode), SAVE,
+; LOAD, BSAVE and BLOAD of such a name. MS-BASIC's own parse leaves all of them in FILNAM.
+; Evidence: evidence/AE_fix3_before.out; probes/disk/foreignbasic_acceptance.py (names).
+msn_nowild:
+                ld      hl, DISK_FCB_NAME
+                ld      b, 8
+                call    mnw_field
+                ld      b, 3
+mnw_field:
+                ld      c, b                ; no blank before the first one
+mnw_lp:
+                ld      a, (hl)
+                call    f83_char
+                jr      c, fbf_bad
+                cp      '?'
+                jr      z, fbf_bad
+                cp      '*'
+                jr      z, fbf_bad
+                ld      c, a
+                inc     hl
+                djnz    mnw_lp
+                ret
 ; fb_fstr -- fb_fname's first half (FILES parses the name its own way): FRMEVL / FRESTR at HL, the string
 ; copied to SECTOR_BUF and closed with a `"`. out HL = SECTOR_BUF, DE = the text past the expression.
 fb_fstr:
@@ -962,7 +985,7 @@ fb_parse:
                 ld      (DISK_FCB_NAME - 1), a
 ; fb_83 -- build_83_name (basic/fcbname-body.inc): HL = the name, `"`- or NUL-ended -> DISK_FCB_NAME,
 ; 11 bytes, blank-padded, the typed case kept; `*` fills its field with `?`; an illegal character (bn_badchars in
-; fcbname-body.inc) or a second `.` is CF; a name full at 8 goes on into the extension; an extension full at 3
+; fcbname-body.inc), a blank before another character of its field, or a second `.` is CF; a name full at 8 goes on into the extension; an extension full at 3
 ; swallows the rest; an empty name is CF.
 fb_83:
                 ld      de, DISK_FCB_NAME
@@ -974,57 +997,24 @@ f83_fill:
                 inc     de
                 djnz    f83_fill
                 pop     de
-                ld      b, 8
-f83_name:
-                call    f83_end
-                jr      z, f83_done
-                cp      '.'
-                jr      z, f83_ext
-                cp      '*'
-                jr      z, f83_nstar
-                call    f83_chk
-                ret     c
-                inc     b
-                dec     b
-                jr      z, f83_extpos       ; the name is full: the extension, positionally
-                ld      (de), a
-                inc     de
+                ld      bc, $0800           ; 8 places; C = 0, no character before
+                call    f83_fld
+f83_dots:
+                cp      '.'                 ; `A..B` is A.B
+                jr      nz, f83_ext
                 inc     hl
-                dec     b
-                jr      f83_name
-f83_nstar:
-                call    f83_star
-f83_nskip:
-                inc     hl
-                call    f83_end
-                jr      z, f83_done
-                cp      '.'
-                jr      nz, f83_nskip
+                ld      a, (hl)
+                jr      f83_dots
 f83_ext:
-                inc     hl
-f83_extpos:
                 ld      de, DISK_FCB_NAME + 8
-                ld      b, 3
-f83_eloop:
+                ld      bc, $0300
+                call    f83_fld
                 inc     b
                 dec     b
                 jr      z, f83_skip         ; full: swallow the rest
-                call    f83_end
-                jr      z, f83_done
                 cp      '.'
                 scf
                 ret     z                   ; a second `.` while filling
-                cp      '*'
-                jr      z, f83_estar
-                call    f83_chk
-                ret     c
-                ld      (de), a
-                inc     de
-                inc     hl
-                dec     b
-                jr      f83_eloop
-f83_estar:
-                call    f83_star
 f83_skip:
                 call    f83_end
                 jr      z, f83_done
@@ -1036,16 +1026,45 @@ f83_done:
                 ret     nz                  ; a name: CF clear
                 scf                         ; empty
                 ret
-; f83_star -- DE[0..B) := '?'.
-f83_star:
+; f83_fld -- one field of the name: HL -> DE, at most B characters, C = the character before. Ends at the closing
+; mark, at a `.` or when the field is full, HL and A on the character it ends at. A blank stands only at a field's
+; end. A `*` fills the field with `?` and skips up to a `.`; B = 1 when that `.` follows at once, which the
+; extension refuses like a second one (`A.*.C`). An illegal character leaves fb_83 with CF.
+f83_fld:
+                call    f83_end
+                ret     z
+                cp      '.'
+                ret     z
                 inc     b
                 dec     b
                 ret     z
+                call    f83_char
+                jr      c, f83_rej
+                cp      '*'
+                jr      z, f83_star
+                ld      (de), a
+                ld      c, a
+                inc     de
+                inc     hl
+                dec     b
+                jr      f83_fld
+f83_star:
                 ld      a, '?'
 f83_sfill:
                 ld      (de), a
                 inc     de
                 djnz    f83_sfill
+                inc     b
+f83_sskip:
+                inc     hl
+                call    f83_end
+                ret     z
+                cp      '.'
+                ret     z
+                ld      b, 0
+                jr      f83_sskip
+f83_rej:
+                pop     de                  ; CF is f83_char's
                 ret
 ; ms_dget -- H.DGET, GET / PUT. Contract: disk/docs/hooks/H.DGET.md. The verb in C is kept in GP_FLAGS until
 ; the transfer. `,n` is read with FRMEVL, then rnd_parse's domain; none is the next record, LOC + 1; record 0
@@ -1119,33 +1138,6 @@ dta_from_dos:
                 ld      hl, (DOS_DTAPTR)
                 ld      (BDOS_DTA), hl
                 ret
-; --- fdc_di_save / fdc_io_done: bracket a sector op with a DI..(EI) guard ---
-; The WD2793 data transfer is a tight DRQ poll: a foreign interrupt (the 50 Hz
-; VDP IRQ, live once MSX-DOS / COMMAND.COM run with EI) preempting the loop drops
-; an FDC byte -> LOST DATA, an endless restore-retry livelock. fdc_di_save
-; records the caller's IFF2 then masks; fdc_io_done restores it on every exit,
-; leaving the result (A = error code, Cy, HL) untouched. (`ld a,i` puts IFF2 in
-; P/V; the entry clobbers A, but fdc_read_phys/fdc_write_phys take no A input.)
-; On an NMOS Z80 (and openMSX) an interrupt accepted during `ld a,i` makes P/V
-; read 0 although interrupts were on; recording that would leave the CPU masked
-; for every later sector. A wrong read is only ever a false 0, and by the second
-; read the handler has returned with EI, so a 1 from either is the truth. The
-; last read's flags survive the `di` and the `ld a,0`.
-; Evidence: disk/docs/overview/hardware-and-driver.md.
-fdc_di_save:
-                ld      a, i            ; P/V = IFF2 (interrupts enabled?)
-                jp      pe, fdc_dis_x   ; PE -> IFF2 was set
-                ld      a, i            ; a false 0 is possible: ask again
-fdc_dis_x:
-                di
-                ld      a, 0            ; (no flags touched)
-                jp      po, fdc_dis_st  ; PO -> masked: remember 0
-                inc     a               ; enabled: remember 1
-fdc_dis_st:
-                ld      (FDC_IFF), a
-                ret
-
-
 ; lsec_chs: logical sector HL -> CHS
 ;   in:  HL = logical sector
 ;   out: C = sector (1..), D = track, E = side

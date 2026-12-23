@@ -11,8 +11,8 @@
 ; from a disassembly or byte-copy of any reference ROM.
 
 zb_frcsng equ 02FB2H
-pu_deref_body equ 02C1EH
-subrom_call equ 03C82H
+pu_deref_body equ 02C2AH
+subrom_call equ 03C7FH
 ZB_HOST equ 0FD09H   ; (2 B) ZB_HOST_SIG while zerobas BASIC hosts the disk ROM: slot 0's own SLTWRK
 ZB_HOST_SIG equ 0425AH   ; NOT-A-CELL: "ZB", little-endian
 ENDFLAG equ 0F6FFH   ; 1 = END/STOP reached, stop the run (1 B)
@@ -35,7 +35,6 @@ TXTBASE equ 08001H   ; text base (oracle: TXTTAB value after boot)
 TXTTAB equ 0F676H   ; sysvar: pointer to the BASIC text base
 TXTMAX equ 0E595H   ; NOT-A-CELL: the text ceiling (= the workspace floor)
 TXTMAX_NODISK equ 0F380H   ; NOT-A-CELL: the diskless build's text ceiling
-PRGEND equ 0FC96H   ; addr of the $0000 end-of-program marker (2 bytes)
 DSV_PTR equ 0EFE6H   ; DISK-ONLY: SAVE: current source byte pointer (2)
 DSV_END equ 0EFE8H   ; DISK-ONLY: SAVE/BSAVE: last source byte addr, inclusive (2)
 DISKSLOT_OK equ 0FB21H   ; nonzero = DISKSLOT valid (1 B; the disk ROM's drive count once INIT ran)
@@ -83,25 +82,24 @@ SUBROM_IDX_FORMAT equ 0000AH   ; format_tenant (sub/format.asm): CALL FORMAT's s
 fname_expr equ 06D20H
 pdfcb_resume equ 06D19H
 parse_disk_fcb equ 0668FH
-eval equ 049B2H
-fch_check equ 06F78H
+eval equ 049ACH
+fch_check equ 06F69H
 fch_mode_class equ 06C25H
-tgt_store_desc equ 05A87H
-req_letter equ 040F5H
+tgt_store_desc equ 05B33H
+req_letter equ 040F8H
 var_str_type equ 04651H
 tgt_parse equ 0468CH
 tgt_desc equ 04774H
-skip_eq equ 04265H
-req_operand equ 04138H
-str_eval equ 049DCH
-type_mismatch_error equ 0428DH
-stmt_error equ 04282H
-fch_ctx_addr equ 06F08H
+skip_eq equ 0425DH
+req_operand equ 0413BH
+str_eval equ 049D6H
+type_mismatch_error equ 0428FH
+stmt_error equ 04284H
 disk_error equ 07444H
-read_line equ 04500H
+read_line equ 04510H
 chget_getbyte equ 06E8EH
-fch_close_all equ 06FC8H
-eval_int16_checked equ 04478H
-eval_byte_arg equ 04489H
-skip_comma equ 04144H
-raise_error equ 04291H
+fch_close_all equ 06FB9H
+eval_int16_checked equ 04488H
+eval_byte_arg equ 04499H
+skip_comma equ 04147H
+raise_error equ 04293H

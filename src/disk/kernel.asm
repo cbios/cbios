@@ -125,13 +125,6 @@ boot_rd:
                 ret     z
                 or      $FF             ; neither: NZ, NC
                 ret
-; hkd_num -- FRMQNT ($542F, through CALBAS) at HL: the value as an integer in DE (-32768..65535, a fraction
-; truncated; Overflow past it, Type mismatch for a string), HL past the expression. DSKI$ / DSKO$ convert both
-; arguments this way on the CF-3300: 7.9 reads sector 7, 1E4 and 40000 are sectors, 70000 is Overflow.
-; Evidence: evidence/dskiarg/ref.out.
-hkd_num:
-                ld      ix, $542F
-                jp      hkd_calbas
 ; setrnd_body: BDOS $24 SETRND ($50C8's body; $F37D's through bb_setrnd). Measured as a black box on three disk systems
 ; (the CF-3300, the VG-8020 + NMS 1200, the NMS 8250 (MSX2)) through $F37D and, on the CF-3300, through MSX-DOS's $0005 too:
 ; RR := 1 + (RS >> 1) x 65536: r0 = 1, r1 = 0, r2..r3 = RS / 2 (only RS's low byte counts, r3 = 0), whatever EX (+12),
@@ -825,7 +818,13 @@ hkf_io:
                 ld      (FILES_HIT),a       ; hkn_done raises the pending disk code
                 ret
 
-
+; hkd_num -- FRMQNT ($542F, through CALBAS) at HL: the value as an integer in DE (-32768..65535, a fraction
+; truncated; Overflow past it, Type mismatch for a string), HL past the expression. DSKI$ / DSKO$ convert both
+; arguments this way on the CF-3300: 7.9 reads sector 7, 1E4 and 40000 are sectors, 70000 is Overflow.
+; Evidence: evidence/dskiarg/ref.out.
+hkd_num:
+                ld      ix, $542F
+                jp      hkd_calbas
                 ds      $509F - $, $00  ; pinned: DSKRST entry
 ; BDOS $0D DSKRST: the DTA cells := $0080, then the warm start's $50A9, as the CF-3300 (its DSKRST enters $50A9
 ; with the same return address and HL = $0080; evidence/AE_dskrst50.out).

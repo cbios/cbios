@@ -352,22 +352,6 @@ setdta_cache_body:                          ; $F23D := DE (runtime DTA pointer; 
 dpp_set:
                 ld      (DOS_DTAPTR), de    ; the fill goes to the scratch
                 ret
-; msn_nowild -- HL = past the 11-byte name just copied: a `?` or `*` in it is 56, Bad file name, as the
-; VG-8020 + NMS 1200 answers OPEN (every mode), SAVE, LOAD, BSAVE and BLOAD of such a name. MS-BASIC's own parse
-; leaves both characters in FILNAM, and an open must not make or match a file by them.
-; Evidence: evidence/AE_fix3_before.out.
-msn_nowild:
-                ld      b,11
-mnw_lp:
-                dec     hl
-                ld      a,(hl)
-                cp      '?'
-                jr      z,mnw_bad
-                cp      '*'
-mnw_bad:
-                jp      z,fbf_bad
-                djnz    mnw_lp
-                ret
 ; --- MSX-DOS-1 kernel CONOUT entry: $5454 ($4000 + $1454; a3 §8.38) ---------
 ; The relocated kernel calls $5454 to emit its sign-on banner one character at a time. It is the disk
 ; ROM's CONOUT: output the char in A via the BIOS CHPUT path ($00A2, through a genuine inter-slot call),
@@ -392,6 +376,31 @@ clk_wr_a:
                 out     (CLK_REG), a
                 pop     af
                 out     (CLK_DATA), a
+                ret
+; --- fdc_di_save / fdc_io_done: bracket a sector op with a DI..(EI) guard ---
+; The WD2793 data transfer is a tight DRQ poll: a foreign interrupt (the 50 Hz
+; VDP IRQ, live once MSX-DOS / COMMAND.COM run with EI) preempting the loop drops
+; an FDC byte -> LOST DATA, an endless restore-retry livelock. fdc_di_save
+; records the caller's IFF2 then masks; fdc_io_done restores it on every exit,
+; leaving the result (A = error code, Cy, HL) untouched. (`ld a,i` puts IFF2 in
+; P/V; the entry clobbers A, but fdc_read_phys/fdc_write_phys take no A input.)
+; On an NMOS Z80 (and openMSX) an interrupt accepted during `ld a,i` makes P/V
+; read 0 although interrupts were on; recording that would leave the CPU masked
+; for every later sector. A wrong read is only ever a false 0, and by the second
+; read the handler has returned with EI, so a 1 from either is the truth. The
+; last read's flags survive the `di` and the `ld a,0`.
+; Evidence: disk/docs/overview/hardware-and-driver.md.
+fdc_di_save:
+                ld      a, i            ; P/V = IFF2 (interrupts enabled?)
+                jp      pe, fdc_dis_x   ; PE -> IFF2 was set
+                ld      a, i            ; a false 0 is possible: ask again
+fdc_dis_x:
+                di
+                ld      a, 0            ; (no flags touched)
+                jp      po, fdc_dis_st  ; PO -> masked: remember 0
+                inc     a               ; enabled: remember 1
+fdc_dis_st:
+                ld      (FDC_IFF), a
                 ret
                 ds      $53A7 - $, $00  ; entry at $53A7
 k_53A7:

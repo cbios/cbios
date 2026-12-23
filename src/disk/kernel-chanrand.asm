@@ -272,6 +272,18 @@ clk_put:
                 ld      a, d
                 call    clk_wr2
                 jp      clk_run
+; f83_char -- may the character A = (HL) follow C in a field of a name? Cy = no: f83_chk refuses it, or C is a
+; blank and A is not. A, BC, DE, HL kept.
+f83_char:
+                call    f83_chk
+                ret     c
+                cp      ' '
+                ret     z                   ; NC
+                ld      a, c
+                sub     ' '
+                sub     1                   ; Cy = C is a blank
+                ld      a, (hl)
+                ret
                 ds      $5C11 - $, $00
 ; k_5C11 -- a CF-3300 disk-kernel address that software calls: ROBOCOP.DSK's boot code CALSLTs $5C11
 ; (IY $87) with A $F1, BC 0, DE $8780, HL $8680. There it returns with no effect our own calls

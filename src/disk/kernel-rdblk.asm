@@ -527,8 +527,8 @@ dsb_nl:
                 scf
                 ret
 
-; The conversion and verb hooks, each one of the 35 slots the CF-3300's disk ROM claims (black box)
-; and each named in the MSX2 TH table. A row is the cell's index in the hook area (one byte; every cell here is an MSX hook,
+; The conversion and verb hooks, those the CF-3300's disk ROM claims (black box),
+; each named in the MSX2 TH table. A row is the cell's index in the hook area (one byte; every cell here is an MSX hook,
 ; 5 B apart, $FDEF..$FFAC) and the handler. tools/check_dead_code.py reads the `hookrow` lines.
 ; Evidence: disk/docs/overview/basic-hooks.md.
 HOOK_LO         equ     H_TIMI              ; the lowest cell in the table

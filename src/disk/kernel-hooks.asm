@@ -150,7 +150,6 @@ ibh_lp:
                 ld      a, (hl)             ; the hook cell's index ((cell - HOOK_LO) / 5)
                 inc     a
                 ret     z                   ; $FF terminates the table
-                dec     a
                 inc     hl
                 ld      e, (hl)             ; ...and ITS OWN handler: the table is
                 inc     hl                  ; pairs, because MKS$/MKD$ answer with a
@@ -164,9 +163,11 @@ ibh_lp:
                 add     hl, hl
                 add     hl, hl
                 add     hl, bc              ; x 5: the MSX hooks are 5 B apart
-                ld      bc, HOOK_LO
+                ld      bc, HOOK_LO - 5     ; (A was the index + 1)
                 add     hl, bc              ; HL = the hook cell
-                call    install_hook
+                di                          ; H.TIMI is one of them: an interrupt that found its stub half
+                call    install_hook        ; written would call an address made of the old bytes
+                ei
                 pop     hl
                 jr      ibh_lp
 ; sw_put -- our SLTWRK page-1 entry := DE (A = our slot byte, F000SSPP). The decline at N > NMAX
