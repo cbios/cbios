@@ -307,8 +307,7 @@ MODEL_MSX:      equ     MODEL_SUBROM
 
 ; $0115 CLS
                 ds      $0115 - $,$C9
-                ei
-                jp      cls
+                jp      cls_sub
 
 ; $0119 CLRTXT
                 ds      $0119 - $,$C9
@@ -1241,6 +1240,33 @@ nvbxfl:
                 ld      (GXPOS),bc
                 ld      (GYPOS),de
                 jp      wait_ce
+
+;-------------------------------------
+; $0115 CLS
+; Function : Clears the screen of the mode in SCRMOD; in SCREEN 0 and 1 also
+;            draws the function key line if it is on
+; Input    : BAKCLR
+; Registers: All
+; Remark   : In SCREEN 0 and 1 without the key line the interrupt state stays
+;            as it was; else interrupts are on afterwards.
+cls_sub:
+                ld      a,i             ; P/V: interrupts on
+                jp      pe,cls_sub_clear
+                ld      a,i             ; again: an NMOS Z80 reads P/V 0 when
+cls_sub_clear:                          ; an interrupt comes during LD A,I
+                push    af
+                call    cls
+                pop     bc
+                ld      a,(SCRMOD)
+                cp      2
+                ret     nc
+                ld      a,(CNSDFG)
+                or      a
+                jp      nz,dspfnk
+                bit     2,c             ; P/V as it was
+                ret     nz
+                di
+                ret
 
 ;-------------------------------------
 ; $0119 CLRTXT

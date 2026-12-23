@@ -1877,10 +1877,13 @@ cls:
                 ld      a,(SCRMOD)
         IF VDP = TMS99X8
                 cp      4
+                ret     nc                      ; Out of range?
         ELSE
                 cp      9
+                jr      c,cls_mode
+                ld      a,5                     ; above SCREEN 8: as SCREEN 5
+cls_mode:
         ENDIF
-                ret     nc                      ; Out of range?
                 push    hl
                 ld      hl,cls_table
                 call    jump_table
@@ -1962,50 +1965,37 @@ cls_screen3:
                 jp      filvrm
 
         IF VDP != TMS99X8
-cls_screen5:
+; A = BAKCLR OR BAKCLR with its nibbles exchanged, all 8 bits
+; Registers: AF, B
+cls_double:
                 ld      a,(BAKCLR)
-                and     15
                 ld      b,a
-                rlca
-                rlca
-                rlca
-                rlca
+                rrca
+                rrca
+                rrca
+                rrca
                 or      b
-
-                ld      hl,256
-                jr      cls_bitmap
+                ret
 
 cls_screen6:
-                ld      a,(BAKCLR)
-                and     3
-                ld      b,a
+                call    cls_double
+                ld      b,a             ; that OR itself turned by one pixel
                 rlca
                 rlca
                 or      b
-                rlca
-                rlca
-                rlca
-                rlca
-                or      b
-
-                ld      hl,512
-                jr      cls_bitmap
-
+                jr      cls_512
 cls_screen7:
-                ld      a,(BAKCLR)
-                and     15
-                ld      b,a
-                rlca
-                rlca
-                rlca
-                rlca
-                or      b
-
+                call    cls_double
+cls_512:
                 ld      hl,512
                 jr      cls_bitmap
 
+cls_screen5:
+                call    cls_double
+                jr      cls_256
 cls_screen8:
                 ld      a,(BAKCLR)
+cls_256:
                 ld      hl,256
 
 cls_bitmap:

@@ -34,6 +34,7 @@ date.
 - BLTMV lost the last byte of a block
 - BLTVM shifted the rows of a block that crosses the edge of the screen
 - GRPPRT in SCREEN 5-8 drew control codes as characters and never wrapped at the right edge
+- CLS in SCREEN 5-7 used a wrong fill colour for some values of BAKCLR and left out the function key line
 
 ## [0.35] - 2026-12-20
 
