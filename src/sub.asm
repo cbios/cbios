@@ -138,7 +138,7 @@ MODEL_MSX:      equ     MODEL_SUBROM
 ; $008D SCALXY
                 ds      $008D - $,$C9
                 ei
-                jp      scalxy
+                jp      scalxy_sub
 
 ; $0091 MAPXYC
                 ds      $0091 - $,$C9
@@ -466,23 +466,127 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 include "video.asm"
 
 ;-------------------------------------
-; $0085h DOGRPH
-; Function:  Draws a line
-; Input:     BC, HL are start coordinates
-;            GXPOS, GYPOS are end-coordinates
-;            ATRBYT for attribute
-;            LOGOPR for logical operator
+; $0085 DOGRPH
+; Function : Draws a line from (BC,DE) to (GXPOS,GYPOS)
+; Input    : BC, DE       - X and Y of one end
+;            GXPOS, GYPOS - X and Y of the other end
+;            ATRBYT       - colour
+;            LOGOPR       - logical operation (the low four bits)
+; Output   : A - the command byte
 ; Registers: AF
-; NOTE: this implementation is still a stub!
+; Remark   : Both ends are first clipped by SCALXY. The line runs down; with
+;            equal Ys it starts at (GXPOS,GYPOS). Returns while the VDP draws.
 dogrph:
                 push    hl
-                push    af
-                ld      hl,dogrph_text
-                call    print_debug
-                pop     af
+                push    de
+                push    bc
+                call    scalxy_sub
+                push    bc              ; X of the one end
+                push    de              ; its Y
+                ld      bc,(GXPOS)
+                ld      de,(GYPOS)
+                call    scalxy_sub      ; BC, E = the other end
+                pop     hl
+                ld      a,l
+                pop     hl              ; HL, A = the one end
+                cp      e
+                jr      c,dogrph_start
+                ld      d,a             ; not above the other: swap them
+                ld      a,e
+                ld      e,d
+                push    hl
+                ld      h,b
+                ld      l,c
+                pop     bc
+dogrph_start:                           ; from (HL,A) down to (BC,E)
+                ld      d,a
+                ld      a,e
+                sub     d
+                ld      e,a             ; E = the Y distance
+                push    hl
+                and     a
+                sbc     hl,bc
+                ld      a,0             ; ARG: to the right
+                jr      z,dogrph_major
+                ld      a,4             ; ARG: DIX, to the left
+                jr      nc,dogrph_major
+                xor     a               ; to the right: HL := -HL
+                sub     l
+                ld      l,a
+                sbc     a,a
+                sub     h
+                ld      h,a
+                xor     a
+dogrph_major:                           ; HL = the X distance
+                ld      b,a
+                inc     h
+                dec     h
+                jr      nz,dogrph_draw
+                ld      a,e
+                cp      l
+                jr      c,dogrph_draw
+                ld      e,l             ; Y is the longer, or as long
+                ld      l,a
+                inc     b               ; ARG: MAJ
+dogrph_draw:                            ; HL = the long side, E = the short
+                call    wait_ce
+                di
+                ld      a,36
+                out     (VDP_ADDR),a
+                ld      a,$80 + 17
+                out     (VDP_ADDR),a
+                ld      c,VDP_REGS      ; R#36 and up
+                ex      (sp),hl
+                out     (c),l           ; DX
+                out     (c),h
+                out     (c),d           ; DY
+                ld      a,(ACPAGE)
+                out     (c),a
+                pop     hl
+                out     (c),l           ; NX
+                out     (c),h
+                out     (c),e           ; NY
+                xor     a
+                out     (c),a
+                ld      a,(ATRBYT)
+                out     (c),a           ; CLR
+                out     (c),b           ; ARG
+                ld      a,(LOGOPR)
+                and     $0F
+                or      $70             ; LINE
+                out     (c),a
+                ei
+                pop     bc
+                pop     de
                 pop     hl
                 ret
-dogrph_text:    db      "DOGRPH",0
+
+;-------------------------------------
+; $008D SCALXY
+; Function : Clips a coordinate to the screen, as SCALXY in the main ROM, but
+;            SCREEN 2 and 4 are scaled to the multicolour grid as SCREEN 3 is
+; Input    : BC - X, DE - Y
+; Output   : BC, DE - clipped; A = $80 and C-flag set if nothing was clipped,
+;            else A = 0 and C-flag clear
+; Registers: AF, BC, DE
+scalxy_sub:
+                call    scalxy
+                push    af
+                ld      a,(SCRMOD)
+                sub     2
+                and     $FD
+                jr      z,scalxy_sub_div        ; SCREEN 2 or 4
+                pop     af
+                ret
+scalxy_sub_div:
+                pop     af
+                rlca                    ; the shifts leave S, Z and P/V
+                srl     c
+                srl     c
+                srl     e
+                srl     e
+                rrca
+                ret
 
 ;------------------------------
 ; $0089 GRPPRT
