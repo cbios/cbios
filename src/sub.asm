@@ -688,41 +688,46 @@ grpsub_y:
 
 ; Draws the first B lines of the pattern in PATWRK.
 ; Registers: AF, BC, DE, HL, AF'
-; Remark   : At the right edge the VDP goes on with the next line while the
+; Remark   : The VDP takes a dot sooner than the loop comes back.
+;            At the right edge the VDP goes on with the next line while the
 ;            pattern's own line is not finished, so a clipped character's
 ;            lines run into each other.
 grpsub_draw:
-                ld      hl,PATWRK
-                ld      d,(hl)
-                call    grpsub_dot
+                ld      de,PATWRK
+                ld      hl,(FORCLR)     ; L = FORCLR, H = BAKCLR
+                ld      a,(de)
+                rlca
+                ld      a,l
+                jr      c,grpsub_first
+                ld      a,h
+grpsub_first:
                 ld      (ATRBYT),a      ; the first pixel goes with the command
                 call    grpsub_lmmc
                 di
                 ld      a,$80 + 44
                 call    scan_r17
                 ei
-                ld      e,8
+                ld      a,(de)
+                scf
+                adc     a,a
                 jr      grpsub_sent
 grpsub_row:
-                ld      d,(hl)
-                ld      e,8
+                ld      a,(de)
+                scf                     ; the 1 behind the pattern line ends it
+                adc     a,a
 grpsub_pixel:
-                call    grpsub_dot
+                ld      c,a
+                ld      a,l
+                jr      c,grpsub_out
+                ld      a,h
+grpsub_out:
                 out     (VDP_REGS),a
+                ld      a,c
 grpsub_sent:
-                dec     e
+                add     a,a
                 jr      nz,grpsub_pixel
-                inc     hl
+                inc     de
                 djnz    grpsub_row
-                ret
-
-; A = the colour of the next pixel of the pattern line D
-; Registers: AF, D
-grpsub_dot:
-                rlc     d
-                ld      a,(FORCLR)
-                ret     c
-                ld      a,(BAKCLR)
                 ret
 
 ; Starts LMMC for 8 x B pixels at the graphics accumulator.
@@ -1657,6 +1662,7 @@ bltvm:
                 ret     c
                 ld      (NX),bc
                 ld      (NY),de
+                ld      b,e                     ; B = the rows, 212 at most
 
                 ; E = a dot's bits; D has a 1 for each dot that needs a new byte
                 ld      a,(SCRMOD)
@@ -1684,8 +1690,8 @@ bltvm_first:
                 pop     hl
                 pop     bc
 
-                ; BC' counts the dots of a row: from DE' = minus the dots between
-                ; X and the screen's edge, so negative on the screen, to HL'.
+                ; DE' = minus the dots of a row on the screen, HL' = those past its
+                ; edge. First DE' = minus the dots between X and the edge.
                 exx
                 ld      de,(DX)
                 ld      a,(ARG_)
@@ -1708,9 +1714,17 @@ bltvm_right:
                 ld      d,a
                 ld      hl,(NX)
                 add     hl,de
+                jr      c,bltvm_clipped
+                ex      de,hl
+                sbc     hl,de                   ; HL := -NX
+                ex      de,hl
+                ld      hl,0
+bltvm_clipped:
                 ld      b,d
                 ld      c,e
-                jr      bltvm_next
+                jr      bltvm_sent              ; the first dot went with the command
+
+; The VDP takes a dot sooner than the loop comes back: no wait for TR.
 bltvm_row:
                 ld      b,d
                 ld      c,e
@@ -1718,32 +1732,36 @@ bltvm_loop:
                 exx
                 call    bltvm_get
                 exx
-                bit     7,b
-                jr      z,bltvm_next            ; past the edge: the VDP is at
-                out     (VDP_REGS),a            ; the next row already
-bltvm_next:
-                inc     bc
-                ld      a,c
-                cp      l
+                out     (VDP_REGS),a
+bltvm_sent:
+                inc     c
                 jr      nz,bltvm_loop
+                inc     b
+                jr      nz,bltvm_loop
+                ld      b,h
+                ld      c,l
+bltvm_past:
                 ld      a,b
-                cp      h
-                jr      nz,bltvm_loop
-                jr      bltvm_row
+                or      c
+                jr      z,bltvm_next
+                exx                             ; past the edge: the VDP is at the
+                call    bltvm_get               ; next row already
+                exx
+                dec     bc
+                jr      bltvm_past
+bltvm_next:
+                exx
+                dec     b
+                exx
+                jr      nz,bltvm_row
+                jp      wait_ce                 ; returns C clear
 
-; A = the next dot of the screen data; leaves BLTVM when the command has ended
+; A = the next dot of the screen data
 ; Input:     C = the current byte, HL = the next one, D and E: see above
 ; Registers: AF, C, D, HL
 bltvm_get:
                 rlc     d
                 jr      nc,bltvm_dot
-bltvm_wait:
-                ld      a,2
-                call    vdpsta
-                rra
-                jr      nc,bltvm_end
-                and     $40                     ; TR: ready for a dot?
-                jr      z,bltvm_wait
 bltvm_byte:
                 ld      c,(hl)
                 inc     hl
@@ -1760,9 +1778,6 @@ bltvm_dot:
 bltvm_mask:
                 ld      c,a
                 and     e
-                ret
-bltvm_end:
-                pop     hl
                 ret
 
 ;-------------------------------------
@@ -1812,20 +1827,26 @@ bltmv_start:
 bltmv_bits:
                 ld      c,1                     ; the byte being filled; the 1
                                                 ; leaves it when it is full
+bltmv_wait:                                     ; for the first dot; the others are
+                ld      a,2                     ; there before the loop comes back
+                call    vdpsta
+                and     $81                     ; TR: a dot is ready, CE: busy
+                dec     a
+                jr      z,bltmv_wait            ; not ready, but busy
 bltmv_row:
                 push    de
                 ld      de,(NX)
 bltmv_dot:
-                ld      a,2
-                call    vdpsta
-                and     $81                     ; TR: a dot is ready, CE: busy
-                dec     a
-                jr      z,bltmv_dot             ; not ready, but busy
                 ld      a,b
+                cp      1
+                jr      nz,bltmv_shift
+                dec     c                       ; SCREEN 8: C := 0, a dot is a byte
+                jr      bltmv_read
 bltmv_shift:
                 sla     c                       ; make room for the dot
                 rla
                 jr      nc,bltmv_shift
+bltmv_read:
                 push    af                      ; A = 1: the byte is full, else 0
                 ld      a,7
                 call    vdpsta
