@@ -29,6 +29,7 @@ date.
 - REDCLK and WRTCLK could read or write the wrong block of the clock chip
 - NVBXLN drew a wrong box unless the corners came in top-left, bottom-right order
 - NVBXFL did not clip its corners, and returned before the VDP had finished
+- BLTMV lost the last byte of a block
 
 ## [0.35] - 2026-12-20
 

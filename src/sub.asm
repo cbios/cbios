@@ -1633,10 +1633,15 @@ bltvm_next:
 ;-------------------------------------
 ; $0199 BLTMV
 ; Function:  Copy from VRAM to RAM
-; Input:     SX, SY, NX, NY, ARG_, L_OP
+; Input:     SX, SY, NX, NY, ARG_
 ;            DX = address of screen data in RAM
-;            NX and NY are written to screen data in RAM
+; Output:    the screen data: NX, NY (words), then the dots row by row, the
+;            first in a byte's highest bits, without a gap between rows; the
+;            rest of the last byte is 0
+;            C-flag set if NX or NY is 0
 ; Registers: All
+; Remark:    Always writes NX x NY dots: when the source runs off the screen
+;            the VDP stops early and the last dot it gave is repeated.
 bltmv:
                 ld      hl,(DX)
                 ld      bc,(NX)
@@ -1651,59 +1656,75 @@ bltmv:
                 inc     hl
 
                 call    blt_clip
-                ret     c
-
-                ; A = (SCRMOD), set by blt_clip
-                cp      8
-                ld      de,1 *256+ 1            ; actually 8, but 1 works too
-                jr      z,bltmv_cont
-                cp      6
-                ld      de,4 *256+ 2
-                jr      z,bltmv_cont
-                ld      de,2 *256+ 4
-bltmv_cont:
-                ; D = number of pixels in a byte
-                ; E = number of bits per pixel (shift)
-
+                jr      nz,bltmv_start
+                ret     c                       ; C and Z: NX or NY is 0
+bltmv_start:
                 push    hl
                 call    exec_cmd
-                ld      a,(hl)
-                and     $0F
                 ld      a,$A0                   ; LMCM
                 out     (c),a
                 ei
                 pop     hl
 
-bltmv_byte:
-                ld      b,d
-                ld      c,0
-bltmv_pixel:
+                call    blt_dot
+                ld      c,1                     ; the byte being filled; the 1
+                                                ; leaves it when it is full
+bltmv_row:
+                push    de
+                ld      de,(NX)
+bltmv_dot:
                 ld      a,2
                 call    vdpsta
-                bit     7,a                     ; transmit ready?
-                jr      nz,bltmv_do
-                bit     0,a
-                jr      nz,bltmv_pixel
-bltmv_do:
-                push    bc
+                and     $81                     ; TR: a dot is ready, CE: busy
+                dec     a
+                jr      z,bltmv_dot             ; not ready, but busy
+                ld      a,b
+bltmv_shift:
+                sla     c                       ; make room for the dot
+                rla
+                jr      nc,bltmv_shift
+                push    af                      ; A = 1: the byte is full, else 0
                 ld      a,7
                 call    vdpsta
-                ld      b,e
-bltmv_bit:
-                rlc     c
-                djnz    bltmv_bit
                 or      c
-                pop     bc
                 ld      c,a
-                djnz    bltmv_pixel
+                pop     af
+                dec     a
+                jr      nz,bltmv_next
                 ld      (hl),c
                 inc     hl
+                ld      c,1
+bltmv_next:
+                dec     de
+                ld      a,d
+                or      e
+                jr      nz,bltmv_dot
+                pop     de
+                dec     de
+                ld      a,d
+                or      e
+                jr      nz,bltmv_row
+                ld      a,c
+                dec     a
+                ret     z                       ; no byte is left half filled
+                ld      a,c
+bltmv_fill:
+                add     a,a
+                jr      nc,bltmv_fill
+                ld      (hl),a
+                or      a
+                ret
 
-                ld      a,2
-                call    vdpsta
-bltmv_end:
-                rra                             ; end of command?
-                jr      c,bltmv_byte
+; B = 1 shifted left by 8 minus the bits in a dot. Registers: AF
+blt_dot:
+                ld      a,(SCRMOD)
+                cp      8
+                ld      b,$01
+                ret     z
+                cp      6
+                ld      b,$40
+                ret     z
+                ld      b,$10
                 ret
 
 ;-------------------------------------
