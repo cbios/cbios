@@ -59,6 +59,7 @@ date.
 - Drawing in SCREEN 10 used SCREEN 8's colours and damaged the picture around it
 - The VRAM calls that follow ACPAGE wrote once too often to the VDP when it was not 0 in SCREEN 0-4, which spoiled the caller's next register write
 - CLS on MSX2 always cleared page 0 in SCREEN 0-4, and did not set the border colour in SCREEN 2-4
+- CHKNEW changed A, VDPSTA turned interrupts on, and GTPAD and NEWPAD read the mouse port for function numbers above 19
 
 ## [0.35] - 2026-12-20
 

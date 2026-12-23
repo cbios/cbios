@@ -1041,10 +1041,8 @@ grpprt_end:
 
 grpprt_char:
         IF VDP != TMS99X8
-                ld      c,a
                 call    chknew
                 jr      nc,grpprt_sc5
-                ld      a,c
         ENDIF
                 call    getpat          ; PATWRK = the glyph; RDSLT leaves
                 ei                      ; interrupts off
@@ -1125,14 +1123,18 @@ grpprt_step:
 ;--------------------------------
 ; 0165h CHKNEW
 ; Is the current screen mode a bitmap mode?
-; Output:  Carry flag set if current screen mode is SCREEN 5 or higher.
-; Changes: AF
+; Output:  Carry flag clear if current screen mode is SCREEN 5 or higher.
+; Changes: F
+        IF VDP != TMS99X8
 chknew:
+                push    hl
+                ld      h,a
                 ld      a,(SCRMOD)
                 cp      5
+                ld      a,h
+                pop     hl
                 ret
 
-        IF VDP != TMS99X8
 ;--------------------------------
 ; 016Bh BIGFIL
 ; Fills VRAM with a fixed value.
