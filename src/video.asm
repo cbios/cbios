@@ -2213,8 +2213,10 @@ getpat_loop:    push    bc
                 djnz    getpat_loop
                 ret
 
+        IF MODEL_MSX != MODEL_SUBROM
 ;--------------------------------
 ; The graphics cursor: RIGHTC, LEFTC, UPC, DOWNC, TUPC and TDOWNC
+; The sub-ROM has its own, in sub.asm.
 ;
 ; CLOC and CMASK hold the cursor (see MAPXYC):
 ;   SCREEN 2, 4: CLOC = the pattern byte, CMASK = the pixel's bit
@@ -2241,7 +2243,7 @@ getpat_loop:    push    bc
 ; Function : Moves the graphics cursor one pixel to the right
 ; Output   : A - CMASK
 ; Registers: AF
-; Remark   : SCREEN 3 and 5-8 use SCREEN 3's masks: $F0 and $0F
+; Remark   : outside SCREEN 2 and 4 the masks are SCREEN 3's: $F0 and $0F
 rightc:
                 push    hl
                 push    de
@@ -2267,7 +2269,7 @@ gc_done:
 ; Function : Moves the graphics cursor one pixel to the left
 ; Output   : A - CMASK
 ; Registers: AF
-; Remark   : SCREEN 3 and 5-8 use SCREEN 3's masks: $F0 and $0F
+; Remark   : outside SCREEN 2 and 4 the masks are SCREEN 3's: $F0 and $0F
 leftc:
                 push    hl
                 push    de
@@ -2279,8 +2281,8 @@ leftc_bit:
                 rlca                    ; C set: back to the previous byte
                 jr      gc_rot          ; ($87 -> $0F with C, $78 -> $F0)
 
-; Output : A = CMASK, C set in SCREEN 0-2 and 4
-;          SCREEN 3 and 5-8: A = $1E for the left half, else $E1
+; Output : A = CMASK, C set in SCREEN 2 and 4
+;          Else: A = $1E for the left half, else $E1
 ; Changes: AF
 ; Remark : $1E and $E1 make one rotation produce the other half's mask, and
 ;          the carry tells whether the cursor leaves the byte. Only bit 7 of
@@ -2288,18 +2290,14 @@ leftc_bit:
 gc_nibble:
                 ld      a,(SCRMOD)
         IF VDP != TMS99X8
-                cp      3
+                cp      4
                 jr      z,gc_nibble_mask
-                cp      5
+        ENDIF
+                cp      2               ; blocks in every other mode
 gc_nibble_mask:
                 ld      a,(CMASK)
-                ret     c
-        ELSE
-                cp      2               ; MSX1: blocks in every mode but
-                ld      a,(CMASK)       ; SCREEN 2, as MAPXYC
                 scf
                 ret     z
-        ENDIF
                 rla
                 sbc     a,a             ; $FF for the left half
                 xor     $E1
@@ -2404,29 +2402,29 @@ gc_edge:                                ; TUPC and TDOWNC at the screen's edge
                 ret
 
 ; Output : C set if the graphics cursor is on or beyond the last cell row of
-;          the pattern table (GRPCGP, SCREEN 3: MLTCGP), Z set if it is on the
-;          first one or above the table; both unsigned, so $FF00 is neither
+;          the pattern table: 24 rows from GRPCGP in SCREEN 2 and 4, else 6
+;          rows from MLTCGP. Z set if it is on the first one or above the
+;          table; both unsigned, so $FF00 is neither
 ; Changes: AF
-; Remark : MSX2 counts the SCREEN 3 rows from MLTCGP, MSX1 from 0.
+; Remark : MSX1 counts the 6 rows from 0.
 gc_row:
                 push    hl
                 push    de
                 ld      a,(SCRMOD)
         IF VDP != TMS99X8
-                xor     3               ; also clears C for the sbc
-                ld      hl,(GRPCGP)
-                ld      a,$16           ; the last cell row - 1
-                jr      nz,gc_row_base
+                sub     4
+                jr      z,gc_row_bits
+                xor     -2              ; Z in SCREEN 2; clears C for the sbc
+gc_row_bits:
                 ld      hl,(MLTCGP)
-                ld      a,4
         ELSE
-                xor     2               ; MSX1: blocks in every mode but
-                ld      hl,0            ; SCREEN 2; also clears C for the sbc
-                ld      a,4
+                xor     2               ; also clears C for the sbc
+                ld      hl,0
+        ENDIF
+                ld      a,4             ; the last cell row - 1
                 jr      nz,gc_row_base
                 ld      hl,(GRPCGP)
-                ld      a,$16           ; the last cell row - 1
-        ENDIF
+                ld      a,$16
 gc_row_base:
                 ex      de,hl
                 ld      hl,(CLOC)
@@ -2441,6 +2439,8 @@ gc_row_above:
                 pop     de
                 pop     hl
                 ret
+
+        ENDIF
 
 ;--------------------------------
 ; $010E SCALXY
@@ -2671,82 +2671,24 @@ setatr_sc6_low:
                 jr      setatr_set
         ENDIF
 
-        IF CALL_SUB = YES
+        IF MODEL_MSX != MODEL_SUBROM
+        IF VDP != TMS99X8
 readc_bitmap:
                 ld      ix,$0095        ; READC in the sub-ROM
-                jr      gc_extrom
-setc_bitmap:
-                ld      ix,$009D        ; SETC in the sub-ROM
-gc_extrom:
                 jp      extrom
-        ENDIF
-        IF MODEL_MSX = MODEL_SUBROM
-; READC and SETC in SCREEN 5-8, with the VDP's POINT and PSET commands at
-; X = CLOC, Y = CMASK on the active page.
-readc_bitmap:
-                push    hl
-                ld      a,32
-                call    gc_vdp_xy       ; SX, SY
-                ld      a,45
-                call    gc_vdp_reg
-                xor     a
-                out     (VDP_REGS),a    ; ARG
-                ld      a,$40
-                out     (VDP_REGS),a    ; POINT
-                call    gc_vdp_wait
-                ld      a,7
-                call    vdpsta          ; S#7: the colour
-                pop     hl
-                ret
+; The sub-ROM's SETC applies LOGOPR, this one doesn't.
 setc_bitmap:
-                ld      a,36
-                call    gc_vdp_xy       ; DX, DY; HL = X
-                ld      a,44
-                call    gc_vdp_reg
-                ld      a,(ATRBYT)
-                out     (VDP_REGS),a    ; CLR
-                xor     a
-                out     (VDP_REGS),a    ; ARG
-                ld      a,$50
-                out     (VDP_REGS),a    ; PSET
-                ei
-                ret
-
-; Input  : A = the VDP register for X, followed by Y
-; Output : HL = CLOC; interrupts disabled
-; Changes: AF
-gc_vdp_xy:
-                call    gc_vdp_wait
-                call    gc_vdp_reg
-                ld      hl,(CLOC)
-                ld      a,l
-                out     (VDP_REGS),a
-                ld      a,h
-                out     (VDP_REGS),a
-                ld      a,(CMASK)
-                out     (VDP_REGS),a
-                ld      a,(ACPAGE)
-                out     (VDP_REGS),a
-                ret
-
-; Select VDP register A for writes through port VDP_REGS, which count up.
-; Changes: A; interrupts disabled
-gc_vdp_reg:
-                di
-                out     (VDP_ADDR),a
-                ld      a,$80 + 17
-                out     (VDP_ADDR),a
-                ret
-
-; Wait until the VDP has finished its command. Changes: F
-gc_vdp_wait:
+                push    hl
+                ld      hl,LOGOPR
+                ld      a,(hl)
+                ld      (hl),0
                 push    af
-gc_vdp_wait_lp:
-                ld      a,2
-                call    vdpsta
-                rra
-                jr      c,gc_vdp_wait_lp
+                ld      ix,$009D        ; SETC in the sub-ROM
+                call    extrom
                 pop     af
+                ld      (hl),a
+                pop     hl
+                ld      a,$50
                 ret
         ENDIF
 
@@ -3208,5 +3150,6 @@ scanl_stub:
                 ret
 scanl_text:     db      "SCANL",0
         ENDIF
+        ENDIF                           ; not the sub-ROM
 
 ; vim:ts=8:expandtab:filetype=z8a:syntax=z8a:

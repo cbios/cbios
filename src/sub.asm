@@ -770,30 +770,136 @@ call_main:
                 ret
 
 ;-------------------------------------
+; The graphics cursor. Outside SCREEN 5-8 the sub-ROM always works on the
+; multicolour grid: CLOC is the pattern byte, CMASK $F0 (left) or $0F.
+; In SCREEN 5-8 CLOC is X and CMASK is Y.
+
+;-------------------------------------
+; $0095 READC
+; Function : Reads the colour of the pixel at the graphics cursor
+; Output   : A - the colour
+; Registers: AF
+; Remark   : Below SCREEN 5 only the low 14 bits of CLOC count.
+readc:
+                push    hl
+                push    bc
+                ld      a,(SCRMOD)
+                cp      5
+                jr      nc,readc_bitmap
+                ld      hl,(CLOC)
+                res     7,h
+                res     6,h
+                call    nrdvrm
+                ld      c,a
+                ld      a,(CMASK)
+                rla
+                ld      a,c
+                jr      nc,readc_lower
+                rrca
+                rrca
+                rrca
+                rrca
+readc_lower:
+                and     $0F
+                jr      gc_pop
+readc_bitmap:
+                ld      a,32
+                ld      b,$40           ; POINT
+                call    gc_cmd
+                call    wait_ce
+                ld      a,7
+                call    vdpsta          ; S#7: the colour
+                jr      gc_pop
+
+;-------------------------------------
+; $009D SETC
+; Function : Sets the pixel at the graphics cursor to the colour ATRBYT
+; Output   : A - the byte written: the old one AND NOT CMASK, OR ATRBYT whole
+;                (times 16 for the left block)
+;                SCREEN 5-8: the VDP's command, PSET with LOGOPR
+; Registers: AF
+setc:
+                push    hl
+                push    bc
+                ld      a,(SCRMOD)
+                cp      5
+                jr      nc,setc_bitmap
+                ld      hl,(CLOC)
+                call    nrdvrm
+                ld      c,a
+                ld      a,(CMASK)
+                ld      b,a
+                cpl
+                and     c
+                ld      c,a
+                ld      a,(ATRBYT)
+                rl      b
+                jr      nc,setc_lower
+                add     a,a
+                add     a,a
+                add     a,a
+                add     a,a
+setc_lower:
+                or      c
+                call    nwrvrm
+                jr      gc_pop
+setc_bitmap:
+                ld      a,(LOGOPR)
+                and     $0F
+                or      $50             ; PSET
+                ld      b,a
+                ld      a,36
+                call    gc_cmd
+                ld      a,b
+gc_pop:
+                pop     bc
+                pop     hl
+                ret
+
+; Gives VDP command B at the graphics cursor, in colour ATRBYT.
+; Input    : A - the register for X: 32 or 36
+; Registers: AF, C, HL
+gc_cmd:
+                ld      hl,(CLOC)
+                call    scan_xy
+                ld      a,(ATRBYT)
+                out     (c),a           ; CLR
+                xor     a
+                out     (c),a           ; ARG
+                out     (c),b
+                ei
+                ret
+
+;-------------------------------------
 ; $00A1 TRIGHT
-; Function : Moves the graphics cursor half a multicolour cell to the right,
-;            whatever the screen mode
-; Input    : CLOC, CMASK
+; Function : As RIGHTC, but not past the right edge of the multicolour grid
 ; Output   : CLOC, CMASK; C-flag set and nothing moved at the right edge
 ; Registers: AF
 tright:
                 ld      a,(CMASK)
                 add     a,a
-                ld      a,$0F
-                jr      c,tright_set
+                jr      c,rightc
                 ld      a,(CLOC)
                 and     $F8
                 cp      $F8
                 scf
                 ret     z
-                ld      a,(CLOC)
-                add     a,8
-                ld      (CLOC),a
+
+;-------------------------------------
+; $00A5 RIGHTC
+; Function : Moves the graphics cursor half a multicolour cell to the right,
+;            in every screen mode
+; Output   : A - CMASK
+; Registers: AF
+rightc:
+                ld      a,(CMASK)
+                add     a,a
+                ld      a,$0F
+                jp      c,gc_mask
                 ld      a,$F0
-tright_set:
-                ld      (CMASK),a
-                and     a
-                ret
+                push    hl
+                ld      hl,8
+                jr      gc_next
 
 ;-------------------------------------
 ; $00A9 TLEFTC
@@ -826,18 +932,137 @@ tleftc_xstop:
 tleftc_cell:
                 ld      a,(CMASK)
                 add     a,a
-                ld      a,$F0
-                jr      nc,tright_set
+                jr      nc,leftc
                 ld      a,(CLOC)
                 cp      8
-                jr      c,tleftc_cstop
-                sub     8
-                ld      (CLOC),a
+                jr      c,gc_edge
+
+;-------------------------------------
+; $00AD LEFTC
+; Function : Moves the graphics cursor half a multicolour cell to the left, in
+;            every screen mode
+; Output   : A - CMASK
+; Registers: AF
+leftc:
+                ld      a,(CMASK)
+                add     a,a
+                ld      a,$F0
+                jr      nc,gc_mask
                 ld      a,$0F
-                jr      tright_set
-tleftc_cstop:
+                push    hl
+                ld      hl,-8
+gc_next:
+                ld      (CMASK),a
+gc_move:                                ; CLOC += HL
+                push    de
+                ld      de,(CLOC)
+                add     hl,de
+                ld      (CLOC),hl
+                pop     de
+                pop     hl
+                and     a
+                ret
+
+;-------------------------------------
+; $00B9 TUPC
+; Function : Moves the graphics cursor up, unless it is on the top row; SCREEN
+;            5-8: decrements Y
+; Output   : C-flag set on the top row, A = 0; else as UPC, SCREEN 5-8: A = Y
+; Registers: AF
+tupc:
+                ld      a,(SCRMOD)
+                cp      5
+                jr      nc,tupc_bitmap
+                ld      a,(CLOC)
+                and     7
+                call    z,gc_row
+                jr      z,gc_edge
+
+;-------------------------------------
+; $00BD UPC
+; Function : Moves the graphics cursor to the byte above
+; Output   : A - the row in the cell (0-7) before the move
+; Registers: AF
+upc:
+                push    hl
+                ld      hl,-1
+                ld      a,(CLOC)
+                and     7
+                jr      nz,gc_move
+                ld      l,7             ; -$F9: the cell above
+                jr      gc_move
+
+;-------------------------------------
+; $00B1 TDOWNC
+; Function : Moves the graphics cursor down, unless it is on the bottom row;
+;            SCREEN 5-8: increments Y up to 211
+; Output   : C-flag set on the bottom row, A = 0 (SCREEN 5-8: Y); else as
+;            DOWNC, SCREEN 5-8: A = Y
+; Registers: AF
+tdownc:
+                ld      a,(SCRMOD)
+                cp      5
+                jr      nc,tdownc_bitmap
+                ld      a,(CLOC)
+                inc     a
+                and     7
+                call    z,gc_row
+                jr      c,gc_edge
+
+;-------------------------------------
+; $00B5 DOWNC
+; Function : Moves the graphics cursor to the byte below
+; Output   : A - the row in the cell (0-7) after the move
+; Registers: AF
+downc:
+                push    hl
+                ld      hl,1
+                ld      a,(CLOC)
+                inc     a
+                and     7
+                jr      nz,gc_move
+                ld      l,$F9           ; the cell below
+                jr      gc_move
+
+tupc_bitmap:
+                ld      a,(CMASK)
+                sub     1
+                jr      nc,gc_mask
+gc_edge:
                 xor     a
                 scf
+                ret
+tdownc_bitmap:
+                ld      a,(CMASK)
+                cp      211
+                ccf
+                ret     c
+                inc     a
+gc_mask:
+                ld      (CMASK),a
+                and     a
+                ret
+
+; Output : C-flag set if the graphics cursor is on or beyond the last of the 6
+;          cell rows from MLTCGP, Z-flag if it is on the first or above it
+; Changes: AF
+gc_row:
+                push    hl
+                push    de
+                ld      de,(MLTCGP)
+                ld      hl,(CLOC)
+                and     a
+                sbc     hl,de           ; H = the cursor's cell row
+                ld      a,4
+                jr      c,gc_row_above
+                cp      h
+                inc     h
+                dec     h
+                db      $3E             ; ld a,n: skips the xor
+gc_row_above:
+                xor     a
+                pop     de
+                pop     hl
                 ret
 
 ;-------------------------------------
@@ -1058,14 +1283,8 @@ scan_paint_go:
 ; Registers: AF, BC, HL
 scan_srch:
                 push    af
-                call    scan_cmd
                 ld      a,32
-                call    scan_r17
-                out     (c),l           ; SX
-                out     (c),h
-                call    scan_row        ; SY
-                ld      a,44
-                call    scan_r17
+                call    scan_xy         ; SX, SY
                 pop     af
                 out     (c),a           ; CLR
                 out     (c),b           ; ARG
@@ -1092,6 +1311,18 @@ scan_cmd:
                 di
                 ret
 
+; Waits for the VDP, sends X = HL and row CMASK of page ACPAGE from register A
+; on, and gets ready to send R#44 and up. Interrupts are off afterwards.
+; Registers: AF, C
+scan_xy:
+                push    af
+                call    scan_cmd
+                pop     af
+                call    scan_r17
+                out     (c),l
+                out     (c),h
+                call    scan_row
+                ld      a,44
 ; Sets R#17 to A, for writes from that register on through port C.
 ; Registers: A, C
 scan_r17:

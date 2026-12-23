@@ -43,6 +43,7 @@ date.
 - SETPAG set the VDP's table registers wrongly in every mode but SCREEN 7
 - NRDVRM and NWRVRM in the sub-ROM ignored the active page in SCREEN 0-4
 - CHGMOD 4 did not go back to page 0
+- The graphics cursor calls in the sub-ROM used one bit per pixel in SCREEN 2 and 4, and SETC ignored the logical operation
 
 ## [0.35] - 2026-12-20
 
