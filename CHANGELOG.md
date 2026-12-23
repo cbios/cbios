@@ -14,6 +14,7 @@ date.
 - PHYDIO returned HL changed after a disk access
 - CALLF gave the called routine a stray flags byte in IY instead of the caller's
 - ISFLIO did not call its hook H.ISFL
+- The MSX2 and MSX2+ start-up logo overwrote the RAM at $C000-$EA7F, which a program may keep across a reset
 
 ## [0.35] - 2026-12-20
 

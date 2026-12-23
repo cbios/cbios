@@ -357,7 +357,13 @@ logo_height:    equ     ($ - logo_names) / logo_width
         ENDIF
 ;
         IF VDP = V9938
-                ld      de,$c000
+                ; Save the RAM at logo_buffer to VRAM page 1; it is put back
+                ; after the logo, so programs can keep data in RAM over a reset.
+                ld      a,$40                   ; write
+                call    logo_vram
+                call    logo_otir
+
+                ld      de,logo_buffer
                 ld      hl,msx2logodata
                 call    unPack
 
@@ -395,7 +401,7 @@ wait_ce_logo:   ld      a,2
                 pop     hl
                 ld      bc,13
                 add     hl,bc
-                ld      de,$c000
+                ld      de,logo_buffer
                 ld      a,(de)
                 inc     de
                 ld      (hl),a
@@ -430,7 +436,7 @@ loop_logo:      ld      a,2
                 jr      loop_logo
 
 done_logo:      ld      bc,32
-                ld      de,$c000
+                ld      de,logo_buffer
                 ld      hl,palette1
                 ldir
 
@@ -451,7 +457,7 @@ done_logo:      ld      bc,32
 palette_loop:
                 ld      b,16
                 ld      de,palette2
-                ld      hl,$c000
+                ld      hl,logo_buffer
 palette_color:
                 ld      a,(de)                  ; change red
                 and     240
@@ -509,7 +515,7 @@ palette_green_done:
                 inc     hl
                 djnz    palette_color
 
-                ld      hl,$c000
+                ld      hl,logo_buffer
                 call    setpalette
 
                 ld      b,6
@@ -519,7 +525,7 @@ palette_wait:
 
                 ld      b,32
                 ld      de,palette2
-                ld      hl,$c000
+                ld      hl,logo_buffer
 palette_check:
                 ld      a,(de)
                 cp      (hl)
@@ -547,7 +553,11 @@ glare_loop:
 
                 djnz    glare_loop
 
-                ret
+                xor     a                       ; read
+                call    logo_vram
+                call    logo_inir
+                xor     a
+                jp      logo_bank
 
 setpalette:     di
                 xor     a
@@ -847,7 +857,13 @@ msx2logodata:
                 call    $17d
                 ; MSX2+ logo version
 
-                ld      de,$c000
+                ; Save the RAM at logo_buffer to VRAM page 1; it is put back
+                ; after the logo, so programs can keep data in RAM over a reset.
+                ld      a,$40                   ; write
+                call    logo_vram
+                call    logo_otir
+
+                ld      de,logo_buffer
                 ld      hl,msx2logodata_1
                 call    unPack_1
 
@@ -885,7 +901,7 @@ wait_ce_logo_1: ld      a,2
                 pop     hl
                 ld      bc,13
                 add     hl,bc
-                ld      de,$c000
+                ld      de,logo_buffer
                 ld      a,(de)
                 inc     de
                 ld      (hl),a
@@ -920,7 +936,7 @@ loop_logo_1:    ld      a,2
                 jr      loop_logo_1
 
 done_logo_1:    ld      bc,32
-                ld      de,$c000
+                ld      de,logo_buffer
                 ld      hl,palette1_1
                 ldir
 
@@ -941,7 +957,7 @@ done_logo_1:    ld      bc,32
 palette_loop_1:
                 ld      b,16
                 ld      de,palette2_1
-                ld      hl,$c000
+                ld      hl,logo_buffer
 palette_color_1:
                 ld      a,(de)                  ; change red
                 and     240
@@ -999,7 +1015,7 @@ palette_green_done_1:
                 inc     hl
                 djnz    palette_color_1
 
-                ld      hl,$c000
+                ld      hl,logo_buffer
                 call    setpalette_1
 
                 ld      b,6
@@ -1009,7 +1025,7 @@ palette_wait_1:
 
                 ld      b,32
                 ld      de,palette2_1
-                ld      hl,$c000
+                ld      hl,logo_buffer
 palette_check_1:
                 ld      a,(de)
                 cp      (hl)
@@ -1037,7 +1053,11 @@ glare_loop_1:
 
                 djnz    glare_loop_1
 
-                ret
+                xor     a                       ; read
+                call    logo_vram
+                call    logo_inir
+                xor     a
+                jp      logo_bank
 
 setpalette_1:   di
                 xor     a
@@ -1326,6 +1346,51 @@ msx2logodata_1:
                 db      $34,$44,$7E,$FA,$F8,$80,$EF,$01,$BF,$7E,$EC,$2D,$85,$9E,$01,$8F
                 db      $40,$00,$00,$ED,$63,$FB,$FA,$2F,$00,$FF,$F8
 ;
+        ENDIF
+;
+        IF VDP = V9938 OR VDP = V9958
+; Sets the VDP up for the RAM the picture is unpacked in, at VRAM $08000
+; Input:     A  - $40 to write, 0 to read
+; Output:    HL = logo_buffer; B, C for logo_otir and logo_inir; D = 256s
+; Registers: AF, E
+logo_vram:
+                ld      e,a
+                ld      a,2
+                call    logo_bank
+                xor     a
+                di
+                out     ($99),a
+                ld      a,e
+                out     ($99),a
+                ei
+                ld      hl,logo_buffer
+                ld      bc,$98 + 256 * (logo_size AND 255)
+                ld      d,logo_size / 256 + 1
+                ret
+
+; R#14 := A
+logo_bank:
+                di
+                out     ($99),a
+                ld      a,128+ 14
+                out     ($99),a
+                ei
+                ret
+
+logo_otir:
+                otir
+                dec     d
+                jr      nz,logo_otir
+                ret
+
+logo_inir:
+                inir
+                dec     d
+                jr      nz,logo_inir
+                ret
+
+logo_buffer:    equ     $c000
+logo_size:      equ     128 * 85                ; 85 lines of SCREEN 5
         ENDIF
 ;
                 ds      $c000 - $,$ff
