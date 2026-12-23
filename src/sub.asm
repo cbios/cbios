@@ -1682,7 +1682,6 @@ chgmod_regs:
                 ld      c,0
                 di
                 call    setmode
-                call    chgclr
                 ld      a,(SCRMOD)
                 cp      2
                 jr      nc,chgmod_graphic
@@ -1692,14 +1691,19 @@ chgmod_regs:
                 ld      a,(SCRMOD)
                 or      a
                 call    nz,clrspr_tables
+                call    chgclr
                 call    cls
                 ld      ix,$00C9        ; FNKSB: the function key line
                 call    call_main
                 jr      chgmod_end
 chgmod_graphic:
                 cp      5
+                push    af
                 call    c,chgmod_names
-                call    cls
+                pop     af
+                call    nc,chgclr
+                call    cls             ; SCREEN 2-4: with all 8 bits of BAKCLR,
+                call    chgclr          ; which CHGCLR cuts to 4
                 call    clrspr_tables
 chgmod_end:
                 call    enascr
@@ -1734,6 +1738,71 @@ chgmod_names_byte:
                 cp      24
                 jr      nz,chgmod_names_row
                 ret
+
+;-------------------------------------
+; $00F5 CLRSPR
+; Function : Initialises all sprites; with a V9958 not in SCREEN 0
+; Input    : SCRMOD, ACPAGE, PATBAS, ATRBAS, FORCLR
+; Output   : E - FORCLR
+; Registers: AF, BC, E, HL
+clrspr:
+                ld      a,(RG1SAV)      ; R#1 as RG1SAV says
+                call    wrtvdp_r1
+        IF VDP = V9958
+                ld      a,(SCRMOD)
+                or      a
+                ret     z
+        ENDIF
+                ld      hl,(PATBAS)     ; the patterns first: the attributes stay
+                ld      bc,256 * 8      ; where the two overlap
+                xor     a
+                call    bigfil
+clrspr_tables:                          ; the attributes, then the colours
+                ld      a,(FORCLR)
+                ld      e,a
+                push    de
+                ld      a,(SCRMOD)
+                cp      4
+                push    af
+                ld      d,209           ; Y, sprite mode 1
+                jr      c,clrspr_attr
+                ld      d,217           ; mode 2
+clrspr_attr:
+                ld      hl,(ATRBAS)
+                call    nsetwr
+                ld      bc,$2000        ; B = counter, C = pattern number
+                di
+clrspr_attr_lp:
+                ld      a,d
+                out     (VDP_DATA),a
+                inc     hl              ; wait between VRAM accesses
+                inc     hl
+                in      a,(VDP_DATA)    ; X is kept
+                ld      a,c
+                inc     hl              ; SCREEN 0 has the fewest access slots
+                inc     hl
+                nop
+                out     (VDP_DATA),a
+                inc     c
+                call    gspsiz
+                jr      nc,clrspr_attr_8
+                inc     c
+                inc     c
+                inc     c
+clrspr_attr_8:
+                ld      a,e
+                out     (VDP_DATA),a    ; colour
+                djnz    clrspr_attr_lp
+                ei
+                pop     af
+                ld      a,e
+                pop     de
+                ret     c               ; no colour table in mode 1
+                ld      hl,(ATRBAS)
+                dec     h
+                dec     h
+                ld      bc,32 * 16
+                jp      bigfil
 
 ; Makes the copies of the registers fit a screen mode and page, and sends all
 ; copies to the VDP.

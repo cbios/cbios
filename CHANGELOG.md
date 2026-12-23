@@ -46,6 +46,7 @@ date.
 - CHGMOD 4 did not go back to page 0
 - The graphics cursor calls in the sub-ROM used one bit per pixel in SCREEN 2 and 4, and SETC ignored the logical operation
 - CHGMOD and the INI calls coming from SCREEN 7 or 8 wrote part of the tables to a wrong place in VRAM
+- CLRSPR ignored the active page in SCREEN 1, and wrote to VRAM in SCREEN 0 on MSX2+
 
 ## [0.35] - 2026-12-20
 

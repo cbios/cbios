@@ -385,8 +385,8 @@ ldir_tail:      ld      c,b             ; BC := 0
 ; Registers: All
         IF VDP != TMS99X8
         IF CALL_SUB = YES
-; CHGMOD, the INI calls and the SET calls, and SCANR and SCANL in SCREEN 5-8:
-; the sub-ROM's. Each db $01 (LD BC,nn) skips the next LD L.
+; CHGMOD, the INI calls, the SET calls and CLRSPR, and SCANR and SCANL in
+; SCREEN 5-8: the sub-ROM's. Each db $01 (LD BC,nn) skips the next LD L.
 scanr_sub:
                 ld      l,$C1
                 db      $01
@@ -419,6 +419,9 @@ setgrp:
                 db      $01
 setmlt:
                 ld      l,$F1
+                db      $01
+clrspr:
+                ld      l,$F5
                 ld      h,0
                 push    ix
                 push    hl
@@ -527,10 +530,10 @@ chgclr_r7:
                 ld      bc,$0020
                 jp      filvrm
 
+        IF VDP = TMS99X8
 ;--------------------------------
 ; $0069 CLRSPR
 ; Function : Initialises all sprites
-; Input    : SCRMOD
 ; Registers: All
 clrspr:
                 ld      a,(RG1SAV)      ; R#1 as RG1SAV says
@@ -541,81 +544,31 @@ clrspr:
                 ld      hl,(PATBAS)
                 ld      bc,256 * 8
                 xor     a
-        IF VDP = TMS99X8
                 call    filvrm
-        ELSE
-                call    bigfil
-        ENDIF
 
 ; Clear sprite attribute table, also in SCREEN 0.
-        IF VDP = TMS99X8
-                jp      clrspr_attr_spritemode1 ; MSX1: mode 1 for any SCRMOD
-        ELSE
-clrspr_tables:                          ; the attributes, then the colours
-                call    clrspr_attr
-
-; Clear sprite colour table.
-                ld      a,(SCRMOD)
-                cp      4               ; sprite mode 2?
-                ret     c
-
-; Fill the sprite colour table, $200 bytes before ATRBAS, with FORCLR.
-clrspr_col:
-                ld      hl,(ATRBAS)
-                dec     h
-                dec     h               ; HL = (ATRBAS) - $200
-                ld      bc,32 * 16
-                ld      a,(FORCLR)
-                and     $0F
-                jp      bigfil
-        ENDIF
-
-;--------------------------------
-; Clear sprite attribute table.
-        IF VDP != TMS99X8
-clrspr_attr:
-                ld      a,(SCRMOD)
-                cp      4
-                jr      c,clrspr_attr_spritemode1
-
-; Note: This label is called directly by external routines.
-clrspr_attr_spritemode2:
-                ld      l,217           ; Y coordinate
-                jr      clrspr_attr_spritemode_start
-        ENDIF
-
-; Note: This label is called directly by external routines.
 ; Out: E = FORCLR, D kept, HL = ATRBAS + $80, BC = $0020 or $0080.
 clrspr_attr_spritemode1:
-                ld      l,209           ; Y coordinate
-
-clrspr_attr_spritemode_start:
                 ld      a,(FORCLR)
                 ld      e,a
                 push    de
-                ld      d,l             ; D = Y coordinate
+                ld      d,209           ; D = Y coordinate
                 ld      hl,(ATRBAS)
-        IF VDP = TMS99X8
                 call    setwrt
-        ELSE
-                call    nsetwr
-        ENDIF
                 ld      bc,$2000        ; B = 32 = counter, C = pattern index
                 di
 clrspr_attr_lp:
                 ld      a,d
                 out     (VDP_DATA),a    ; Y coordinate
                 inc     hl              ; wait between VRAM accesses: at least
-                inc     hl              ; 29 t-states on MSX1, less on MSX2
-        IF VDP = TMS99X8
+                inc     hl              ; 29 t-states
                 nop
                 nop
-        ENDIF
                 in      a,(VDP_DATA)    ; skip the X coordinate: it is kept
                 ld      a,c
-                inc     hl              ; wait (at least) 29 t-states between VRAM
-                inc     hl              ; accesses; on MSX2 the read needs it too
-                nop                     ; (SCREEN 0 has the fewest access slots)
+                inc     hl
+                inc     hl
+                nop
                 out     (VDP_DATA),a    ; pattern number
                 inc     c
                 call    gspsiz
@@ -631,7 +584,6 @@ clrspr_attr_8:
                 ei
                 ret
 
-        IF VDP = TMS99X8
 ; The mode setup of MSX1; the sub-ROM's is in sub.asm.
 ;--------------------------------
 ; $006C INITXT
