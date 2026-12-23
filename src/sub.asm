@@ -542,7 +542,15 @@ dogrph_major:                           ; HL = the X distance
                 ld      e,l             ; Y is the longer, or as long
                 ld      l,a
                 inc     b               ; ARG: MAJ
-dogrph_draw:                            ; HL = the long side, E = the short
+; Gives a drawing command in colour ATRBYT with LOGOPR.
+; Input    : HL - NX, E - NY, D - DY, B - ARG, A' - the command;
+;            on the stack DX, BC, DE and HL for the caller
+dogrph_draw:
+        IF VDP = V9958
+                call    yae_check
+                jr      z,yae_draw
+dogrph_send:
+        ENDIF
                 call    scan_cmd
                 ld      a,36
                 call    scan_r17
@@ -572,6 +580,81 @@ dogrph_draw:                            ; HL = the long side, E = the short
                 pop     de
                 pop     hl
                 ret
+
+        IF VDP = V9958
+; DOGRPH_DRAW for SCREEN 10: a colour goes to the high four bits of a pixel. With
+; operation 0 bit 3 is set too, and the low three bits are kept: AND 7, then OR.
+yae_draw:
+                ex      (sp),ix         ; DX
+                ld      a,(ATRBYT)
+                ld      c,a
+                push    bc
+                ld      a,(LOGOPR)
+                push    af
+                or      a
+                jr      nz,yae_draw_last
+                ex      af,af'
+                push    af
+                cp      $B0             ; LMMC: LMMV will do for the AND
+                jr      nz,yae_draw_and
+                ld      a,$80
+yae_draw_and:
+                ex      af,af'
+                ld      a,7
+                ld      (ATRBYT),a
+                ld      a,1             ; AND
+                ld      (LOGOPR),a
+                call    yae_draw_pass
+                pop     af
+                ex      af,af'
+                ld      a,2             ; OR
+                ld      (LOGOPR),a
+                scf
+yae_draw_last:
+                call    yae_colour
+                ld      (ATRBYT),a
+                call    yae_draw_pass
+                pop     af
+                ld      (LOGOPR),a
+                pop     bc
+                ld      a,c
+                ld      (ATRBYT),a
+                pop     ix
+                pop     bc
+                pop     de
+                pop     hl
+                ret
+yae_draw_pass:
+                push    hl
+                push    de
+                push    bc
+                push    ix
+                jr      dogrph_send
+
+; Output   : A - colour C as a pixel of SCREEN 10, bit 3 is the C-flag
+; Registers: F
+yae_colour:
+                ld      a,c
+                rla
+                rla
+                rla
+                rla
+                ret
+        ENDIF
+
+; Draws HL pixels from X = DE on row CMASK, page ACPAGE, by command A.
+; Registers: AF, AF'
+draw_row:
+                ex      af,af'
+                push    hl
+                push    de
+                push    bc
+                push    de
+                ld      a,(CMASK)
+                ld      d,a
+                ld      e,1
+                ld      b,0
+                jp      dogrph_draw
 
 ; BC, DE = GXPOS, GYPOS, clipped by SCALXY below
 scalxy_gpos:
@@ -711,6 +794,21 @@ grpsub_first:
                 ld      a,$80 + 44
                 call    scan_r17
                 ei
+        IF VDP = V9958
+                call    yae_check
+                jr      nz,grpsub_colours
+                ld      a,(LOGOPR)
+                cp      1               ; C: operation 0
+                push    af
+                ld      c,l
+                call    yae_colour
+                ld      l,a
+                pop     af
+                ld      c,h
+                call    yae_colour
+                ld      h,a
+grpsub_colours:
+        ENDIF
                 ld      a,(de)
                 scf
                 adc     a,a
@@ -742,9 +840,11 @@ grpsub_lmmc:
                 push    bc
                 ld      hl,(GRPACX)
                 push    hl
+                ld      (CLOC),hl       ; the graphics cursor goes along
                 ld      a,$B0
                 ex      af,af'
                 ld      a,(GRPACY)
+                ld      (CMASK),a
                 ld      d,a
                 ld      e,b
                 ld      b,0
@@ -803,6 +903,7 @@ readc:
                 rla
                 ld      a,c
                 jr      nc,readc_lower
+readc_upper:
                 rrca
                 rrca
                 rrca
@@ -817,6 +918,15 @@ readc_bitmap:
                 call    wait_ce
                 ld      a,7
                 call    vdpsta          ; S#7: the colour
+        IF VDP = V9958
+                ld      b,a
+                call    yae_check
+                ld      a,b
+                jr      nz,gc_pop
+                bit     3,a
+                jr      nz,readc_upper
+                ld      a,$FF           ; a YJK pixel
+        ENDIF
                 jr      gc_pop
 
 ;-------------------------------------
@@ -852,6 +962,18 @@ setc_lower:
                 call    nwrvrm
                 jr      gc_pop
 setc_bitmap:
+        IF VDP = V9958
+                call    yae_check
+                jr      nz,setc_pset
+                push    de
+                ld      de,(CLOC)
+                ld      hl,1
+                ld      a,$80           ; LMMV
+                call    draw_row
+                pop     de
+                jr      gc_pop
+setc_pset:
+        ENDIF
                 ld      a,(LOGOPR)
                 and     $0F
                 or      $50             ; PSET
@@ -1257,31 +1379,25 @@ scan_paint_same:
                 ld      l,c
                 ld      c,0
                 ret     nc              ; none, or beyond the run
-                call    scan_cmd
-                ld      a,36
-                call    scan_r17
-                out     (c),e           ; DX
-                out     (c),d
-                call    scan_row        ; DY
-                out     (c),l           ; NX
-                out     (c),h
-                ld      a,1
-                out     (c),a           ; NY
+                ld      a,(LOGOPR)
+                push    af
                 xor     a
-                out     (c),a
-                ld      a,(ATRBYT)
-                out     (c),a           ; CLR
-                xor     a
-                out     (c),a           ; ARG
+                ld      (LOGOPR),a
+                ld      c,$80           ; LMMV
                 ld      a,(SCRMOD)
                 cp      8
-                ld      a,$80           ; LMMV
                 jr      c,scan_paint_go
-                ld      a,$C0           ; HMMV: a pixel is a byte
+        IF VDP = V9958
+                call    yae_check
+                jr      z,scan_paint_go
+        ENDIF
+                ld      c,$C0           ; HMMV: a pixel is a byte
 scan_paint_go:
-                out     (c),a
+                ld      a,c
+                call    draw_row
+                pop     af
+                ld      (LOGOPR),a
                 ld      c,$FF
-                ei
                 ret
 
 ; Searches row CMASK of page ACPAGE by the VDP's SRCH command.
@@ -1291,6 +1407,10 @@ scan_paint_go:
 ; Registers: AF, BC, HL
 scan_srch:
                 push    af
+        IF VDP = V9958
+                call    yae_check
+                jr      z,yae_srch
+        ENDIF
                 ld      a,32
                 call    scan_xy         ; SX, SY
                 pop     af
@@ -1311,6 +1431,55 @@ scan_srch:
                 ld      h,a
                 scf
                 ret
+
+        IF VDP = V9958
+; SCAN_SRCH for SCREEN 10, where SRCH cannot leave out a pixel's low three bits.
+yae_srch:
+                pop     af
+                ld      c,a
+                scf
+                call    yae_colour
+                and     $F8
+                ld      c,a
+                ld      a,(CMASK)
+                ld      h,a
+                call    wait_ce         ; a command may still be drawing
+                call    nsetrd          ; R#14 holds for the row
+yae_srch_pixel:
+                di
+                ld      a,l
+                out     (VDP_ADDR),a
+                ld      a,h
+                and     $3F
+                out     (VDP_ADDR),a
+                ei
+                inc     hl              ; time for the VDP
+                dec     hl
+                in      a,(VDP_DATA)
+                and     $F8
+                sub     c
+                jr      z,yae_srch_test
+                ld      a,2             ; another colour
+yae_srch_test:
+                xor     b
+                and     2
+                jr      z,yae_srch_found
+                bit     2,b
+                jr      nz,yae_srch_left
+                inc     l
+                jr      nz,yae_srch_pixel
+                ret                     ; NC
+yae_srch_left:
+                ld      a,l
+                dec     l
+                or      a
+                jr      nz,yae_srch_pixel
+                ret                     ; NC
+yae_srch_found:
+                ld      h,0
+                scf
+                ret
+        ENDIF
 
 ; Waits for the VDP to be ready for a command and turns interrupts off.
 ; Registers: AF

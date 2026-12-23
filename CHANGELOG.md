@@ -56,6 +56,7 @@ date.
 - EOL on MSX2, and ESC K, cleared far too much when the column was past the end of the row
 - After SCREEN 10-12 on MSX2+ the next screen mode was still shown in YJK colours, and it kept the horizontal scroll
 - The text modes loaded C-BIOS's own font instead of the one CGPNT points at
+- Drawing in SCREEN 10 used SCREEN 8's colours and damaged the picture around it
 
 ## [0.35] - 2026-12-20
 

@@ -1607,11 +1607,43 @@ cls_512:
                 ld      hl,512
                 jr      cls_bitmap
 
+        IF VDP = V9958
+; SCREEN 10 is SCREEN 8 with YJK and YAE set in R#25 and bit 5 of MODE clear. A
+; pixel with bit 3 set has a palette colour in its high four bits, else it is a
+; YJK pixel. The low three bits of both are part of the YJK colour of the four
+; pixels they are in, so drawing keeps them.
+; Output   : Z in SCREEN 10
+; Registers: AF
+yae_check:
+                ld      a,(SCRMOD)
+                cp      8
+                ret     nz
+                ld      a,(RG25SAV)
+                cpl
+                and     $18
+                ret     nz
+                ld      a,(MODE)
+                and     $20
+                ret
+        ENDIF
+
 cls_screen5:
                 call    cls_double
                 jr      cls_256
 cls_screen8:
+        IF VDP = V9958
+                call    yae_check
+        ENDIF
                 ld      a,(BAKCLR)
+        IF VDP = V9958
+                jr      nz,cls_256
+                rlca                    ; SCREEN 10: a palette colour
+                rlca
+                rlca
+                rlca
+                or      $0F
+                xor     $07
+        ENDIF
 cls_256:
                 ld      hl,256
 
@@ -2133,6 +2165,7 @@ setatr:
                 jr      z,setatr_sc6
                 cp      8
                 jr      z,setatr_sc8
+setatr_16:
                 pop     af
         ENDIF
                 cp      16
@@ -2143,6 +2176,10 @@ setatr_set:
                 ret
         IF VDP != TMS99X8
 setatr_sc8:
+        IF VDP = V9958
+                call    yae_check
+                jr      z,setatr_16     ; SCREEN 10 has 16 colours
+        ENDIF
                 pop     af
                 and     a
                 jr      setatr_set
