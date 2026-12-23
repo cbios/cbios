@@ -1287,73 +1287,224 @@ clrtxt_text:    db      "CLRTXT",0
 
 ;-------------------------------------
 ; $013D SETPAG
-; Input:   DPPAGE
-; Changes: AF
-; TODO: Does it do more? Maybe something involving ACPAGE?
+; Function:  Switches to display page DPPAGE: makes the copies of the VDP's
+;            registers fit SCRMOD and the page, and sends them all
+; Input:     DPPAGE, SCRMOD, LINLEN (SCREEN 0: 80 columns above 40), the
+;            addresses of the mode's tables
+; Registers: AF
+; Remark:    Does nothing with SCRMOD above 8. Interrupts are on afterwards.
 setpag:
-; TODO: This is valid for SCREEN5, but what about other modes?
-; TODO: Change many register used ATRBAS,PATBAS
-
                 push    hl
                 push    de
                 push    bc
-
-                ld      hl,(NAMBAS)
-                rlc     h
-                rlc     h
                 ld      a,(DPPAGE)
-                rrca
-                rrca
-                rrca
-                add     a,h
-                or      $1f
-                ld      b,a             ; B = R#2 data
-                ld      c,2
-                call    wrtvdp          ; write VDP R#2
-
-                ld      a,(SCRMOD)
-                cp      7
-                jr      nz,setpag_skip_setrg6
-                ld      a,(RG6SAV)
-                and     $1f
-                ld      b,a
-                ld      a,(DPPAGE)
-                rrca
-                rrca
-                rrca
-                or      b
-                ld      b,a
-                ld      c,6
-                call    wrtvdp          ; write VDP R#6
-
-setpag_skip_setrg6:
-
-                ld      a,(DPPAGE)      ; DP = A16 A15(SC5) A16 (SC7) ??
                 ld      c,a
                 ld      a,(SCRMOD)
-                cp      7
-                jr      nz,setpag_skip_shift
-                sla     c
-setpag_skip_shift:
-                xor     a
-                ld      hl,(ATRBAS)
-                add     hl,hl
-                adc     a,a
-                or      c
-                ld      l,a
-                ld      a,$03
-                or      h
-                ld      b,a ; VDP Reg $05 data
-                ld      c,$05
-                call    wrtvdp
-                ld      b,l ; VDP Reg $0B data
-                ld      c,$0b
-                call    wrtvdp
-
+                cp      9
+                di
+                call    c,setmode
+                ei
                 pop     bc
                 pop     de
                 pop     hl
                 ret
+
+; Makes the copies of the registers fit a screen mode and page, and sends all
+; copies to the VDP.
+; Input:     A = the mode (0-8), C = the page; interrupts off
+; Registers: AF, BC, DE, HL, BC', DE', HL'
+setmode:
+                or      a
+                jr      nz,setmode_found
+                ld      a,(LINLEN)
+                cp      41
+                ccf
+                sbc     a,a             ; -1: 80 columns
+setmode_found:
+                inc     a
+                ld      e,a
+                add     a,a
+                add     a,e
+                ld      e,a
+                ld      d,0
+                ld      hl,setmode_modes
+                add     hl,de
+                ld      b,(hl)          ; B = the mode bits
+                push    hl
+                ld      hl,RG0SAV
+                ld      a,b
+                xor     (hl)
+                and     $0E
+                xor     (hl)
+                ld      (hl),a
+                inc     hl              ; RG1SAV
+                ld      a,b
+                rrca
+                xor     (hl)
+                and     $18
+                xor     (hl)
+                ld      (hl),a
+                bit     7,b
+                jr      z,setmode_lines
+                ld      a,(NAMBAS + 1)  ; SCREEN 5-8: R#2 is the page, one
+                rla                     ; further with NAMBAS at $8000 or up
+                ld      a,c
+                adc     a,0
+                rrca
+                rrca
+                rrca
+                and     $60
+                or      $1F
+                ld      (RG2SAV),a
+setmode_lines:
+                ld      hl,RG8SAV + 9 - 8
+                ld      a,b
+                xor     (hl)
+                and     $80             ; 212 lines in SCREEN 5-8, else 192
+                xor     (hl)
+                ld      (hl),a
+                pop     hl
+                inc     hl
+                ld      a,(hl)
+                inc     hl
+                ld      e,(hl)
+                ld      hl,setmode_lists
+                add     hl,de
+                push    hl
+                ld      l,c
+                ld      h,d
+setmode_page:
+                add     hl,hl
+                dec     a
+                jr      nz,setmode_page
+                ex      de,hl           ; DE = the page's address / 64
+                pop     hl              ; HL = the mode's list
+
+                exx
+                ld      hl,RG2SAV
+                ld      de,setmode_shifts
+                exx
+setmode_table:
+                ld      a,(hl)
+                inc     hl
+                or      a
+                jr      z,setmode_next  ; the register stays as it is
+                ld      c,(hl)          ; C = the bits that are always 1
+                inc     hl
+                push    hl
+                ld      l,a
+                ld      h,TXTNAM / 256
+                rla
+                jr      c,setmode_cell
+                ld      h,ATRBAS / 256
+setmode_cell:
+                ld      a,(hl)
+                inc     hl
+                ld      h,(hl)
+                ld      l,a
+                xor     a
+                add     hl,hl
+                rla
+                add     hl,hl
+                rla
+                ld      l,h
+                ld      h,a
+                add     hl,de           ; HL = the table's address / 64
+                exx
+                ld      a,(de)
+                exx
+                ld      b,a
+                inc     b
+                jr      setmode_shifted
+setmode_shift:
+                srl     h
+                rr      l
+setmode_shifted:
+                djnz    setmode_shift
+                ld      a,l
+                or      c
+                push    hl
+                exx
+                pop     bc
+                ld      (hl),a
+                ld      a,(de)
+                cp      2
+                jr      nc,setmode_low
+                push    hl
+                ld      hl,RG8SAV + 10 - 8
+                add     a,l
+                ld      l,a
+                ld      (hl),b          ; R#3 goes on in R#10, R#5 in R#11
+                pop     hl
+setmode_low:
+                exx
+                pop     hl
+setmode_next:
+                exx
+                inc     de
+                inc     hl
+                ld      a,l
+                exx
+                cp      RG7SAV & $FF
+                jr      nz,setmode_table
+
+                xor     a
+                call    scan_r17
+                ld      hl,RG0SAV
+                ld      b,8
+                otir
+                ld      hl,RG8SAV
+                ld      b,16
+                otir
+        IF VDP = V9958
+                ld      a,25
+                call    scan_r17
+                ld      hl,RG25SAV
+                ld      b,3
+                otir
+        ENDIF
+                ret
+
+; For R#2-R#6: the table's address / 64 is shifted right by
+setmode_shifts:
+                db      4,0,5,1,5
+
+; For SCREEN 0 with 80 columns, with 40, SCREEN 1-8:
+; - bit 7: 212 lines, bit 5-4: M1-M2 (R#1), bit 3-1: M5-M3 (R#0)
+; - a page is 64 bytes shifted left by this
+; - the list below
+setmode_modes:
+                db      $24,7,setmode_text80 - setmode_lists
+                db      $20,6,setmode_text40 - setmode_lists
+                db      $00,8,setmode_sc1 - setmode_lists
+                db      $02,8,setmode_sc2 - setmode_lists
+                db      $10,8,setmode_sc3 - setmode_lists
+                db      $04,8,setmode_sc4 - setmode_lists
+                db      $86,9,setmode_bitmap - setmode_lists
+                db      $88,9,setmode_bitmap - setmode_lists
+                db      $8A,10,setmode_bitmap - setmode_lists
+                db      $8E,10,setmode_bitmap - setmode_lists
+
+; For R#2-R#6: 0, or where the table's address is and the bits always 1
+setmode_lists:
+setmode_text80:
+                db      TXTNAM & $FF,3,TXTCOL & $FF,7,CGPBAS & $FF,0,0,0
+setmode_sc1:
+                db      T32NAM & $FF,0,T32COL & $FF,0,T32CGP & $FF,0
+                db      T32ATR & $FF,0,T32PAT & $FF,0
+setmode_sc2:
+                db      GRPNAM & $FF,0,GRPCOL & $FF,$7F,GRPCGP & $FF,3
+                db      GRPATR & $FF,0,GRPPAT & $FF,0
+setmode_sc3:
+                db      MLTNAM & $FF,0,0,MLTCGP & $FF,0
+                db      MLTATR & $FF,0,MLTPAT & $FF,0
+setmode_sc4:
+                db      GRPNAM & $FF,0,GRPCOL & $FF,$7F,GRPCGP & $FF,3
+                db      ATRBAS & $FF,3,GRPPAT & $FF,0
+setmode_text40:
+                db      TXTNAM & $FF,0,0,TXTCGP & $FF
+setmode_bitmap:                         ; the 0s also end the list above
+                db      0,0,0,ATRBAS & $FF,3,PATBAS & $FF,0
 
 ;-------------------------------------
 ; $0141 INIPLT
