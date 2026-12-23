@@ -1097,6 +1097,12 @@ vramsize_done:
 
                 ld      hl,str_nocart
                 call    prn_text
+                ld      a,(H_PHYD)
+                cp      $C9                     ; no disk ROM: still a RET
+                ld      hl,str_disks
+                call    nz,prn_text
+                ld      hl,str_restart
+                call    prn_text
 
                 jp      hang_up_mode
 
@@ -3584,11 +3590,14 @@ str_nocart:
                 db      $0D,$0A,$0D,$0A
                 db      "No cartridge found.",$0D,$0A
                 db      $0D,$0A
-                db      "This version of C-BIOS can",$0D,$0A
-                db      "only start cartridges.",$0D,$0A
+                db      "This version of C-BIOS only",$0D,$0A
+                db      "starts cartridges",$00
+str_disks:
+                db      " and disks",$00
+str_restart:
+                db      ".",$0D,$0A
                 db      "Please restart your MSX",$0D,$0A
-                db      "(emulator) with a cartridge",$0D,$0A
-                db      "inserted.",$00
+                db      "(emulator) with one inserted.",$00
 
 ;-------------------------------------
 ; scan code tables
