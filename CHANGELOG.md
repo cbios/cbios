@@ -13,6 +13,7 @@ date.
 - GTPAD could give a wrong touch pad position when the pen was lifted during the read; the read is also faster
 - PHYDIO returned HL changed after a disk access
 - CALLF gave the called routine a stray flags byte in IY instead of the caller's
+- ISFLIO did not call its hook H.ISFL
 
 ## [0.35] - 2026-12-20
 

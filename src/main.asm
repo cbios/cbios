@@ -2615,9 +2615,8 @@ format:
 ;             not #00 if taking place
 ;            F  - Z set if not taking place
 ; Registers: AF
-; TODO: call H_ISFL
 isflio:
-;                call    H_ISFL
+                call    H_ISFL
                 push    hl
                 ld      hl,(PTRFIL)
                 ld      a,h
