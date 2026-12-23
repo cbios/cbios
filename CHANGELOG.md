@@ -49,6 +49,7 @@ date.
 - CHGMOD and the INI calls coming from SCREEN 7 or 8 wrote part of the tables to a wrong place in VRAM
 - CLRSPR ignored the active page in SCREEN 1, and wrote to VRAM in SCREEN 0 on MSX2+
 - CLS in the sub-ROM ignored the active page in SCREEN 0-4, and did not set the border colour in SCREEN 2-4
+- The palette calls used the wrong palette table in SCREEN 0 with 40 columns, and GETPLT could return a wrong colour
 
 ## [0.35] - 2026-12-20
 

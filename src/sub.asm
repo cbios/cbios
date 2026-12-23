@@ -1811,14 +1811,7 @@ clrspr_attr_8:
 ; Input:     A = the mode (0-8), C = the page; interrupts off
 ; Registers: AF, BC, DE, HL, BC', DE', HL'
 setmode:
-                or      a
-                jr      nz,setmode_found
-                ld      a,(LINLEN)
-                cp      41
-                ccf
-                sbc     a,a             ; -1: 80 columns
-setmode_found:
-                inc     a
+                call    mode_width
                 ld      e,a
                 add     a,a
                 add     a,e
@@ -1962,6 +1955,20 @@ setmode_next:
         ENDIF
                 ret
 
+; Input    : A - a screen mode
+; Output   : A - 0 for SCREEN 0 with 80 columns, 1 with 40, else the mode + 1
+; Registers: F
+mode_width:
+                or      a
+                jr      nz,mode_width_found
+                ld      a,(LINLEN)
+                cp      41
+                ccf
+                sbc     a,a             ; -1: 80 columns
+mode_width_found:
+                inc     a
+                ret
+
 ; For R#2-R#6: the table's address / 64 is shifted right by
 setmode_shifts:
                 db      4,0,5,1,5
@@ -2049,16 +2056,13 @@ rstplt_loop:    in      a,(VDP_DATA)
 ; Registers: AF,BC,DE
 getplt:
                 push    hl
-                push    af
-                call    palette_vram
-                pop     af
-                add     a,a
-                ld      c,a
-                ld      b,0
-                add     hl,bc
+                ld      d,a
+                call    palette_colour
                 call    nsetrd
                 in      a,(VDP_DATA)
                 ld      b,a
+                ex      (sp),hl         ; the VDP needs time between two reads
+                ex      (sp),hl
                 in      a,(VDP_DATA)
                 ld      c,a
                 pop     hl
@@ -2075,12 +2079,7 @@ setplt:
                 push    af
                 push    bc
                 push    hl
-                call    palette_vram
-                ld      a,d
-                add     a,a
-                ld      c,a
-                ld      b,0
-                add     hl,bc
+                call    palette_colour
                 call    nsetwr
                 pop     hl
                 ld      b,d
@@ -2094,41 +2093,37 @@ setplt:
                 out     (VDP_PALT),a    ; set green
                 out     (VDP_DATA),a
                 ret
-;
-; internal - get palette base address from screen mode
-; in : SCRMOD
-; out: HL = base address
-;
+
+; Input    : D - a colour; above 15 it is past the table
+; Output   : HL - its address in the palette table in VRAM
+; Registers: AF, BC
+palette_colour:
+                call    palette_vram
+                ld      c,d
+                ld      b,0
+                add     hl,bc
+                add     hl,bc
+                ret
+
+; Output   : HL - the address of the screen mode's palette table in VRAM
+; Registers: AF, BC
 palette_vram:
                 ld      a,(SCRMOD)
-                or      a
-                call    z,palette_width
-                inc     a
-                ld      hl,palette_vram_table
-                add     a,a
-                add     a,l
+                call    mode_width
                 ld      l,a
-                ld      a,h
-                adc     a,0
-                ld      h,a
+                ld      h,0
+                add     hl,hl
+                ld      bc,palette_vram_table
+                add     hl,bc
                 ld      a,(hl)
                 inc     hl
                 ld      h,(hl)
                 ld      l,a
                 ret
 
-palette_width:
-                ld      h,a
-                ld      a,(LINLEN)
-                cp      40
-                ld      a,h
-                ret     nc
-                dec     a
-                ret
-
 palette_vram_table:
-                dw      $0400           ; SCREEN 0 - WIDTH 40
-                dw      $0f00           ; SCREEN 0 - WIDTH 80
+                dw      $0f00           ; SCREEN 0 - 80 columns
+                dw      $0400           ; SCREEN 0 - 40 columns
                 dw      $2020           ; SCREEN 1
                 dw      $1b80           ; SCREEN 2
                 dw      $2020           ; SCREEN 3
