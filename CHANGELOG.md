@@ -10,6 +10,7 @@ date.
 
 ### Added
 - TRIGHT and TLEFTC in the sub-ROM
+- DSPFNK in the sub-ROM
 
 ### Changed
 - cbios_disk.rom is zerobas tag cbios-disk-rom-8: on MSX2 and newer the clock chip gives the date and time; with one drive, PHYDIO, DSKIO and DSKFMT ask for the right disk, and an open file stays on its own disk
