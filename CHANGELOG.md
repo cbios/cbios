@@ -25,6 +25,7 @@ date.
 - ISFLIO did not call its hook H.ISFL
 - The MSX2 and MSX2+ start-up logo overwrote the RAM at $C000-$EA7F, which a program may keep across a reset
 - A _DISK machine without a disk crashed after MSX-DOS's date question; it shows "No cartridge found." now
+- SCANR and SCANL in the sub-ROM did nothing in SCREEN 5-8 and scanned SCREEN 2 and 4 in the wrong unit
 
 ## [0.35] - 2026-12-20
 

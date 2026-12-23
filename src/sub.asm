@@ -203,12 +203,12 @@ MODEL_MSX:      equ     MODEL_SUBROM
 ; $00C1 SCANR
                 ds      $00C1 - $,$C9
                 ei
-                jp      scanr
+                jp      scanr_sub
 
 ; $00C5 SCANL
                 ds      $00C5 - $,$C9
                 ei
-                jp      scanl
+                jp      scanl_sub
 
 ; $00C9 NVBXLN
                 ds      $00C9 - $,$C9
@@ -752,6 +752,338 @@ tleftc_cell:
 tleftc_cstop:
                 xor     a
                 scf
+                ret
+
+;-------------------------------------
+; $00C1 SCANR
+; Function : PAINT's scan to the right along the graphics cursor's row: skips
+;            pixels of the border colour (BRDATR), then paints the run of
+;            other pixels up to the next border pixel or the row's end in
+;            ATRBYT
+; Input    : DE - more than the most border pixels to skip
+; Output   : HL - the run's length; 0 when the skip used up DE or reached the
+;                 row's end (DE is then 0)
+;            DE - counted down once for each border pixel skipped
+;            C  - not 0 if a pixel was painted, 0 if there was no run or it
+;                 was all ATRBYT already
+;            CLOC, CMASK   - the border pixel after the run, or the row's
+;                            last pixel
+;            CSAVEA, CSAVEM - the run's first pixel
+; Registers: AF, BC, DE, HL
+; Remark   : SCREEN 2-4 work on the multicolour grid. Interrupts are on
+;            afterwards.
+scanr_sub:
+                ld      a,(SCRMOD)
+                cp      5
+                jr      c,scanr_mc
+                ld      hl,(CLOC)
+                ld      a,(BRDATR)
+                ld      b,2             ; to the right, for another colour
+                call    scan_srch       ; HL = the run's first pixel
+                jr      nc,scanr_none
+                push    hl
+                ld      hl,(CLOC)
+                add     hl,de
+                pop     bc
+                jr      c,scanr_none
+                sbc     hl,bc           ; DE - the pixels skipped
+                jr      c,scanr_none
+                jr      z,scanr_none
+                push    hl              ; DE on return
+                ld      h,b
+                ld      l,c
+                call    scan_save
+                push    hl
+                ld      a,(BRDATR)
+                ld      b,0             ; to the right, for this colour
+                call    scan_srch       ; HL = the border
+                ld      (CLOC),hl
+                jr      c,scanr_length
+                ld      hl,255
+                ld      a,(SCRMOD)
+                sub     6
+                cp      2
+                jr      nc,scanr_last
+                inc     h               ; SCREEN 6 and 7: 511
+scanr_last:
+                ld      (CLOC),hl
+                inc     hl
+scanr_length:
+                pop     de
+                and     a
+                sbc     hl,de
+                ld      b,h
+                ld      c,l             ; BC = the run's length
+                ld      h,d
+                ld      l,e
+                ld      a,2
+                call    scan_paint
+                pop     de
+                ret
+scanr_none:
+                ld      hl,0
+                ld      d,h
+                ld      e,l
+                ld      c,l
+                ret
+
+scanr_mc:
+                ld      hl,0
+                ld      c,l             ; nothing painted
+scanr_mc_skip:
+                call    scan_mc_get
+                jr      nz,scanr_mc_run
+                dec     de
+                ld      a,d
+                or      e
+                ret     z               ; DE ran out
+                call    tright
+                jr      nc,scanr_mc_skip
+                ld      d,h             ; the row's end: DE = 0
+                ld      e,l
+                ret
+scanr_mc_run:
+                push    hl
+                ld      hl,(CLOC)
+                call    scan_save
+                pop     hl
+scanr_mc_count:
+                inc     hl
+                call    scan_mc_put
+                call    tright
+                ret     c               ; that was the row's last pixel
+                call    scan_mc_get
+                jr      nz,scanr_mc_count
+                ret
+
+; Saves the pixel HL, CMASK in CSAVEA and CSAVEM.
+; Registers: AF
+scan_save:
+                ld      (CSAVEA),hl
+                ld      a,(CMASK)
+                ld      (CSAVEM),a
+                ret
+
+;-------------------------------------
+; $00C5 SCANL
+; Function : PAINT's scan to the left along the graphics cursor's row: paints
+;            the pixels left of the cursor, up to the next one of the border
+;            colour (BRDATR) or the row's start, in ATRBYT
+; Output   : HL - the number of pixels
+;            C  - not 0 if a pixel was painted, 0 if there was none or all
+;                 were ATRBYT already
+;            CLOC, CMASK - the leftmost of the pixels, or the start
+; Registers: AF, BC, DE, HL
+; Remark   : See SCANR
+scanl_sub:
+                ld      hl,0
+                ld      c,l             ; nothing painted
+                ld      a,(SCRMOD)
+                cp      5
+                jr      c,scanl_mc
+                ld      hl,(CLOC)
+                ld      a,h
+                or      l
+                ret     z
+                push    hl
+                dec     hl
+                push    hl
+                ld      a,(BRDATR)
+                ld      b,4             ; to the left, for this colour
+                call    scan_srch
+                jr      c,scanl_left
+                ld      hl,-1
+scanl_left:
+                inc     hl
+                ld      (CLOC),hl
+                ex      de,hl           ; DE = the leftmost pixel
+                pop     bc              ; the pixel left of the start
+                pop     hl
+                and     a
+                sbc     hl,de
+                push    hl
+                ld      h,b
+                ld      l,c
+                pop     bc              ; BC = the number of pixels
+                ld      a,6             ; to the left, for another colour
+                jr      scan_paint
+
+scanl_mc:
+                call    tleftc
+                ret     c               ; the row's start
+                call    scan_mc_get
+                jp      z,tright        ; back off the border
+                inc     hl
+                call    scan_mc_put
+                jr      scanl_mc
+
+; Paints the BC pixels from X = DE of row CMASK in ATRBYT, unless they all have
+; that colour.
+; Input    : HL, A - X and direction (SCAN_SRCH's B) to look for a pixel of
+;                    another colour
+; Output   : HL = BC on entry; C = $FF if painted, else 0
+; Registers: AF, BC, HL
+scan_paint:
+                push    bc
+                ld      b,a
+                ld      a,(ATRBYT)
+                call    scan_srch
+                pop     bc
+                jr      nc,scan_paint_same
+                and     a
+                sbc     hl,de
+                sbc     hl,bc
+scan_paint_same:
+                ld      h,b
+                ld      l,c
+                ld      c,0
+                ret     nc              ; none, or beyond the run
+                call    scan_cmd
+                ld      a,36
+                call    scan_r17
+                out     (c),e           ; DX
+                out     (c),d
+                call    scan_row        ; DY
+                out     (c),l           ; NX
+                out     (c),h
+                ld      a,1
+                out     (c),a           ; NY
+                xor     a
+                out     (c),a
+                ld      a,(ATRBYT)
+                out     (c),a           ; CLR
+                xor     a
+                out     (c),a           ; ARG
+                ld      a,(SCRMOD)
+                cp      8
+                ld      a,$80           ; LMMV
+                jr      c,scan_paint_go
+                ld      a,$C0           ; HMMV: a pixel is a byte
+scan_paint_go:
+                out     (c),a
+                ld      c,$FF
+                ei
+                ret
+
+; Searches row CMASK of page ACPAGE by the VDP's SRCH command.
+; Input    : HL - X to start from, A - colour, B - ARG: 0 for this colour, 2
+;            for another one, plus 4 to search to the left
+; Output   : C-flag set: found, HL = X; clear: not found
+; Registers: AF, BC, HL
+scan_srch:
+                push    af
+                call    scan_cmd
+                ld      a,32
+                call    scan_r17
+                out     (c),l           ; SX
+                out     (c),h
+                call    scan_row        ; SY
+                ld      a,44
+                call    scan_r17
+                pop     af
+                out     (c),a           ; CLR
+                out     (c),b           ; ARG
+                ld      a,$60           ; SRCH
+                out     (c),a
+                ei
+                call    wait_ce         ; A = S#2, shifted right
+                and     $08             ; BD: found
+                ret     z
+                ld      a,8
+                call    vdpsta
+                ld      l,a
+                ld      a,9
+                call    vdpsta
+                and     1
+                ld      h,a
+                scf
+                ret
+
+; Waits for the VDP to be ready for a command and turns interrupts off.
+; Registers: AF
+scan_cmd:
+                call    wait_ce
+                di
+                ret
+
+; Sets R#17 to A, for writes from that register on through port C.
+; Registers: A, C
+scan_r17:
+                out     (VDP_ADDR),a
+                ld      a,$80 + 17
+                out     (VDP_ADDR),a
+                ld      c,VDP_REGS
+                ret
+
+; Sends row CMASK, page ACPAGE to port C.
+; Registers: AF
+scan_row:
+                ld      a,(CMASK)
+                out     (c),a
+                ld      a,(ACPAGE)
+                out     (c),a
+                ret
+
+; Reads the graphics cursor's block of the multicolour grid.
+; Output   : B - its colour; Z if that is the border colour
+; Registers: AF, B
+scan_mc_get:
+                push    hl
+                ld      hl,(CLOC)
+                call    setrd
+                ex      (sp),hl
+                ex      (sp),hl
+                pop     hl
+                ld      a,(CMASK)
+                rla                     ; C: the left block
+                in      a,(VDP_DATA)
+                jr      nc,scan_mc_right
+                rrca
+                rrca
+                rrca
+                rrca
+scan_mc_right:
+                and     $0F
+                ld      b,a
+                ld      a,(BRDATR)
+                cp      b
+                ret
+
+; Sets the graphics cursor's block to ATRBYT, if it has another colour.
+; Input    : B - its colour
+; Output   : C - not 0 if set, else kept
+; Registers: AF, B
+scan_mc_put:
+                ld      a,(ATRBYT)
+                cp      b
+                ret     z
+                push    hl
+                ld      hl,(CLOC)
+                call    setrd
+                ld      a,(CMASK)
+                ld      c,a             ; the block's bits
+                rla
+                ld      a,(ATRBYT)
+                jr      nc,scan_mc_bits
+                rlca
+                rlca
+                rlca
+                rlca
+scan_mc_bits:
+                and     c
+                ld      b,a
+                ld      a,c
+                cpl
+                ld      c,a
+                in      a,(VDP_DATA)
+                and     c
+                or      b
+                push    af
+                call    setwrt
+                pop     af
+                out     (VDP_DATA),a
+                ld      c,1
+                pop     hl
                 ret
 
 ;-------------------------------------
