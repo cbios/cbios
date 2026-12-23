@@ -32,6 +32,7 @@ date.
 - NVBXLN drew a wrong box unless the corners came in top-left, bottom-right order
 - NVBXFL did not clip its corners, and returned before the VDP had finished
 - BLTMV lost the last byte of a block
+- BLTVM shifted the rows of a block that crosses the edge of the screen
 
 ## [0.35] - 2026-12-20
 
