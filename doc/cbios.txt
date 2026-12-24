@@ -1,4 +1,4 @@
-C-BIOS 0.35
+C-BIOS 0.36
 ===========
 
 This software is a substitute BIOS which is can be used for running MSX
@@ -259,7 +259,7 @@ ver 0.35  2026-12-20(CET) "spinning faster"
           * The C-BIOS_Disk extension also starts on MSX2 machines with
             their own BIOS
           * MSX-DOS's prompts show a cursor while they wait for a key
-next release
+ver 0.36  2026-12-24(CET) "Turbo 2 Music"
           * MSX turbo R, experimental: the C-BIOS_MSXturboR_JP openMSX
             machine, with a disk drive
           * The FM BIOS of MSX-MUSIC plays music on MSX2+ and turbo R, and

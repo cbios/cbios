@@ -8,6 +8,8 @@ date.
 
 ## [Unreleased]
 
+## [0.36] - 2026-12-24
+
 ### Added
 - TRIGHT and TLEFTC in the sub-ROM
 - DSPFNK in the sub-ROM
@@ -298,7 +300,8 @@ date.
 
 Older releases are described in `doc/cbios.txt` and `doc/changelog-old.txt`.
 
-[Unreleased]: https://github.com/cbios/cbios/compare/v0.35...master
+[Unreleased]: https://github.com/cbios/cbios/compare/v0.36...master
+[0.36]: https://github.com/cbios/cbios/compare/v0.35...v0.36
 [0.35]: https://github.com/cbios/cbios/compare/v0.34...v0.35
 [0.34]: https://github.com/cbios/cbios/compare/v0.33...v0.34
 [0.33]: https://github.com/cbios/cbios/compare/v0.32...v0.33
