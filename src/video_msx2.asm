@@ -292,19 +292,14 @@ yae_check:
         ENDIF
 
 ;--------------------------------
-; The graphics cursor: RIGHTC, LEFTC, UPC, DOWNC, TUPC and TDOWNC
-; The sub-ROM has its own, in sub.asm.
+; The graphics cursor: RIGHTC, LEFTC, UPC, DOWNC, TUPC and TDOWNC, here in
+; SCREEN 2 and 4 only: gc_sub passes the other modes on to the sub-ROM.
 ;
-; CLOC and CMASK hold the cursor (see MAPXYC):
-;   SCREEN 2, 4: CLOC = the pattern byte, CMASK = the pixel's bit
-;   SCREEN 3:    CLOC = the pattern byte, CMASK = $F0 (left block) or $0F
-;   SCREEN 5-8:  CLOC = X, CMASK = Y
-; In a pattern table, the 8 rows of a cell are 8 bytes in a row; the next
-; cell to the right is 8 bytes on, the next cell row is $100 bytes on.
-; So one pixel up or down is CLOC -/+ 1 within a cell, -/+ $F9 across a
-; cell's top or bottom row. RIGHTC, LEFTC, UPC and DOWNC do just that in
-; every mode, also in SCREEN 5-8; only TUPC and TDOWNC know about the
-; bitmap modes, where they step Y.
+; CLOC = the pattern byte, CMASK = the pixel's bit (see MAPXYC). In the
+; pattern table, the 8 rows of a cell are 8 bytes in a row; the next cell to
+; the right is 8 bytes on, the next cell row is $100 bytes on. So one pixel
+; up or down is CLOC -/+ 1 within a cell, -/+ $F9 across a cell's top or
+; bottom row.
 ;
 ; All six save HL and DE and end in one shared tail:
 ;   gc_rot:  A -> CMASK; on C continue at gc_move, else at gc_done
@@ -328,7 +323,7 @@ gc_sub:
                 ex      (sp),hl
                 inc     hl
                 ld      a,(hl)
-                pop     hl              ; HL as it was, the caller's address gone
+                pop     hl              ; as it was; the caller's address is gone
 gc_sub_a:                               ; the sub-ROM's entry $00nn, nn = A
                 push    ix
                 ld      ix,0
@@ -340,14 +335,14 @@ gc_sub_a:                               ; the sub-ROM's entry $00nn, nn = A
 ; Function : Moves the graphics cursor one pixel to the right
 ; Output   : A - CMASK
 ; Registers: AF
-; Remark   : outside SCREEN 2 and 4 the masks are SCREEN 3's: $F0 and $0F
 rightc:
+                call    gc_sub
+                ld      a,$A5
                 push    hl
                 push    de
                 ld      de,8
-                call    gc_nibble
+                ld      a,(CMASK)
                 rrca                    ; C set: on to the next byte
-                                        ; ($E1 -> $F0 with C, $1E -> $0F)
 gc_rot:
                 ld      (CMASK),a
                 jr      nc,gc_done
@@ -366,57 +361,15 @@ gc_done:
 ; Function : Moves the graphics cursor one pixel to the left
 ; Output   : A - CMASK
 ; Registers: AF
-; Remark   : outside SCREEN 2 and 4 the masks are SCREEN 3's: $F0 and $0F
 leftc:
+                call    gc_sub
+                ld      a,$AD
                 push    hl
                 push    de
                 ld      de,-8
-                call    gc_nibble
-                jr      c,leftc_bit
-                xor     $99             ; $87 for the left half, else $78
-leftc_bit:
+                ld      a,(CMASK)
                 rlca                    ; C set: back to the previous byte
-                jr      gc_rot          ; ($87 -> $0F with C, $78 -> $F0)
-
-; Output : A = CMASK, C set in SCREEN 2 and 4
-;          Else: A = $1E for the left half, else $E1
-; Changes: AF
-; Remark : $1E and $E1 make one rotation produce the other half's mask, and
-;          the carry tells whether the cursor leaves the byte. Only bit 7 of
-;          CMASK counts, also in SCREEN 5-8, where CMASK holds Y.
-gc_nibble:
-                ld      a,(SCRMOD)
-                cp      4
-                jr      z,gc_nibble_mask
-                cp      2               ; blocks in every other mode
-gc_nibble_mask:
-                ld      a,(CMASK)
-                scf
-                ret     z
-                rla
-                sbc     a,a             ; $FF for the left half
-                xor     $E1
-                ret
-
-; TUPC and TDOWNC in SCREEN 5-8: step Y (CMASK) between 0 and 211.
-tupc_bitmap:
-                ld      a,(CMASK)
-                or      a
-                scf
-                ret     z               ; Y = 0: the top
-                dec     a
-                ld      (CMASK),a
-                or      a
-                ret
-tdownc_bitmap:
-                ld      a,(CMASK)
-                cp      211
-                ccf
-                ret     c               ; Y >= 211: the bottom
-                push    hl
-                push    de
-                inc     a
-                jr      gc_rot          ; C is clear: Y + 1 is stored, nothing moves
+                jr      gc_rot
 
 ;--------------------------------
 ; $0105 TUPC
@@ -426,9 +379,8 @@ tdownc_bitmap:
 ;            Else as UPC; SCREEN 5-8: A = Y
 ; Registers: AF
 tupc:
-                ld      a,(SCRMOD)
-                cp      5
-                jr      nc,tupc_bitmap
+                call    gc_sub
+                ld      a,$B9
                 ld      a,(CLOC)
                 and     7
                 jr      nz,upc          ; not the cell's top row
@@ -442,6 +394,8 @@ tupc:
 ; Output   : A - the row in the cell (0-7) before the move
 ; Registers: AF
 upc:
+                call    gc_sub
+                ld      a,$BD
                 push    hl
                 push    de
                 ld      de,-1
@@ -457,6 +411,8 @@ upc:
 ; Output   : A - the row in the cell (0-7) after the move
 ; Registers: AF
 downc:
+                call    gc_sub
+                ld      a,$B5
                 push    hl
                 push    de
                 ld      de,1
@@ -476,9 +432,8 @@ downc:
 ;            Else as DOWNC; SCREEN 5-8: A = Y
 ; Registers: AF
 tdownc:
-                ld      a,(SCRMOD)
-                cp      5
-                jr      nc,tdownc_bitmap
+                call    gc_sub
+                ld      a,$B1
                 ld      a,(CLOC)
                 inc     a
                 and     7
@@ -491,26 +446,15 @@ gc_edge:                                ; TUPC and TDOWNC at the screen's edge
                 ret
 
 ; Output : C set if the graphics cursor is on or beyond the last cell row of
-;          the pattern table: 24 rows from GRPCGP in SCREEN 2 and 4, else 6
-;          rows from MLTCGP. Z set if it is on the first one or above the
-;          table; both unsigned, so $FF00 is neither
+;          the pattern table, 24 rows from GRPCGP. Z set if it is on the
+;          first one or above the table; both unsigned, so $FF00 is neither
 ; Changes: AF
-; Remark : MSX1 counts the 6 rows from 0.
 gc_row:
                 push    hl
                 push    de
-                ld      a,(SCRMOD)
-                sub     4
-                jr      z,gc_row_bits
-                xor     -2              ; Z in SCREEN 2; clears C for the sbc
-gc_row_bits:
-                ld      hl,(MLTCGP)
-                ld      a,4             ; the last cell row - 1
-                jr      nz,gc_row_base
-                ld      hl,(GRPCGP)
-                ld      a,$16
-gc_row_base:
-                ex      de,hl
+                ld      de,(GRPCGP)
+                ld      a,$16           ; the last cell row - 1
+                and     a               ; clears C for the sbc
                 ld      hl,(CLOC)
                 sbc     hl,de           ; H = the cursor's cell row
                 jr      c,gc_row_above
