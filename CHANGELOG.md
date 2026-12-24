@@ -57,6 +57,7 @@ date.
 - CHGCLR in the sub-ROM set wrong colours for values above 15
 - WRTVDP in the MSX2+ sub-ROM kept no copies of R#25-R#27
 - WRTVDP did not pass on a change of R#0's external video bit to R#9 and the AV control port
+- CHPUT saved the cursor column in TTYPOS counted from 1 instead of 0
 - SETPAG set the VDP's table registers wrongly in every mode but SCREEN 7
 - NRDVRM and NWRVRM in the sub-ROM ignored the active page in SCREEN 0-4
 - CHGMOD 4 did not go back to page 0

@@ -45,8 +45,9 @@ chput:
                 push    af
                 call    chput_decode_char
                 call    chput_restore_cursor
-                ld      a,(CSRX)                ; CSRX -> TTYPOS
-                ld      (TTYPOS),a
+                ld      a,(CSRX)
+                dec     a
+                ld      (TTYPOS),a              ; the column, from 0
 chput_exit:
                 pop     af
                 pop     bc
