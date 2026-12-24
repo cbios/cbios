@@ -38,7 +38,7 @@ date.
 ### Fixed
 - The start-up wrote RET instructions past the end of the hooks, up to $FFE7 instead of $FFD8; an MSX1 no longer writes anything above the hooks
 - The start-up's RAM search left $F0 in the first byte of every RAM page; a disk's boot loader that ran through empty RAM reset the machine
-- GTPAD could give a wrong touch pad position when the pen was lifted during the read; the read is also faster
+- GTPAD could give a wrong touch pad position when the pen was lifted or moved during the read
 - PHYDIO returned HL changed after a disk access
 - CALLF gave the called routine a stray flags byte in IY instead of the caller's
 - ISFLIO did not call its hook H.ISFL

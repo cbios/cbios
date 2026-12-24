@@ -858,22 +858,42 @@ gtpad_done:
                 ret
 
 gtpad_sense:
-                ; If touched, read three conversions: SI during one picks
-                ; the channel of the next. The first is discarded, then X, Y.
+                ; If touched: SI during a conversion picks the channel of the
+                ; next one, so the first is discarded. Then X and Y, until two
+                ; pairs in a row differ by 4 or less: the pen may move between
+                ; X and Y.
                 ld      a,l
                 call    gtpad_out       ; CS high
                 in      a,(PSG_STAT)
                 rra                     ; CF = pin 1: not touched
                 jr      c,gtpad_done
                 call    gtpad_frame_si  ; SI low: X next
-                call    gtpad_frame_si  ; SI high: E = X, Y next
-                ld      d,e
-                call    gtpad_frame_si  ; SI low: E = Y
+                call    gtpad_xy
+gtpad_again:
+                push    de
+                call    gtpad_xy
+                ex      (sp),hl         ; HL = the pair before
+                ld      a,h
+                sub     d
+                add     a,4
+                cp      9
+                ld      a,l
+                pop     hl
+                jr      nc,gtpad_again
+                sub     e
+                add     a,4
+                cp      9
+                jr      nc,gtpad_again
                 in      a,(PSG_STAT)
                 rra                     ; lifted meanwhile: X and Y are wrong
                 jr      c,gtpad_done
                 ld      (PADY),de       ; PADY = E, PADX = D
                 jr      gtpad_done      ; CF = 0: $FF
+
+; Read a pair: D = X, E = Y. The rest is as gtpad_frame_si's.
+gtpad_xy:
+                call    gtpad_frame_si  ; SI high: E = X, Y next
+                ld      d,e             ; and on: SI low: E = Y, X next
 
 ; Toggle SI, read one conversion and start the next.
 ; Input:   C = R15 (CS high), H = SCK, L = CS
