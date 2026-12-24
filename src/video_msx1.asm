@@ -29,29 +29,8 @@
 ; THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ;
 
-; The video routines in the main ROM of an MSX1. MSX2 and up have
-; video_msx2.asm, the sub-ROM has video_sub.asm.
-
-;--------------------------------
-; $0041 DISSCR
-; Function : inhibits the screen display
-; Registers: AF, BC
-disscr:
-                ld      a,(RG1SAV)
-                and     $BF
-                jr      wrtvdp_r1
-
-;--------------------------------
-; $0044 ENASCR
-; Function : displays the screen
-; Registers: AF, BC
-enascr:
-                ld      a,(RG1SAV)
-                or      $40
-wrtvdp_r1:                              ; VDP R#1 := A
-                ld      b,a
-                ld      c,1
-                jp      wrtvdp
+; The video routines that only the main ROM of an MSX1 has. The rest:
+; video_main.asm and video_shared.asm.
 
 ;--------------------------------
 ; 0047$ WRTVDP
@@ -97,19 +76,6 @@ rdvrm:
                 ; an AND, as it leaves F with H set
                 and     $FF
                 in      a,(VDP_DATA)
-                ret
-
-;--------------------------------
-; $004D WRTVRM
-; Function : Writes data in VRAM
-; Input    : HL - address write
-;            A  - value write
-; Registers: AF
-wrtvrm:
-                push    af
-                call    setwrt
-                pop     af
-                out     (VDP_DATA),a
                 ret
 
 ;--------------------------------
@@ -291,48 +257,6 @@ chgmod_finish_lp:
 
                 ei
                 jp      enascr
-
-;--------------------------------
-; $0062 CHGCLR
-; Function : Changes the screencolors
-; Input    : Foregroundcolor in FORCLR
-;            Backgroundcolor in BAKCLR
-;            Bordercolor in BDRCLR
-; Registers: All
-; Remark   : The sub-ROM's CHGCLR first cuts FORCLR and BAKCLR to 4 bits,
-;            except in SCREEN 8.
-chgclr:
-                ld      hl,FORCLR               ; FORCLR, BAKCLR, BDRCLR
-                ld      a,(hl)
-                add     a,a
-                add     a,a
-                add     a,a
-                add     a,a
-                inc     hl
-                or      (hl)
-                ld      e,a                     ; E := FORCLR*16 + BAKCLR
-                ld      b,a
-                ; R#7 is the text colours in SCREEN0, the border colour
-                ; in all other screens. In the main ROM an invalid SCRMOD
-                ; from $81 to $FF gets the text colours too.
-                ld      a,(SCRMOD)
-                ld      d,a
-                dec     a
-                rla                             ; Cy: SCRMOD 0 or $81-$FF
-                jr      c,chgclr_r7
-                inc     hl
-                ld      b,(hl)                  ; B := BDRCLR
-chgclr_r7:
-                ld      c,7
-                call    wrtvdp                  ; preserves DE
-                dec     d
-                ret     nz
-
-                ; SCREEN1: fill the colour table
-                ld      a,e
-                ld      hl,(T32COL)
-                ld      bc,$0020
-                jp      filvrm
 
 ;--------------------------------
 ; $0069 CLRSPR
@@ -730,63 +654,6 @@ set_base_address_table:
                 db      $00,$00,$06,$0A,$05,$09,$05
 
 ;------------------------------
-; $0084 CALPAT
-; Returns the address of a sprite pattern in the sprite pattern table.
-; Input:     A  = pattern number
-; Output:    HL = address
-;            DE = offset of the pattern in the table
-;            A  = the pattern size in bytes (8 or 32)
-;            Z-flag set for 8x8 sprites
-; Changes:   AF, DE, HL
-calpat:
-                ld      h,0
-                ld      l,a
-                add     hl,hl
-                add     hl,hl
-                add     hl,hl
-                call    gspsiz
-                jr      nc,calpat_8
-                add     hl,hl
-                add     hl,hl
-calpat_8:       ex      de,hl
-                ld      hl,(PATBAS)
-                cp      8               ; Z: 8x8 sprites (A = 8 or 32); S, P/V clear
-                add     hl,de           ; H, C and bits 3 and 5 from the add
-                ret
-
-;------------------------------
-; $0087 CALATR
-; Returns the address of a sprite in the sprite attribute table.
-; Input:     A  = sprite number
-; Output:    HL = address
-;            DE = offset of the sprite in the table
-; Changes:   F, DE, HL
-calatr:
-                ld      l,a
-                ld      h,0
-                add     hl,hl
-                add     hl,hl
-                ex      de,hl
-                ld      hl,(ATRBAS)
-                add     hl,de
-                ret
-
-;------------------------------
-; $008A GSPSIZ
-; Returns the current sprite-size in bytes.
-; Output:    A  = sprite-size in bytes
-;            CF = set when size is 16x16, otherwise reset
-; Changes:   AF
-gspsiz:
-                ld      a,(RG1SAV)
-                rrca
-                rrca
-                ld      a,8
-                ret     nc
-                ld      a,32
-                ret
-
-;------------------------------
 ; $008D GRPPRT
 ; Function : Draws a character on a graphics screen at GRPACX, GRPACY in
 ;            FORCLR, and moves GRPACX on; CR moves to the next text line
@@ -1034,43 +901,6 @@ cls_screen3:
                 ld      bc,$600         ; 64 x 48 blocks, two per byte
                 ld      hl,(MLTCGP)
                 jp      cls_fill
-
-; $0105 GETPAT
-; Function : Returns current pattern of a character
-; Input    : A  - ASCII code of character
-; Output   : Pattern in PATWRK starting from address #FC40
-; Registers: All
-; Remark   : Same as routine in MSX1-BIOS, but there it doesn't exist as
-;            a BIOS-call
-getpat:
-                ld      bc,(CGPNT+1)
-                ld      l,a
-                ld      h,0
-                add     hl,hl
-                add     hl,hl
-                add     hl,hl
-                add     hl,bc
-                ld      b,8
-                ld      de,PATWRK
-getpat_loop:
-                call    font_byte
-                ld      (de),a
-                inc     de
-                inc     hl
-                djnz    getpat_loop
-                ret
-
-; Input    : HL - an address in the slot in CGPNT
-; Output   : A - the byte there; interrupts are off
-; Registers: F
-font_byte:
-                push    bc
-                push    de
-                ld      a,(CGPNT)
-                call    rdslt
-                pop     de
-                pop     bc
-                ret
 
 ;--------------------------------
 ; The graphics cursor: RIGHTC, LEFTC, UPC, DOWNC, TUPC and TDOWNC
@@ -1388,16 +1218,6 @@ storec:
                 ret
 
 ;--------------------------------
-; $0114 FETCHC
-; Function : Gets current cursor addresses mask pattern
-; Output   : HL - Cursor address
-;            A  - Mask pattern
-fetchc:
-                ld      a,(CMASK)
-                ld      hl,(CLOC)
-                ret
-
-;--------------------------------
 ; $011A SETATR
 ; Function : Sets the colour for SETC and NSETCX (ATRBYT)
 ; Input    : A  - the colour, 0-15
@@ -1628,16 +1448,6 @@ nsetcx_px:
                 pop     hl
                 dec     l
                 jr      nz,nsetcx_px
-                ret
-
-;--------------------------------
-; $0126 GTASPC
-; Function : Gets the screen's aspect ratio, for CIRCLE
-; Output   : DE - ASPCT1, HL - ASPCT2
-; Registers: DE, HL
-gtaspc:
-                ld      de,(ASPCT1)
-                ld      hl,(ASPCT2)
                 ret
 
 ;--------------------------------

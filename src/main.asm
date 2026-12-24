@@ -635,6 +635,8 @@ romid:
         ELSE
                 include "video_msx2.asm"
         ENDIF
+                include "video_main.asm"
+                include "video_shared.asm"
                 include "debug.asm"
 
 ; $0000 CHKRAM

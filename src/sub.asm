@@ -466,6 +466,7 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 include "debug.asm"
                 include "slot.asm"
                 include "video_sub.asm"
+                include "video_shared.asm"
 
 ;-------------------------------------
 ; $0085 DOGRPH
