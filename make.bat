@@ -26,4 +26,8 @@ IF %1.==pasmo. pasmo -I disk disk\disk.asm ..\derived\bin\cbios_disk.rom
 copy /b kanji16.bin ..\derived\bin\cbios_kanji.rom > NUL
 :END
 cd ..
+rem The turbo R's one ROM chip: see the Makefile.
+FOR %%i IN (327680;98304;49152) DO del derived\%%i 2> NUL
+FOR %%i IN (327680;98304;49152) DO fsutil file createnew derived\%%i %%i > NUL
+copy /b derived\327680+derived\bin\cbios_main_msxtr_jp.rom+derived\98304+derived\bin\cbios_sub_msxtr.rom+derived\49152 derived\bin\cbios_msxtr_jp.rom > NUL
 :QUIT

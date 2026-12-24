@@ -80,13 +80,22 @@ derived/bin/cbios_disk.rom: $(wildcard src/disk/* src/disk/basic/*)
 	@mkdir -p $(@D) derived/lst
 	@$(PASMO) -I src/disk src/disk/disk.asm $@ derived/lst/cbios_disk.lst
 
-# The kanji font of the Japanese MSX2 and MSX2+: see src/kanji16-license.txt.
+# The kanji font of the Japanese MSX2 and up: see src/kanji16-license.txt.
 ROMS_FULLPATH+=derived/bin/cbios_kanji.rom
 all: derived/bin/cbios_kanji.rom
 derived/bin/cbios_kanji.rom: src/kanji16.bin
 	@echo "Copying: $<"
 	@mkdir -p $(@D)
 	@cp $< $@
+
+# The turbo R's one ROM chip, in blocks of 8 KB: 40-43 the main ROM, 56-57 the
+# sub-ROM. DRAM mode shows RAM in the place of those blocks. The rest is empty.
+ROMS_FULLPATH+=derived/bin/cbios_msxtr_jp.rom
+all: derived/bin/cbios_msxtr_jp.rom
+derived/bin/cbios_msxtr_jp.rom: derived/bin/cbios_main_msxtr_jp.rom derived/bin/cbios_sub_msxtr.rom
+	@echo "Joining: $^"
+	@(head -c 327680 /dev/zero; cat $<; head -c 98304 /dev/zero; \
+		cat $(word 2,$^); head -c 49152 /dev/zero) > $@
 
 ifeq ($(filter clean,$(MAKECMDGOALS)),)
 
