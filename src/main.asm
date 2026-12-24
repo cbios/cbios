@@ -616,11 +616,13 @@ romid:
                 ds      $0183 - $
                 jp      getcpu
 
-; TODO: $0186 PCMPLY and $0189 PCMREC
+; $0186 PCMPLY
                 ds      $0186 - $
-                ret
+                jp      pcmply
+
+; $0189 PCMREC
                 ds      $0189 - $
-                ret
+                jp      pcmrec
         ENDIF
 
 ; -------------------
