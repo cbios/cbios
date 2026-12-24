@@ -719,9 +719,11 @@ grpprt_sub:
                 call    z,grpsub_line
                 jr      grpsub_done
 grpsub_print:
-                call    grpsub_char
+                call    getpat
                 ld      a,(FORCLR)
                 ld      (ATRBYT),a
+                ld      ix,PATWRK
+                call    grpsub_cell
 grpsub_done:
                 pop     af
                 pop     bc
@@ -730,8 +732,10 @@ grpsub_done:
                 ei
                 ret
 
-grpsub_char:
-                call    getpat
+; Draws the 8 x 8 pattern at IX in ATRBYT and BAKCLR, and moves the accumulator
+; to the next cell. Does nothing if that is outside the screen.
+; Registers: AF, BC, DE, HL, AF'
+grpsub_cell:
                 ld      hl,(GRPACY)
                 ld      de,-212
                 add     hl,de
@@ -773,15 +777,20 @@ grpsub_y:
                 ld      (hl),a
                 ret
 
-; Draws the first B lines of the pattern in PATWRK.
+; Draws the first B lines of the pattern at IX.
 ; Registers: AF, BC, DE, HL, AF'
 ; Remark   : The VDP takes a dot sooner than the loop comes back.
 ;            At the right edge the VDP goes on with the next line while the
 ;            pattern's own line is not finished, so a clipped character's
 ;            lines run into each other.
 grpsub_draw:
-                ld      de,PATWRK
-                ld      hl,(FORCLR)     ; L = FORCLR, H = BAKCLR
+                push    ix
+                pop     de
+                ld      a,(BAKCLR)
+                ld      h,a
+                ld      a,(ATRBYT)
+                ld      l,a             ; L = ATRBYT, H = BAKCLR
+                push    hl
                 ld      a,(de)
                 rlca
                 ld      a,l
@@ -830,6 +839,9 @@ grpsub_sent:
                 jr      nz,grpsub_pixel
                 inc     de
                 djnz    grpsub_row
+                pop     hl
+                ld      a,l
+                ld      (ATRBYT),a
                 ret
 
 ; Starts LMMC for 8 x B pixels at the graphics accumulator.
@@ -3647,20 +3659,139 @@ chgmdp:
 
 ;-------------------------------------
 ; $01BD KNJPRT
-; Function:  Puts Kanji-character on graphical screen (5-8)
-; Input:     BC - JIS Kanji-character code
-;            A  - Display-mode (0=full, 1=even, 2=odd)
-; Registers: AF
-; NOTE: this implementation is still a stub!
+; Function:  Draws a character of the kanji ROM at the graphics accumulator, in
+;            SCREEN 5 and up, and moves that 16 to the right
+; Input:     BC - JIS code: B $21-$27 or $30-$4F, on an MSX2+ also $50-$74;
+;                 C $21-$7E. Another code does nothing
+;            A  - 0: 16 x 16; 1: the even rows only, as 8 lines; other: the
+;                 odd rows
+;            GRPACX, GRPACY for the position
+;            ATRBYT, BAKCLR for the colours
+;            LOGOPR for logical operator
+; Registers: F, IX
+; Remark:    Drawn as GRPPRT draws its cells: the right half goes to the next
+;            line if it starts at the right edge. Without a kanji ROM the
+;            character is a solid block. Interrupts are on afterwards.
+KNJ_BUF:        equ     SX + 15                 ; in BUF
+
 knjprt:
                 push    hl
+                push    de
+                push    bc
                 push    af
-                ld      hl,knjprt_text
-                call    print_debug
+                ld      a,c
+                sub     $20
+                ld      e,a
+                dec     a
+                cp      $7E - $20
+                jr      nc,knj_done
+                ld      d,-2                    ; the ROM has no rows $28-$2F
+                ld      a,b
+                sub     $30
+        IF VDP = V9958
+                cp      $75 - $30
+        ELSE
+                cp      $50 - $30
+        ENDIF
+                jr      c,knj_row
+                ld      d,0
+                add     a,$30 - $21
+                cp      $28 - $21
+knj_done:
+                jp      nc,grpsub_done
+knj_row:
+                ld      a,b
+                sub     $20
+                ld      b,a
+                add     a,a
+                add     a,b
+                ld      l,a
+                ld      h,0
+                ld      b,5
+knj_number:
+                add     hl,hl
+                djnz    knj_number
+                add     hl,de                   ; the number: 96 to a row
+
+                ld      c,$D8                   ; the ports for 0-$FFF
+        IF VDP = V9958
+                bit     4,h
+                jr      z,knj_port
+                ld      c,$DA                   ; and for $1000-$1FFF
+knj_port:
+        ENDIF
+                out     (c),l                   ; bits 0-5
+                add     hl,hl
+                add     hl,hl
+                inc     c
+                out     (c),h                   ; bits 6-11
                 pop     af
+                push    af
+                ld      hl,KNJ_BUF
+                or      a
+                jr      nz,knj_half
+                ld      b,32                    ; upper left, upper right, lower
+                inir                            ; left, lower right
+                jr      knj_draw
+knj_half:
+                dec     a
+                jr      z,knj_even
+                in      a,(c)
+knj_even:
+                call    knj_rows                ; to two cells: left, right
+                ld      l,(KNJ_BUF + 8) & $FF
+                call    knj_rows
+                ld      l,(KNJ_BUF + 4) & $FF
+                call    knj_rows
+                ld      l,(KNJ_BUF + 12) & $FF
+                call    knj_rows
+knj_draw:
+                ld      ix,KNJ_BUF
+                ld      de,(GRPACY)
+                ld      hl,(GRPACX)
+                push    de
+                push    hl
+                call    knj_pair
                 pop     hl
+                pop     de
+                pop     af
+                push    af
+                push    de
+                push    hl
+                or      a
+                jr      nz,knj_drawn
+                ld      (GRPACX),hl
+                ld      hl,8
+                add     hl,de
+                ld      (GRPACY),hl
+                call    knj_pair
+knj_drawn:
+                pop     hl
+                ld      de,16
+                add     hl,de
+                ld      (GRPACX),hl
+                pop     hl
+                ld      (GRPACY),hl
+                jp      grpsub_done
+
+; HL gets every second one of 8 bytes from port C. Registers: AF, B, HL
+knj_rows:
+                ld      b,4
+knj_rows_lp:
+                ini
+                inc     b
+                in      a,(c)
+                djnz    knj_rows_lp
                 ret
-knjprt_text:    db      "KNJPRT",0
+
+; Draws two cells. Registers: as grpsub_cell
+knj_pair:
+                call    knj_cell
+knj_cell:
+                call    grpsub_cell
+                ld      de,8
+                add     ix,de
+                ret
 
 ;-------------------------------------
 ; $01F5 REDCLK

@@ -22,6 +22,7 @@ date.
 - An MSX2 or MSX2+ starts with the clock chip's settings: screen position, mode, width and colours
 - PROMPT, SDFSCR and SETSCR in the sub-ROM
 - BLTVD, BLTDV, BLTMD and BLTDM in the sub-ROM, with a disk ROM
+- KNJPRT in the sub-ROM draws a character of the kanji ROM
 
 ### Changed
 - cbios_disk.rom is zerobas tag cbios-disk-rom-9: on MSX2 and newer the clock chip gives the date and time; with one drive, PHYDIO, DSKIO and DSKFMT ask for the right disk, and an open file stays on its own disk
