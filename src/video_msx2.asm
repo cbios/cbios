@@ -315,10 +315,7 @@ yae_check:
 ; operand of the LD A,n that follows the call.
 ; Changes: AF
 gc_sub:
-                ld      a,(SCRMOD)
-                xor     2
-                ret     z
-                cp      6               ; SCREEN 4
+                call    gc_mode
                 ret     z
                 ex      (sp),hl
                 inc     hl
@@ -329,6 +326,15 @@ gc_sub_a:                               ; the sub-ROM's entry $00nn, nn = A
                 ld      ix,0
                 ld      ixl,a
                 jp      subrom
+
+; Output   : Z set in SCREEN 2 and 4
+; Changes: AF
+gc_mode:
+                ld      a,(SCRMOD)
+                xor     2
+                ret     z
+                cp      6               ; SCREEN 4
+                ret
 
 ;--------------------------------
 ; $00FC RIGHTC
@@ -779,11 +785,8 @@ gc_cell:
 ;            after the row. In SCREEN 5-8 that is of little use, as RIGHTC
 ;            there moves the cursor as in SCREEN 3.
 nsetcx:
-                ld      a,(SCRMOD)
-                cp      3
-                jr      z,nsetcx_px
-                cp      5
-                jr      nc,nsetcx_px
+                call    gc_mode
+                jr      nz,nsetcx_px
                 ; Per byte: C = its pixels from the row's start rightward, B =
                 ; the same shifted right once per pixel counted off DE; then
                 ; C - B are the pixels in the row (B = 0: all of C).
@@ -846,10 +849,7 @@ nsetcx_px:
 ; Registers: AF
 pntini:
                 push    af
-                ld      a,(SCRMOD)
-                cp      2
-                jr      z,pntini_atrbyt
-                cp      4
+                call    gc_mode
                 jr      z,pntini_atrbyt
                 pop     af
                 ld      (BRDATR),a
