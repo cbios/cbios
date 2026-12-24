@@ -11,3 +11,6 @@ Installation instructions:
    disk drive cartridge with C-BIOS's disk ROM, for an MSX machine
    without a disk drive of its own: MSX-DOS 1, and Disk BASIC on a
    machine with MSX BASIC (tested under MSX1 BASIC).
+4. Optionally, copy "extensions/C-BIOS_MSX-MUSIC.xml" there too: an FM
+   music cartridge with C-BIOS's FM BIOS, for an MSX machine without
+   MSX-MUSIC. It has no BASIC statements (CALL MUSIC).
