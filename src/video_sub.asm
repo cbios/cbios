@@ -196,30 +196,6 @@ grpprt_step:
                 ld      a,32
                 ret
 
-;-------------------------------------
-; $0131(sub) VDPSTA
-; Read VDP status register.
-; Input:   A = number of status register
-; Output:  A = value read
-; Changes: F
-vdpsta:
-                di
-                ; Select desired status register.
-                out     (VDP_ADDR),a
-                ld      a,$80 + 15
-                out     (VDP_ADDR),a
-                ; Read status register.
-                in      a,(VDP_STAT)
-                push    af
-                ; Restore status register 0.
-                xor     a
-                out     (VDP_ADDR),a
-                ld      a,$80 + 15
-                out     (VDP_ADDR),a
-                ei
-                pop     af
-                ret
-
 ;--------------------
 ;Initializes VDP routine
 ;--------------------
@@ -486,13 +462,6 @@ cls_wrtvdp:     di
                 or      $80
                 out     (VDP_ADDR),a
                 ei
-                ret
-
-wait_ce:
-                ld      a,2
-                call    vdpsta
-                rra
-                jr      c,wait_ce
                 ret
 
         IF VDP = V9958

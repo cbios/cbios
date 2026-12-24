@@ -626,6 +626,39 @@ nwrvrm:
                 pop     af
                 out     (VDP_DATA),a
                 ret
+
+;-------------------------------------
+; $0131(sub) VDPSTA
+; Read VDP status register.
+; Input:   A = number of status register
+; Output:  A = value read
+; Changes: F
+vdpsta:
+                di
+                ; Select desired status register.
+                out     (VDP_ADDR),a
+                ld      a,$80 + 15
+                out     (VDP_ADDR),a
+                ; Read status register.
+                in      a,(VDP_STAT)
+                push    af
+                ; Restore status register 0.
+                xor     a
+                out     (VDP_ADDR),a
+                ld      a,$80 + 15
+                out     (VDP_ADDR),a
+                ei
+                pop     af
+                ret
+
+; Waits until the VDP has finished its command.
+; Output   : A = S#2, shifted right
+wait_ce:
+                ld      a,2
+                call    vdpsta
+                rra
+                jr      c,wait_ce
+                ret
         ENDIF
 
 ; vim:ts=8:expandtab:filetype=z8a:syntax=z8a:

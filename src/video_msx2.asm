@@ -607,21 +607,6 @@ setatr_sc6_low:
                 pop     hl
                 jr      setatr_set
 
-; The sub-ROM's SETC applies LOGOPR, this one doesn't.
-setc_bitmap:
-                push    hl
-                ld      hl,LOGOPR
-                ld      a,(hl)
-                ld      (hl),0
-                push    af
-                ld      ix,$009D        ; SETC in the sub-ROM
-                call    extrom
-                pop     af
-                ld      (hl),a
-                pop     hl
-                ld      a,$50
-                ret
-
 ;--------------------------------
 ; $011D READC
 ; Function : Reads the colour of the pixel at the graphics cursor
@@ -652,9 +637,12 @@ readc_bg:
 ; $0120 SETC
 ; Function : Sets the pixel at the graphics cursor to the colour ATRBYT
 ; Output   : A  - the pattern byte written, or the colour byte if that changed
-;                 SCREEN 3: the pattern byte; SCREEN 5-8: $50
-; Registers: AF
-; Remark   : SCREEN 2 and 4 hold two colours per 8 pixels: the bit of a pixel
+;                 SCREEN 3: the pattern byte; SCREEN 5-8: $50;
+;                 SCREEN 10: 0
+; Registers: AF; SCREEN 5-8: HL = CLOC
+; Remark   : SCREEN 3 and 10: the sub-ROM's SETC. SCREEN 5-8 here, with the
+;            VDP's PSET. LOGOPR is not used.
+;            SCREEN 2 and 4 hold two colours per 8 pixels: the bit of a pixel
 ;            in the pattern byte picks the colour byte's foreground (set) or
 ;            background (clear). SETC clears the bit if ATRBYT is the
 ;            background and sets it if it is the foreground. Else ATRBYT
@@ -666,6 +654,8 @@ readc_bg:
 ;            they follow A.
 setc:
                 ld      a,(SCRMOD)
+                cp      3
+                jr      z,setc_multi
                 cp      5
                 jr      nc,setc_bitmap
                 push    hl
@@ -684,7 +674,6 @@ setc_cell:
                 call    gc_cell
                 ld      a,(ATRBYT)
                 ld      e,a
-                jr      c,setc_sc3
                 ld      a,b
                 or      d
                 ld      b,a             ; B = the pattern byte with the bit set
@@ -722,9 +711,7 @@ setc_set:
                 pop     hl              ; the colour byte's address
                 jr      z,setc_done
                 ld      a,e
-setc_colour:
                 xor     c
-setc_write:
                 call    wrtvrm          ; the colour byte
 setc_done:
                 or      a
@@ -733,36 +720,64 @@ setc_pop:
                 pop     bc
                 pop     hl
                 ret
-setc_sc3:
-                bit     7,d             ; SCREEN 3: CMASK's bit 7 picks the upper
-                jr      z,setc_sc3_lo   ; nibble for ATRBYT, shifted
-                add     a,a
-                add     a,a
-                add     a,a
-                add     a,a
-setc_sc3_lo:
-                ld      b,a
-                ld      a,d
-                cpl
-                and     c
-                or      b               ; the byte AND NOT CMASK, OR ATRBYT whole
-                pop     hl              ; the pattern byte's address, as HL
-                jr      setc_write
+setc_multi:
+                ld      a,$9D
+                jp      gc_sub_a
+
+; X = CLOC, Y = CMASK on page ACPAGE, colour ATRBYT.
+setc_bitmap:
+        IF VDP = V9958
+                call    yae_check       ; SCREEN 10: the sub-ROM's
+                jr      nz,setc_pset
+                push    hl
+                ld      hl,LOGOPR
+                ld      a,(hl)
+                ld      (hl),0
+                push    af
+                call    setc_multi
+                pop     af
+                ld      (hl),a
+                pop     hl
+                xor     a
+                ret
+setc_pset:
+        ENDIF
+                call    wait_ce
+                di
+                ld      a,36
+                call    setc_reg        ; R#36 and up
+                ld      hl,(CLOC)
+                ld      a,l
+                out     (VDP_REGS),a    ; DX
+                ld      a,h
+                out     (VDP_REGS),a
+                ld      a,(CMASK)
+                out     (VDP_REGS),a    ; DY
+                ld      a,(ACPAGE)
+                out     (VDP_REGS),a
+                ld      a,44
+                call    setc_reg
+                ld      a,(ATRBYT)
+                out     (VDP_REGS),a    ; the colour
+                xor     a
+                out     (VDP_REGS),a    ; the argument
+                ld      a,$50
+                out     (VDP_REGS),a    ; PSET
+                ei
+                ret
+; Selects VDP register A for writes to VDP_REGS, which counts up.
+setc_reg:
+                out     (VDP_ADDR),a
+                ld      a,$80 + 17
+                out     (VDP_ADDR),a
+                ret
 
 ; Input  : HL = the address of a pattern byte
-; Output : B = the pattern byte, C = the colour byte for it, HL = its
-;          address; SCREEN 3: C set, HL unchanged, B = $80, C = the pattern
-;          byte, which holds two colours
+; Output : B = the pattern byte, C = the colour byte for it, HL = its address
 ; Changes: AF
 gc_cell:
                 call    rdvrm
-                ld      c,a
-                ld      b,$80
-                ld      a,(SCRMOD)
-                cp      3
-                scf
-                ret     z
-                ld      b,c
+                ld      b,a
                 ld      a,h
                 xor     $20             ; the colour byte is $2000 away
                 ld      h,a
