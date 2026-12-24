@@ -39,12 +39,20 @@
                 dw      0,0,0
 
                 ds      8,0
+        IF CARTRIDGE
+                ; Programs know an FM-PAC by this name. They then turn its
+                ; ports on themselves, or call INIOPL.
+                db      "PAC2OPLL"
+        ELSE
                 db      "APRLOPLL"
+        ENDIF
 
                 include "systemvars.asm"
 
 OPLL_REG:       equ     $7C
 OPLL_DATA:      equ     $7D
+FMPAC_PORTS:    equ     $7FF6           ; the cartridge: bit 0 turns the two
+                                        ; ports on, a reset turns them off
 
 ; The work area the program gives (at most 160 bytes). IX points to it.
 MW_PLAYING:     equ     0               ; $FF: a tune plays
@@ -100,6 +108,10 @@ tstbgm_end:
 iniopl:
                 di
                 push    hl
+        IF CARTRIDGE
+                ld      hl,FMPAC_PORTS
+                set     0,(hl)
+        ENDIF
                 call    work_cell
                 pop     de
                 ld      (hl),e

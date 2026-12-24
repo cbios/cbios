@@ -25,7 +25,7 @@ date.
 - KNJPRT in the sub-ROM draws a character of the kanji ROM
 - cbios_kanji.rom, a 16x16 kanji font from the public domain Shinonome font, for the Japanese MSX2 (JIS level 1) and MSX2+ (levels 1 and 2) machines
 - The FM BIOS of MSX-MUSIC on the MSX2+ works: WRTOPL, INIOPL, MSTART, MSTOP, RDDATA, OPLDRV and TSTBGM; the 64 voices are C-BIOS's own and sound different from other makers'
-- The C-BIOS_MSX-MUSIC openMSX extension: an FM music cartridge with C-BIOS's FM BIOS, for machines without MSX-MUSIC
+- The C-BIOS_MSX-MUSIC openMSX extension: an FM music cartridge with C-BIOS's FM BIOS, for machines without MSX-MUSIC, and 8 KB of SRAM for games that save to an FM-PAC
 - The auto-fire slider (Ren-Sha Turbo) on the Japanese MSX2+ machines, in openMSX: `set renshaturbo 0` (off) to `100`
 - MSX turbo R, experimental: the openMSX machine C-BIOS_MSXturboR_JP, with a disk drive. It has CHGCPU, GETCPU, PCMPLY, PCMREC, the FM BIOS, the kanji font, the auto-fire slider and MSX-MIDI's interrupt hooks. Tried in openMSX only; it has no MSX-DOS 2
 
@@ -42,6 +42,7 @@ date.
 - SETC on the MSX2 and up ignored the active page in SCREEN 3
 - NSETCX on the MSX2 and up drew the wrong thing in SCREEN 0 and 1
 - DSPFNK on the MSX2 and up ignored the active page when the cursor was on the function key line's row: it scrolled page 0
+- Xak did not find an FM-PAC and played no FM music through it
 - The start-up wrote RET instructions past the end of the hooks, up to $FFE7 instead of $FFD8; an MSX1 no longer writes anything above the hooks
 - The start-up's RAM search left $F0 in the first byte of every RAM page; a disk's boot loader that ran through empty RAM reset the machine
 - GTPAD could give a wrong touch pad position when the pen was lifted or moved during the read

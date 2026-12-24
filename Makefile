@@ -14,7 +14,7 @@ VERSION_FILE:=derived/asm/version.asm
 ROMS:=main_msx1 main_msx1_eu main_msx1_jp main_msx1_br \
 	main_msx2 main_msx2_eu main_msx2_jp main_msx2_br main_msx2+ \
 	main_msx2+_eu main_msx2+_jp main_msx2+_br main_msxtr_jp \
-	sub_msx2 sub_msx2+ sub_msxtr logo_msx1 logo_msx2 logo_msx2+ music music_msxtr \
+	sub_msx2 sub_msx2+ sub_msxtr logo_msx1 logo_msx2 logo_msx2+ music music_cart music_msxtr \
 	basic
 ROMS_FULLPATH:=$(ROMS:%=derived/bin/cbios_%.rom)
 
@@ -96,6 +96,14 @@ derived/bin/cbios_msxtr_jp.rom: derived/bin/cbios_main_msxtr_jp.rom derived/bin/
 	@echo "Joining: $^"
 	@(head -c 327680 /dev/zero; cat $<; head -c 98304 /dev/zero; \
 		cat $(word 2,$^); head -c 49152 /dev/zero) > $@
+
+# The FM music cartridge's ROM, four times: an FM-PAC has four banks of 16 KB,
+# and openMSX reads past the end of a file that does not have them all.
+ROMS_FULLPATH+=derived/bin/cbios_music_cart_64k.rom
+all: derived/bin/cbios_music_cart_64k.rom
+derived/bin/cbios_music_cart_64k.rom: derived/bin/cbios_music_cart.rom
+	@echo "Joining: $@"
+	@cat $< $< $< $< > $@
 
 ifeq ($(filter clean,$(MAKECMDGOALS)),)
 

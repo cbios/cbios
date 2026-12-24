@@ -38,6 +38,7 @@ copy "derived\bin\cbios_main_msx2+_jp.rom" "derived\configs\openMSX\share\machin
 copy "derived\bin\cbios_main_msx2+_br.rom" "derived\configs\openMSX\share\machines" /y >nul
 copy "derived\bin\cbios_sub_msx2+.rom" "derived\configs\openMSX\share\machines" /y >nul
 copy "derived\bin\cbios_music.rom" "derived\configs\openMSX\share\machines" /y >nul
+copy "derived\bin\cbios_music_cart_64k.rom" "derived\configs\openMSX\share\machines" /y >nul
 echo - BlueMSX
 rem MSX1
 copy "derived\bin\cbios_logo_msx1.rom" "derived\configs\blueMSX\Machines\MSX - C-BIOS" /y >nul

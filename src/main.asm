@@ -3851,7 +3851,7 @@ vdp_bios:
 
 ; FM Music Macro is calling the routine(seems to display message).
 ; in : HL(an address of string with null termination)
-                ds      $6678 - $
+                ds      $6678 - $,$FF   ; not 0: Xak takes that for an FM-PAC
                 call    prn_text ; as a substitution
 
 

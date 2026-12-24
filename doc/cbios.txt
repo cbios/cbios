@@ -263,7 +263,8 @@ next release
           * MSX turbo R, experimental: the C-BIOS_MSXturboR_JP openMSX
             machine, with a disk drive
           * The FM BIOS of MSX-MUSIC plays music on MSX2+ and turbo R, and
-            on other machines with the C-BIOS_MSX-MUSIC openMSX extension
+            on other machines with the C-BIOS_MSX-MUSIC openMSX extension,
+            which also has 8 KB of SRAM for saved games
           * A kanji font for the Japanese MSX2, MSX2+ and turbo R machines
           * The sub-ROM has the MSX2 calls that were missing, and many
             fixes in the ones it had

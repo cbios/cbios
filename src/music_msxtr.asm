@@ -26,6 +26,7 @@
                 include "hardware.asm"
 
 TURBO_R:        equ     YES
+CARTRIDGE:      equ     NO
 
                 include "fmbios.asm"
 
