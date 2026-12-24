@@ -11,6 +11,11 @@
     <region>jp</region>
   </info>
 
+  <RenShaTurbo>
+    <min_ints>47</min_ints>
+    <max_ints>221</max_ints>
+  </RenShaTurbo>
+
   <MapperReadBackBits>largest</MapperReadBackBits>
 
   <CassettePort/>
