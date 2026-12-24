@@ -2337,16 +2337,17 @@ fnksb:
 ;            line's row, the rows above it first scroll up one, and the
 ;            cursor with them. SCREEN 2 and up: only CNSDFG is set.
 dspfnk:
+        IF VDP != TMS99X8
+                push    ix              ; the sub-ROM's DSPFNK
+                ld      ix,$011D
+                jp      subrom
+        ELSE
                 ld      a,$FF
                 call    fnk_span        ; HL = the span's first cell
                 push    hl
                 call    z,dspfnk_scroll ; the cursor is on the key line's row
                 pop     hl
-        IF VDP = TMS99X8
                 call    setwrt
-        ELSE
-                call    nsetwr          ; in the active page
-        ENDIF
                 xor     a
                 ld      (GRPHED),a      ; the key line ends a graphic header
                 ld      a,(LINLEN)
@@ -2407,6 +2408,7 @@ dspfnk_first:
                 ld      a,' '           ; the slot's last cell
                 out     (VDP_DATA),a
                 jr      dspfnk_key
+        ENDIF
 
 ;--------------------------------
 ; $00CC ERAFNK
@@ -2450,11 +2452,8 @@ fnk_span_text:
                 call    chput_esc_k_fill
         ELSE
                 call    chput_esc_k_area
-                ld      a,(CNSDFG)
-                inc     a
                 ld      a,32
-                call    z,bigfil        ; DSPFNK: in the active page; Z again
-                call    nz,filvrm       ; ERAFNK: always in page 0
+                call    filvrm          ; always in page 0
         ENDIF
                 pop     af              ; A = CRTCNT, Z kept
                 pop     de              ; E = CSRY, D = CSRX

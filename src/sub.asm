@@ -878,10 +878,109 @@ mapxyc:
 
 ;-------------------------------------
 ; $011D DSPFNK
-; Function : Shows the function key line, through the main ROM's DSPFNK
-; Registers: All
+; Function : Turns the function key line on (CNSDFG := $FF) and, in SCREEN 0
+;            and 1, draws it on row CRTCNT, in the text width's span: the
+;            labels of keys 1-5, or 6-10 while SHIFT is down (FNKSWI := 1 or
+;            0), each in a slot of (LINLEN + 1) / 5 cells and cut to one cell
+;            less
+; Registers: AF, BC, DE, IX. Returns with interrupts on
+; Remark   : A label's $01 makes the next character of $40-$5F a graphic
+;            one; control codes show as spaces. With the cursor on the key
+;            line's row, the rows above it first scroll up one, and the
+;            cursor with them. SCREEN 2 and up: only CNSDFG is set.
 dspfnk:
-                ld      ix,$00CF
+                ld      a,$FF
+                ld      (CNSDFG),a
+                ld      a,(SCRMOD)
+                cp      2
+                jr      nc,dspfnk_ei
+                push    hl
+                ld      hl,CSRY
+                ld      a,(CRTCNT)
+                cp      (hl)
+                jr      nz,dspfnk_row
+                dec     (hl)
+                ld      l,1             ; the text rows scroll up one
+                call    dellno
+dspfnk_row:
+                ld      hl,(CRTCNT)     ; L = the key line's row
+                call    line_addr       ; B = 0
+                push    hl
+                ld      a,(LINLEN)
+                ld      c,a
+                ld      a,' '
+                call    bigfil
+                pop     hl
+                call    nsetwr
+                xor     a
+                ld      (GRPHED),a      ; the key line ends a graphic header
+                call    dspfnk_labels
+                pop     hl
+dspfnk_ei:
+                ei
+                ret
+
+dspfnk_labels:
+                ld      a,(LINLEN)
+                inc     a
+                ld      b,-1
+dspfnk_slot:
+                inc     b
+                sub     5
+                jr      nc,dspfnk_slot  ; B = the slot
+                inc     b
+                dec     b
+                ret     z               ; LINLEN 1-3: no room for labels
+                ld      de,FNKSTR
+                ld      a,(NEWKEY+6)
+                and     1               ; 0: SHIFT is down
+                ld      (FNKSWI),a
+                jr      nz,dspfnk_keys
+                ld      de,FNKSTR+5*16
+dspfnk_keys:
+                ld      c,5
+dspfnk_key:
+                push    bc
+                push    de
+                jr      dspfnk_first    ; a label shows in slot - 1 cells
+dspfnk_char:
+                ld      a,(de)
+                or      a
+                jr      z,dspfnk_pad    ; the label's end: spaces after it
+                inc     de
+                cp      $20
+                jr      nc,dspfnk_put
+                dec     a
+                jr      nz,dspfnk_pad   ; a control code shows as a space
+                ld      a,(de)          ; $01: a graphic character
+                or      a
+                jr      z,dspfnk_pad
+                inc     de
+                sub     $40
+                cp      $20
+                jr      c,dspfnk_put    ; $40-$5F: $00-$1F
+                add     a,$40           ; any other: itself
+                db      $21             ; LD HL,nn: skips the LD A,' '
+dspfnk_pad:
+                ld      a,' '
+dspfnk_put:
+                out     (VDP_DATA),a
+dspfnk_first:
+                djnz    dspfnk_char
+                pop     de
+                pop     bc
+                inc     de
+                ld      a,e
+                or      $0F
+                ld      e,a             ; the next label: FNKSTR's start
+                                        ; addresses all end in $F
+                dec     c
+                ret     z
+                ld      a,' '           ; the slot's last cell
+                out     (VDP_DATA),a
+                jr      dspfnk_key
+
+;-------------------------------------
 ; Calls IX in the main ROM and turns interrupts on.
 call_main:
                 ld      iy,(EXPTBL-1)

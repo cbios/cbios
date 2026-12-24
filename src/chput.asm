@@ -457,6 +457,7 @@ text_bottom:
                 sbc     a,0
                 ret
 
+        IF VDP = TMS99X8
 ; DSPFNK with the cursor on the key line's row (A = CRTCNT, DE = the cursor):
 ; the rows above the key line scroll up as ESC M on row 1 does, and the
 ; cursor goes up with its row.
@@ -468,6 +469,7 @@ dspfnk_scroll:
                 dec     (hl)                    ; INLIN's start row moves up too
                 call    chput_ctrl_home         ; HL = $0101; A kept
                 jr      chput_esc_m_rows
+        ENDIF
 
 ; -- Copy line: from HL to DE
 chput_copy_line:
