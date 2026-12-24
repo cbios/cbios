@@ -607,9 +607,6 @@ setatr_sc6_low:
                 pop     hl
                 jr      setatr_set
 
-readc_bitmap:
-                ld      ix,$0095        ; READC in the sub-ROM
-                jp      extrom
 ; The sub-ROM's SETC applies LOGOPR, this one doesn't.
 setc_bitmap:
                 push    hl
@@ -630,11 +627,10 @@ setc_bitmap:
 ; Function : Reads the colour of the pixel at the graphics cursor
 ; Output   : A  - the colour
 ; Registers: AF
-; Remark   : SCREEN 5-8: through the sub-ROM's READC; F is undefined then
+; Remark   : SCREEN 2 and 4 here; other modes: the sub-ROM's READC
 readc:
-                ld      a,(SCRMOD)
-                cp      5
-                jr      nc,readc_bitmap
+                call    gc_sub
+                ld      a,$95
                 push    hl
                 push    bc
                 call    fetchc
