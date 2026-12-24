@@ -487,7 +487,8 @@ mapxy:
                 cp      5
                 jr      nc,mapxy_bitmap
                 cp      3
-                jr      z,mapxy_sc3
+                ld      a,$91
+                jp      z,gc_sub_a      ; SCREEN 3: the sub-ROM's MAPXYC
                 ld      a,c
                 and     7
                 inc     a
@@ -512,31 +513,6 @@ mapxy_bit:
                 ld      l,a             ; + (X AND $F8) + (Y AND 7)
                 push    de
                 ld      de,(GRPCGP)
-                jr      mapxy_base
-
-; Also the sub-ROM's MAPXYC in SCREEN 2-4.
-mapxy_sc3:
-                ld      a,c
-                rrca
-                sbc     a,a
-                xor     $F0
-                ld      (CMASK),a       ; $F0 for an even X, $0F for an odd X
-                ld      a,c
-                add     a,a
-                add     a,a
-                xor     e
-                and     $F8
-                xor     e
-                ld      l,a             ; (X * 4 AND $F8) + (Y AND 7)
-                ld      a,e
-                rrca
-                rrca
-                rrca
-                and     7
-                ld      h,a             ; + (Y AND $38) * 32
-                push    de
-                ld      de,(MLTCGP)
-mapxy_base:
                 add     hl,de
                 pop     de
                 ld      (CLOC),hl
@@ -970,16 +946,15 @@ scan_border:
                 cp      c
                 ret
 
-; Output   : C if the graphics cursor is on its row's last pixel (X 255,
-;            SCREEN 3: block 63), as the pattern table starts at a multiple
-;            of 256
+; Output   : C if the graphics cursor is on its row's last pixel (X 255), as
+;            the pattern table starts at a multiple of 256
 ; Registers: AF
 scan_last:
                 ld      a,(CLOC)
                 add     a,8             ; the last column: $F8 and up
                 ret     nc
                 ld      a,(CMASK)
-                rra                     ; SCREEN 2: $01, SCREEN 3: $0F
+                rra                     ; the last pixel: $01
                 ret
 
 ;--------------------------------
