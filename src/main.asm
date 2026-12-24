@@ -3078,6 +3078,17 @@ keyint:
                 push    iy
                 push    ix
 
+        IF MODEL_MSX = MODEL_MSXTR
+                ; The built-in MSX-MIDI: a waiting byte or the timer calls its
+                ; hook on any interrupt, even with its own interrupt off. H.MDIN
+                ; must read the byte, H.MDTM must write to port $EA.
+                in      a,(MIDI_STAT)
+                and     $02
+                call    nz,H_MDIN
+                in      a,(MIDI_STAT)
+                and     $80
+                call    nz,H_MDTM
+        ENDIF
                 call    H_KEYI
                 in      a,(VDP_STAT)
                 or      a

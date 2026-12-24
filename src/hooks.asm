@@ -322,6 +322,7 @@ H_EVAL:         equ     $FF70
 
 ; BASIC interpreter hook
 H_OKNO:         equ     $FF75
+H_MDIN:         equ     H_OKNO  ; turbo R: MSX-MIDI has a byte waiting
 
 ; BASIC interpreter hook
 H_FING:         equ     $FF7A
@@ -340,6 +341,7 @@ H_BUFL:         equ     $FF8E
 
 ; BASIC interpreter hook
 H_FRQI:         equ     $FF93
+H_MDTM:         equ     H_FRQI  ; turbo R: MSX-MIDI's timer
 
 ; BASIC interpreter hook
 H_SCNE:         equ     $FF98

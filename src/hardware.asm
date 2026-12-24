@@ -62,6 +62,10 @@ SYSFLAGS:       equ     $F4             ; MSX2+ System flags,
                                         ; bit 7: Boot method
                                         ;        (1=soft boot, no logo)
 
+MIDI_STAT:      equ     $E9             ; turbo R MSX-MIDI status
+                                        ; bit 1: a byte is waiting
+                                        ; bit 7: the timer has run out
+
 MAP_REG1:       equ     $FC             ; memory mapper: bank in $0000-$3FFF
 MAP_REG2:       equ     $FD             ; memory mapper: bank in $4000-$7FFF
 MAP_REG3:       equ     $FE             ; memory mapper: bank in $8000-$BFFF
