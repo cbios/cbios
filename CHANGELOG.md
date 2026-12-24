@@ -46,7 +46,7 @@ date.
 - A _DISK machine without a disk crashed after MSX-DOS's date question; it shows "No cartridge found." now
 - The disk ROM could hang the machine at start-up when a timer interrupt came while it wrote its timer hook
 - With Microsoft's BASIC, OPEN and SAVE on the C-BIOS_Disk extension took file names that a disk ROM refuses, such as A+B
-- SCANR and SCANL in the sub-ROM did nothing in SCREEN 5-8 and scanned SCREEN 2 and 4 in the wrong unit
+- SCANR and SCANL in the sub-ROM did nothing in SCREEN 5-8 and scanned SCREEN 2 and 4 in the wrong unit; below SCREEN 5 they ignored ACPAGE
 - REDCLK and WRTCLK could read or write the wrong block of the clock chip
 - NVBXLN drew a wrong box unless the corners came in top-left, bottom-right order
 - NVBXFL did not clip its corners, and returned before the VDP had finished
