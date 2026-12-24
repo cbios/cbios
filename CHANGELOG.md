@@ -37,6 +37,7 @@ date.
 - The MSX1 main ROMs hold no MSX2 code, and their start-up no longer writes VDP register 8, which an MSX1 does not have
 
 ### Fixed
+- SCANR and SCANL on the MSX2 and up drew the wrong thing in SCREEN 0 and 1, and in SCREEN 3 on page 0 instead of the active page
 - The start-up wrote RET instructions past the end of the hooks, up to $FFE7 instead of $FFD8; an MSX1 no longer writes anything above the hooks
 - The start-up's RAM search left $F0 in the first byte of every RAM page; a disk's boot loader that ran through empty RAM reset the machine
 - GTPAD could give a wrong touch pad position when the pen was lifted or moved during the read

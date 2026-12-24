@@ -37,14 +37,8 @@
 ; Function : Switches to given screenmode
 ; Input    : A  - screen mode
 ; Registers: All
-; CHGMOD, the INI calls, the SET calls and CLRSPR, and SCANR and SCANL in
-; SCREEN 5-8: the sub-ROM's. Each db $01 (LD BC,nn) skips the next LD L.
-scanr_sub:
-                ld      l,$C1
-                db      $01
-scanl_sub:
-                ld      l,$C5
-                db      $01
+; CHGMOD, the INI calls, the SET calls and CLRSPR: the sub-ROM's. Each db $01
+; (LD BC,nn) skips the next LD L.
 chgmod:
                 ld      l,$D1
                 db      $01
@@ -320,6 +314,26 @@ yae_check:
 ; next/previous byte, DE = +/-8. UPC/DOWNC enter at gc_move with A = the
 ; row (0-7, so "and a" gives the flags of "and 7"), DE = the step.
 ; TUPC falls into UPC and TDOWNC into gc_edge: keep this order.
+
+; In SCREEN 2 and 4: returns, and the caller goes on. In any other mode the
+; caller is left, and the sub-ROM's entry is called: its low byte is the
+; operand of the LD A,n that follows the call.
+; Changes: AF
+gc_sub:
+                ld      a,(SCRMOD)
+                xor     2
+                ret     z
+                cp      6               ; SCREEN 4
+                ret     z
+                ex      (sp),hl
+                inc     hl
+                ld      a,(hl)
+                pop     hl              ; HL as it was, the caller's address gone
+gc_sub_a:                               ; the sub-ROM's entry $00nn, nn = A
+                push    ix
+                ld      ix,0
+                ld      ixl,a
+                jp      subrom
 
 ;--------------------------------
 ; $00FC RIGHTC
@@ -920,11 +934,11 @@ pntini_atrbyt:
 
 ;--------------------------------
 ; $012C SCANR
-; Function : PAINT's scan to the right along the graphics cursor's pixel row
-;            (SCREEN 3: block row): skips border pixels (BRDATR), then
-;            counts the run of other pixels up to the next border pixel or
-;            the row's end, and paints it in ATRBYT
-; Input    : B  - SCREEN 2 and 4: paint the run when not 0
+; Function : PAINT's scan to the right along the graphics cursor's pixel row:
+;            skips border pixels (BRDATR), then counts the run of other pixels
+;            up to the next border pixel or the row's end, and paints it in
+;            ATRBYT
+; Input    : B  - paint the run when not 0
 ;            DE - the most border pixels to skip
 ; Output   : HL - the run's length; 0 when DE ran out in the skip, or the
 ;                 skip reached the row's end (DE is then 0)
@@ -932,14 +946,14 @@ pntini_atrbyt:
 ;            CLOC, CMASK - the pixel it stopped on: the border pixel after
 ;                 the run, or the row's last pixel
 ;            CSAVEA, CSAVEM - the run's first pixel
-;            FILNAM+1 - SCREEN 2 and 4: the run's length, for SCANL
+;            FILNAM+1 - the run's length, for SCANL
 ; Registers: AF, BC, DE, HL
-; Remark   : The run is painted as NSETCX sets pixels; in SCREEN 3 always.
-;            Nothing is painted or saved when the skip ends the call.
-;            Interrupts are on afterwards. SCREEN 5-8: the sub-ROM's.
+; Remark   : The run is painted as NSETCX sets pixels. Nothing is painted or
+;            saved when the skip ends the call. Interrupts are on afterwards.
+;            SCREEN 2 and 4 here; other modes: the sub-ROM's SCANR
 scanr:
-                call    chknew
-                jp      nc,scanr_sub
+                call    gc_sub
+                ld      a,$C1
                 ld      hl,0
 scanr_skip:
                 call    scan_border
@@ -968,14 +982,10 @@ scanr_count:
                 call    scan_border
                 jr      nz,scanr_count
 scanr_paint:
-                ld      a,(SCRMOD)
-                cp      3
-                jr      z,scanr_fill    ; SCREEN 3: always
                 ld      (FILNAM+1),hl
                 inc     b
                 dec     b
                 jr      z,scanr_end
-scanr_fill:
                 ex      de,hl           ; DE = the run's length
                 push    hl
                 push    de
@@ -1019,21 +1029,19 @@ scan_last:
 
 ;--------------------------------
 ; $012F SCANL
-; Function : PAINT's scan to the left along the graphics cursor's pixel row
-;            (SCREEN 3: block row): counts the pixels left of the cursor up
-;            to the next border pixel (BRDATR) or the row's start, and
-;            paints them in ATRBYT
+; Function : PAINT's scan to the left along the graphics cursor's pixel row:
+;            counts the pixels left of the cursor up to the next border pixel
+;            (BRDATR) or the row's start, and paints them in ATRBYT
 ; Output   : HL - the number of pixels counted
 ;            CLOC, CMASK - the leftmost pixel counted, or the start
 ; Registers: AF, BC, DE, HL
-; Remark   : SCREEN 2 and 4: paints HL + K pixels, as NSETCX sets them, with
-;            K the run length of the last SCANR (FILNAM+1), so that one
-;            painted run reaches from the left border to the right one.
-;            SCREEN 3: paints the HL blocks. Interrupts are on afterwards.
-;            SCREEN 5-8: the sub-ROM's.
+; Remark   : Paints HL + K pixels, as NSETCX sets them, with K the run length
+;            of the last SCANR (FILNAM+1), so that one painted run reaches from
+;            the left border to the right one. Interrupts are on afterwards.
+;            SCREEN 2 and 4 here; other modes: the sub-ROM's SCANL
 scanl:
-                call    chknew
-                jp      nc,scanl_sub
+                call    gc_sub
+                ld      a,$C5
                 ld      de,0
 scanl_count:
                 call    leftc
@@ -1045,29 +1053,11 @@ scanl_count:
                 jr      scanl_count
 scanl_back:
                 call    rightc
-                call    fetchc
-                push    hl
-                push    af              ; the leftmost pixel counted
                 push    de
-                ld      a,(SCRMOD)
-                cp      3
-                jr      z,scanl_sc3
                 ld      hl,(FILNAM+1)
                 add     hl,de           ; HL + K pixels
-                jr      scanl_paint
-scanl_sc3:
-                ld      a,e
-                and     a
-                jr      z,scanl_end     ; no blocks
-                ex      de,hl
-scanl_paint:
-                call    nsetcx
-scanl_end:
-                pop     de
-                pop     af
+                call    nsetcx          ; the cursor stays
                 pop     hl
-                call    storec          ; SCREEN 3: NSETCX moved the cursor
-                ex      de,hl
                 ei
                 ret
 
