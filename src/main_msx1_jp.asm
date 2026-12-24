@@ -43,8 +43,6 @@ COLOR_FORE:     equ     15
 COLOR_BACK:     equ     4
 COLOR_BORDER:   equ     7
 
-CALL_SUB:       equ     NO
-
                 include "main.asm"
 
 ; vim:ts=8:expandtab:filetype=z8a:syntax=z8a:

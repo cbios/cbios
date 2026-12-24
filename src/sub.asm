@@ -29,7 +29,6 @@
 ;
 
 COMPILE_FONT:   equ     YES
-CALL_SUB:       equ     NO
 MODEL_MSX:      equ     MODEL_SUBROM
 
                 include "systemvars.asm"
@@ -466,7 +465,7 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 include "util.asm"
                 include "debug.asm"
                 include "slot.asm"
-                include "video.asm"
+                include "video_sub.asm"
 
 ;-------------------------------------
 ; $0085 DOGRPH

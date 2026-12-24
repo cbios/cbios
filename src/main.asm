@@ -41,8 +41,6 @@ DISPADDR:       equ     $E010           ; Memory for dump routine
 LASTSTAC:       equ     $E000
 SP_REGS:        equ     $E002
 
-COMPILE_FONT:   equ     YES
-
 ;---------------------
 ; Jump table
 ;---------------------
@@ -632,7 +630,11 @@ romid:
                 include "util.asm"
                 ;include "slot.asm"
 
-                include "video.asm"
+        IF VDP = TMS99X8
+                include "video_msx1.asm"
+        ELSE
+                include "video_msx2.asm"
+        ENDIF
                 include "debug.asm"
 
 ; $0000 CHKRAM

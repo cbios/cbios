@@ -29,6 +29,9 @@
 ; THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ;
 
+; The video routines in the main ROM of an MSX1. MSX2 and up have
+; video_msx2.asm, the sub-ROM has video_sub.asm.
+
 ;--------------------------------
 ; $0041 DISSCR
 ; Function : inhibits the screen display
@@ -63,11 +66,6 @@ wrtvdp_r1:                              ; VDP R#1 := A
 ; leaves RG0SAV-RG7SAV alone: on MSX1 B is stored at RG0SAV + C, past them;
 ; on MSX2 only registers below $80 have a copy in RAM.
 wrtvdp:
-        IF VDP != TMS99X8
-                ld      a,c
-                or      a
-                call    z,wrtvdp_extvid
-        ENDIF
                 di
                 ld      a,b
                 out     (VDP_ADDR),a
@@ -78,25 +76,6 @@ wrtvdp:
 
                 push    hl
                 ld      hl,RG0SAV
-        IF VDP != TMS99X8
-                ld      a,c
-                cp      8
-                jr      c,wrtvdp_sav
-        ENDIF
-        IF VDP = V9938
-                cp      24
-                jr      nc,wrtvdp_nosav
-                ld      hl,RG8SAV - 8
-        ENDIF
-        IF VDP = V9958
-                ld      hl,RG8SAV - 8
-                cp      24
-                jr      c,wrtvdp_sav
-                jr      z,wrtvdp_nosav
-                cp      28
-                jr      nc,wrtvdp_nosav
-                ld      hl,RG25SAV - 25
-        ENDIF
 wrtvdp_sav:
                 ld      a,b
                 ld      b,0
@@ -106,38 +85,6 @@ wrtvdp_nosav:
                 pop     hl
                 ret
 
-        IF VDP != TMS99X8
-; When bit 0 of R#0 (external video) becomes bit 0 of B and that is a change,
-; R#9 goes along (bit 4 the same, bit 5 clear), and so does the AV control
-; port (bit 7 set, bit 6 the inverse).
-; Registers: AF
-wrtvdp_extvid:
-                ld      a,(RG0SAV)
-                xor     b
-                rrca
-                ret     nc
-                push    bc
-                ld      a,(AVCSAV)
-                or      $C0
-                bit     0,b
-                jr      z,wrtvdp_extvid_av
-                and     $BF
-wrtvdp_extvid_av:
-                ld      (AVCSAV),a
-                out     ($F7),a
-                ld      a,(RG8SAV + 9 - 8)
-                and     $CF
-                bit     0,b
-                jr      z,wrtvdp_extvid_r9
-                or      $10
-wrtvdp_extvid_r9:
-                ld      b,a
-                ld      c,9
-                call    wrtvdp
-                pop     bc
-                ret
-        ENDIF
-
 ;--------------------------------
 ; $004A RDVRM
 ; Function : Reads the content of VRAM
@@ -146,14 +93,11 @@ wrtvdp_extvid_r9:
 ; Registers: AF
 rdvrm:
                 call    setrd
-        IF VDP = TMS99X8
                 ; wait (at least) 29 t-states between VRAM accesses;
                 ; an AND, as it leaves F with H set
                 and     $FF
-        ENDIF
                 in      a,(VDP_DATA)
                 ret
-
 
 ;--------------------------------
 ; $004D WRTVRM
@@ -175,12 +119,6 @@ wrtvrm:
 ; Registers: AF
 setrd:
                 di
-        IF VDP != TMS99X8
-                xor     a
-                out     (VDP_ADDR),a
-                ld      a,128+14
-                out     (VDP_ADDR),a
-        ENDIF
 
                 ld      a,l
                 out     (VDP_ADDR),a
@@ -198,12 +136,6 @@ ei_ret:                                 ; also CALSLT's conditional EI
 ; Registers: AF
 setwrt:
                 di
-        IF VDP != TMS99X8
-                xor     a
-                out     (VDP_ADDR),a
-                ld      a,128+14
-                out     (VDP_ADDR),a
-        ENDIF
 
                 ld      a,l
                 out     (VDP_ADDR),a
@@ -227,18 +159,7 @@ setwrt:
 ; Registers: AF, BC
 filvrm:
                 push    af
-        IF VDP = TMS99X8
                 call    setwrt
-        ELSE
-                ld      a,(SCRMOD)
-                cp      5
-                jr      nc,filvrm_new
-                call    setwrt
-                jr      filvrm_cont
-filvrm_new:
-                call    nsetwr
-filvrm_cont:
-        ENDIF
                 dec     bc
                 inc     c
                 ld      a,b
@@ -250,25 +171,15 @@ filvrm_cont:
                 ;       Penguin Adventure can hang on boot if the interrupt
                 ;       comes just after our RET, which is certain if the
                 ;       memory block written is large enough.
-        IF VDP = TMS99X8
                 push    af              ; MSX1 returns F as it came
-        ELSE
-                scf                     ; MSX2 returns F = $43: Z, N and C
-        ENDIF
 filvrm_lp:
                 out     (VDP_DATA),a
-        IF VDP = TMS99X8
                 ; wait (at least) 29 t-states between VRAM accesses
                 dec b
                 jr      nz,filvrm_lp
-        ELSE
-                djnz    filvrm_lp
-        ENDIF
                 dec     c
                 jr      nz,filvrm_lp
-        IF VDP = TMS99X8
                 pop     af
-        ENDIF
                 ret
 
 ;--------------------------------
@@ -285,19 +196,7 @@ filvrm_lp:
 ; Note     : the function doesn't destroy HL
 ; Note     : the routine doesn't change IM
 ldirmv:
-        IF VDP = TMS99X8
                 call    setrd
-        ELSE
-                ld      a,(SCRMOD)
-                cp      4
-                jr      nc,ldirmv_new
-                call    setrd
-                call    ldirmv_cont
-                jr      ldir_sc03
-ldirmv_new:
-                call    nsetrd
-ldirmv_cont:
-        ENDIF
                 ex      de,hl
                 dec     bc
                 inc     c
@@ -306,21 +205,12 @@ ldirmv_cont:
                 inc     a
                 ld      c,VDP_DATA
 ldirmv_lp:
-        IF VDP = TMS99X8
                 ; wait (at least) 29 t-states between VRAM accesses
                 ini
                 jp nz, ldirmv_lp
-        ELSE
-                inir
-        ENDIF
                 dec     a
                 jr      nz,ldirmv_lp
-        IF VDP = TMS99X8
                 jr      ldir_tail       ; BC := 0, F, HL := VRAM start
-        ELSE
-                ex      de,hl           ; HL := VRAM start, DE := memory end
-                ret
-        ENDIF
 
 ;--------------------------------
 ; $005C LDIRVM
@@ -337,21 +227,7 @@ ldirmv_lp:
 ; Registers: All
 ldirvm:
                 ex      de,hl
-        IF VDP = TMS99X8
                 call    setwrt
-        ELSE
-                ld      a,(SCRMOD)
-                cp      4
-                jr      nc,ldirvm_new
-                call    setwrt
-                call    ldirvm_cont
-ldir_sc03:      ld      c,b             ; SCREEN 0-3: BC := 0, as on MSX
-                or      a               ; F: Z and P/V (A is 0 here)
-                ret
-ldirvm_new:
-                call    nsetwr
-ldirvm_cont:
-        ENDIF
                 ex      de,hl
                 dec     bc
                 inc     c
@@ -360,19 +236,13 @@ ldirvm_cont:
                 inc     a
                 ld      c,VDP_DATA
 ldirvm_lp:
-        IF VDP = TMS99X8
                 ; wait (at least) 29 t-states between VRAM accesses
                 outi
                 jp nz, ldirvm_lp
-        ELSE
-                otir
-        ENDIF
                 dec     a
                 jr      nz,ldirvm_lp
-        IF VDP = TMS99X8
 ldir_tail:      ld      c,b             ; BC := 0
                 or      a               ; F: Z and P/V (A is 0 here)
-        ENDIF
                 ; Note: Without this, Quinpl shows glitches.
                 ; TODO: Investigate why.
                 ex      de,hl
@@ -383,52 +253,6 @@ ldir_tail:      ld      c,b             ; BC := 0
 ; Function : Switches to given screenmode
 ; Input    : A  - screen mode
 ; Registers: All
-        IF VDP != TMS99X8
-        IF CALL_SUB = YES
-; CHGMOD, the INI calls, the SET calls and CLRSPR, and SCANR and SCANL in
-; SCREEN 5-8: the sub-ROM's. Each db $01 (LD BC,nn) skips the next LD L.
-scanr_sub:
-                ld      l,$C1
-                db      $01
-scanl_sub:
-                ld      l,$C5
-                db      $01
-chgmod:
-                ld      l,$D1
-                db      $01
-initxt:
-                ld      l,$D5
-                db      $01
-init32:
-                ld      l,$D9
-                db      $01
-inigrp:
-                ld      l,$DD
-                db      $01
-inimlt:
-                ld      l,$E1
-                db      $01
-settxt:
-                ld      l,$E5
-                db      $01
-sett32:
-                ld      l,$E9
-                db      $01
-setgrp:
-                ld      l,$ED
-                db      $01
-setmlt:
-                ld      l,$F1
-                db      $01
-clrspr:
-                ld      l,$F5
-                ld      h,0
-                push    ix
-                push    hl
-                pop     ix
-                jp      subrom
-        ENDIF
-        ELSE
 chgmod:
                 ; 4..$80 is SCREEN 3, $81..$FF SCREEN 0.
                 cp      4
@@ -467,7 +291,6 @@ chgmod_finish_lp:
 
                 ei
                 jp      enascr
-        ENDIF
 
 ;--------------------------------
 ; $0062 CHGCLR
@@ -480,20 +303,6 @@ chgmod_finish_lp:
 ;            except in SCREEN 8.
 chgclr:
                 ld      hl,FORCLR               ; FORCLR, BAKCLR, BDRCLR
-        IF MODEL_MSX = MODEL_SUBROM
-                ld      a,(SCRMOD)
-                ld      d,a
-                cp      8
-                jr      z,chgclr_cut
-                xor     a
-                rrd                             ; A := the low nibble
-                ld      (hl),a
-                inc     hl
-                rrd
-                ld      (hl),a
-                dec     hl
-chgclr_cut:
-        ENDIF
                 ld      a,(hl)
                 add     a,a
                 add     a,a
@@ -506,15 +315,10 @@ chgclr_cut:
                 ; R#7 is the text colours in SCREEN0, the border colour
                 ; in all other screens. In the main ROM an invalid SCRMOD
                 ; from $81 to $FF gets the text colours too.
-        IF MODEL_MSX = MODEL_SUBROM
-                ld      a,d
-                cp      1                       ; Cy: SCRMOD 0
-        ELSE
                 ld      a,(SCRMOD)
                 ld      d,a
                 dec     a
                 rla                             ; Cy: SCRMOD 0 or $81-$FF
-        ENDIF
                 jr      c,chgclr_r7
                 inc     hl
                 ld      b,(hl)                  ; B := BDRCLR
@@ -530,7 +334,6 @@ chgclr_r7:
                 ld      bc,$0020
                 jp      filvrm
 
-        IF VDP = TMS99X8
 ;--------------------------------
 ; $0069 CLRSPR
 ; Function : Initialises all sprites
@@ -619,9 +422,7 @@ initxt:
                 call    chgclr
                 call    settxt
                 call    cls             ; and the function key line
-        IF COMPILE_FONT != NO
                 call    init_font       ; stays whole if tables overlap
-        ENDIF
                 jp      chgmod_finish
 
 ;--------------------------------
@@ -658,9 +459,7 @@ init32:
 
                 call    sett32
                 call    cls             ; and the function key line
-        IF COMPILE_FONT != NO
                 call    init_font
-        ENDIF
                 call    clrspr_attr_spritemode1
                 jp      chgmod_finish
 
@@ -750,7 +549,6 @@ inimlt_loop3:
                 call    cls_screen3     ; the patterns, then the sprites
                 call    clrspr_attr_spritemode1
                 jp      chgmod_finish
-
 
 ;------------------------------
 ; $0078 SETTXT
@@ -930,7 +728,6 @@ set_base_address_loop:
 
 set_base_address_table:
                 db      $00,$00,$06,$0A,$05,$09,$05
-        ENDIF
 
 ;------------------------------
 ; $0084 CALPAT
@@ -1027,10 +824,6 @@ grpprt_cr:
                 ld      (hl),a
                 cp      192
                 jr      c,grpprt_end
-        IF VDP != TMS99X8
-                call    chknew
-                jr      nc,grpprt_end
-        ENDIF
                 ld      (hl),0
 grpprt_end:
                 pop     bc
@@ -1040,10 +833,6 @@ grpprt_end:
                 ret
 
 grpprt_char:
-        IF VDP != TMS99X8
-                call    chknew
-                jr      nc,grpprt_sc5
-        ENDIF
                 call    getpat          ; PATWRK = the glyph; RDSLT leaves
                 ei                      ; interrupts off
                 ld      a,(FORCLR)
@@ -1086,208 +875,16 @@ grpprt_move:
                 jr      c,grpprt_cr     ; past X 255
                 jr      grpprt_end
 
-        IF VDP != TMS99X8
-grpprt_sc5:
-                pop     bc
-                pop     de
-                pop     hl
-                pop     af
-          IF CALL_SUB = YES
-                push    ix
-                ld      ix,$0089
-                jp      subrom
-          ELSE
-                ret
-          ENDIF
-        ENDIF
-
 ; Output   : A - the step of GRPPRT: 8 in SCREEN 2 and 4-8, 32 in SCREEN 0, 1
 ;                and 3, where a glyph pixel is a 4x4 block
 ; Registers: AF
 grpprt_step:
                 ld      a,(SCRMOD)
-        IF VDP != TMS99X8
-                xor     2
-                dec     a               ; SCREEN 0, 1, 3: 1, 2, 0
-                cp      3
-                ld      a,8
-                ret     nc
-        ELSE
                 cp      2               ; MSX1: SCREEN 0-3 only
                 ld      a,8
                 ret     z
-        ENDIF
                 ld      a,32
                 ret
-
-;--------------------------------
-; 0165h CHKNEW
-; Is the current screen mode a bitmap mode?
-; Output:  Carry flag clear if current screen mode is SCREEN 5 or higher.
-; Changes: F
-        IF VDP != TMS99X8
-chknew:
-                push    hl
-                ld      h,a
-                ld      a,(SCRMOD)
-                cp      5
-                ld      a,h
-                pop     hl
-                ret
-
-;--------------------------------
-; 016Bh BIGFIL
-; Fills VRAM with a fixed value.
-; Like FILVRM, but supports 128K of VRAM.
-; Input:   HL = VRAM start address
-;    (ACPAGE) = active VRAM page
-;          BC = number of bytes to fill
-;          A  = value to fill VRAM with
-; Changes: AF, BC
-bigfil:
-                push    af
-                call    nsetwr
-                dec     bc
-                inc     c
-                ld      a,b
-                ld      b,c
-                ld      c,a
-                inc     c
-                pop     af
-                di
-bigfil_lp:
-                out     (VDP_DATA),a
-                djnz    bigfil_lp
-                dec     c
-                jr      nz,bigfil_lp
-                ei
-                ret
-
-;--------------------------------
-; 016Eh NSETRD, 0171h NSETWR
-; Set the VRAM address to read / to write, as SETRD and SETWRT do for 14 bits
-; Input:   HL = VRAM address
-;    (ACPAGE) = active VRAM page, in every mode
-; Changes: AF
-; Note: The address wraps within 64K.
-nsetrd:
-                call    nset_addr
-                jr      nset_high
-nsetwr:
-                call    nset_addr
-                or      $40
-nset_high:
-                out     (VDP_ADDR),a    ; A13..A8
-                ei
-                ret
-
-; Output : A = A13..A8, not sent yet; interrupts disabled
-nset_addr:
-                push    hl
-                ld      a,(ACPAGE)
-                or      a
-                jr      z,nset_send
-                push    de
-                ex      de,hl
-                ld      h,a
-                ld      l,0             ; 64K a page
-                ld      a,(SCRMOD)
-                cp      7
-                jr      nc,nset_add
-                srl     h
-                rr      l               ; 32K
-                cp      5
-                jr      nc,nset_add
-                srl     h
-                rr      l               ; 16K
-                or      a
-                jr      nz,nset_add
-                srl     h
-                rr      l               ; 8K: 80 columns
-                ld      a,(LINLEN)
-                cp      41
-                jr      nc,nset_add
-                srl     h
-                rr      l               ; 4K
-nset_add:                               ; HL = the page's address / 256
-                ld      a,l
-                add     a,d
-                ld      d,a
-                rr      h               ; CF = A16
-                ex      de,hl
-                pop     de
-nset_send:                              ; CF, HL = the address
-                ld      a,h
-                rla
-                rla
-                rla
-                and     7               ; A16 A15 A14
-                di
-                out     (VDP_ADDR),a
-                ld      a,$8E
-                out     (VDP_ADDR),a    ; R#14
-                ld      a,l
-                out     (VDP_ADDR),a    ; A7..A0
-                ld      a,h
-                and     $3F
-                pop     hl
-                ret
-
-;--------------------------------
-; 0174h NRDVRM
-; Read a byte from VRAM.
-; Leaves the VRAM in read mode at the byte after the one read.
-; Like RDVRM, but supports 128K of VRAM.
-; Input:   HL = VRAM address
-;    (ACPAGE) = active VRAM page
-; Output:   A = the byte read
-nrdvrm:
-                call    nsetrd
-                in      a,(VDP_DATA)
-                ret
-
-;--------------------------------
-; 0177h NWRVRM
-; Write a byte to VRAM.
-; Leaves the VRAM in write mode at the byte after the one written.
-; Like WRTVRM, but supports 128K of VRAM.
-; Input:   HL = VRAM address
-;    (ACPAGE) = active VRAM page
-;           A = the byte to write
-nwrvrm:
-                push    af
-                call    nsetwr
-                pop     af
-                out     (VDP_DATA),a
-                ret
-        ENDIF
-
-
-        IF MODEL_MSX = MODEL_SUBROM
-;-------------------------------------
-; $0131(sub) VDPSTA
-; Read VDP status register.
-; Input:   A = number of status register
-; Output:  A = value read
-; Changes: F
-vdpsta:
-                di
-                ; Select desired status register.
-                out     (VDP_ADDR),a
-                ld      a,$80 + 15
-                out     (VDP_ADDR),a
-                ; Read status register.
-                in      a,(VDP_STAT)
-                push    af
-                ; Restore status register 0.
-                xor     a
-                out     (VDP_ADDR),a
-                ld      a,$80 + 15
-                out     (VDP_ADDR),a
-                ei
-                pop     af
-                ret
-        ENDIF
 
 ;--------------------
 ;Initializes VDP routine
@@ -1306,19 +903,11 @@ init_vdp:
                 call    wrtvdp
                 ld      bc,$0104        ; R#4
                 call    wrtvdp
-        IF VDP != TMS99X8
-                ld      bc,$0808        ; R#8
-                call    wrtvdp
-        ENDIF
 
                 ld      a,1
                 ld      (CSRY),a
                 ld      (CSRX),a
-        IF CALL_SUB = YES
-                call    cls
-        ELSE
                 call    cls_screen1
-        ENDIF
 
                 ld      a ,$00
                 ld      hl,$0800
@@ -1331,7 +920,6 @@ init_vdp:
                 ld      bc,$0020
                 call    filvrm
 
-
 ; PatGenTbl
 ;        76543210 76543210
 ;        00000100 00000000
@@ -1340,37 +928,13 @@ init_vdp:
                 ld      bc,$F507        ; R#7
                 call    wrtvdp
 
-        IF COMPILE_FONT != NO
-        IF MODEL_MSX != MODEL_SUBROM
                 ld      hl,B_Font
                 ld      de,$0800
                 ld      bc,$0800
                 call    ldirvm
-        ELSE
-                ld      hl,$1BBF
-                ld      de,$0800
-                ld      bc,$0800
-                ld      iy,(EXPTBL-1)
-                ld      ix,$005C
-                call    calslt
-                ei
-        ENDIF
-        ENDIF
-
-        IF VDP != TMS99X8
-                ; Write colour burst settings.
-                ld      bc,$0014        ; B = $00, C = 20
-                call    wrtvdp          ; VDP R#20
-                ld      bc,$3B15        ; B = $3B, C = 21
-                call    wrtvdp          ; VDP R#21
-                ld      bc,$0516        ; B = $05, C = 22
-                call    wrtvdp          ; VDP R#22
-        ENDIF
 
                 ret
 
-        IF CALL_SUB = NO
-        IF COMPILE_FONT != NO
 ;------------------------------
 ; Initialise font.
 ; Uploads the font at CGPNT to the VRAM address in CGPBAS: in one block from
@@ -1396,17 +960,7 @@ init_font_lp:
                 jp      pe,init_font_lp
                 ret
 init_font_rom:
-        IF MODEL_MSX != MODEL_SUBROM
                 jp      ldirvm
-        ELSE
-                ld      iy,(EXPTBL-1)
-                ld      ix,$005C
-                call    calslt
-                ei
-                ret
-        ENDIF
-        ENDIF
-        ENDIF
 
 ;--------------------------------
 ; $00C3 CLS
@@ -1420,36 +974,15 @@ init_font_rom:
 cls_z:
                 ret     nz
 cls:
-        IF CALL_SUB = YES
-                push    hl
-                push    ix
-                ld      ix,$0115        ; CLS in the sub-ROM
-                call    extrom
-                pop     ix
                 ld      a,(SCRMOD)
-                cp      2
-                call    c,fnksb         ; SCREEN 0, 1: the function key line
-                pop     hl
-                ret
-        ELSE
-                ld      a,(SCRMOD)
-        IF VDP = TMS99X8
                 cp      4
                 ret     nc                      ; Out of range?
-        ELSE
-                cp      9
-                jr      c,cls_mode
-                ld      a,5                     ; above SCREEN 8: as SCREEN 5
-cls_mode:
-        ENDIF
                 push    hl
                 ld      hl,cls_table
                 call    jump_table
-        IF MODEL_MSX != MODEL_SUBROM
                 ld      a,(SCRMOD)
                 cp      2
                 call    c,fnksb         ; SCREEN 0, 1: the function key line
-        ENDIF
                 pop     hl
                 ret
 cls_table:
@@ -1457,28 +990,11 @@ cls_table:
                 dw      cls_screen1
                 dw      cls_screen2
                 dw      cls_screen3
-        IF VDP != TMS99X8
-                dw      cls_screen2             ; SCREEN 4 = SCREEN 2
-                dw      cls_screen5
-                dw      cls_screen6
-                dw      cls_screen7
-                dw      cls_screen8
-        ENDIF
 
-        IF MODEL_MSX = MODEL_SUBROM
-cls_fill:       equ     bigfil          ; in the active page
-        ELSE
 cls_fill:       equ     filvrm
-        ENDIF
 
 cls_screen0:
                 ld      bc,40*24
-        IF VDP != TMS99X8
-                ld      a,(LINLEN)      ; 80 columns above LINLEN 40
-                cp      41
-                jr      c,cls_text
-                ld      bc,80*24
-        ENDIF
                 jr      cls_text
 
 cls_screen1:
@@ -1488,20 +1004,12 @@ cls_text:
                 ld      hl,(NAMBAS)
                 ld      a,$20
                 call    cls_fill
-        IF MODEL_MSX = MODEL_SUBROM
-                ld      hl,$0101
-                ld      (CSRY),hl
-        ENDIF
                 ld      hl,LINTTB       ; 24, 23, ..., 1 down the rows
                 ld      b,24
 cls_linttb:     ld      (hl),b
                 inc     hl
                 djnz    cls_linttb
-        IF MODEL_MSX = MODEL_SUBROM
-                ret
-        ELSE
                 jp      chput_ctrl_home
-        ENDIF
 
 cls_screen2:
                 ld      a,(BAKCLR)      ; the colours, then the patterns
@@ -1526,129 +1034,6 @@ cls_screen3:
                 ld      bc,$600         ; 64 x 48 blocks, two per byte
                 ld      hl,(MLTCGP)
                 jp      cls_fill
-
-        IF VDP != TMS99X8
-; A = BAKCLR OR BAKCLR with its nibbles exchanged, all 8 bits
-; Registers: AF, B
-cls_double:
-                ld      a,(BAKCLR)
-                ld      b,a
-                rrca
-                rrca
-                rrca
-                rrca
-                or      b
-                ret
-
-cls_screen6:
-                call    cls_double
-                ld      b,a             ; that OR itself turned by one pixel
-                rlca
-                rlca
-                or      b
-                jr      cls_512
-cls_screen7:
-                call    cls_double
-cls_512:
-                ld      hl,512
-                jr      cls_bitmap
-
-cls_screen5:
-                call    cls_double
-                jr      cls_256
-cls_screen8:
-        IF VDP = V9958
-                call    yae_check
-        ENDIF
-                ld      a,(BAKCLR)
-        IF VDP = V9958
-                jr      nz,cls_256
-                rlca                    ; SCREEN 10: a palette colour
-                rlca
-                rlca
-                rlca
-                or      $0F
-                xor     $07
-        ENDIF
-cls_256:
-                ld      hl,256
-
-cls_bitmap:
-                push    af
-                call    wait_ce
-                pop     af
-
-                ld      c,44
-                call    cls_wrtvdp
-                ld      c,40
-                call    cls_wrtvdp_hl
-                ld      hl,212
-                ld      c,42
-                call    cls_wrtvdp_hl
-                ld      hl,0
-                ld      c,36
-                call    cls_wrtvdp_hl
-                ld      a,(ACPAGE)
-                ld      h,a
-                ld      l,0
-                ld      c,38
-                call    cls_wrtvdp_hl
-                ld      a,0
-                ld      c,45
-                call    cls_wrtvdp
-                ld      a,$C0
-                ld      c,46
-                call    cls_wrtvdp
-
-                ; Although it's not good performance wise to wait here,
-                ; it seems programs depend on it.
-                ; For example, Lucasarts logo in Koronis Rift.
-                call    wait_ce
-
-                ret
-
-cls_wrtvdp_hl:
-                ld      a,l
-                call    cls_wrtvdp
-                inc     c
-                ld      a,h
-cls_wrtvdp:     di
-                out     (VDP_ADDR),a
-                ld      a,c
-                or      $80
-                out     (VDP_ADDR),a
-                ei
-                ret
-
-wait_ce:
-                ld      a,2
-                call    vdpsta
-                rra
-                jr      c,wait_ce
-                ret
-
-        ENDIF
-        ENDIF
-
-        IF VDP = V9958
-; SCREEN 10 is SCREEN 8 with YJK and YAE set in R#25 and bit 5 of MODE clear. A
-; pixel with bit 3 set has a palette colour in its high four bits, else it is a
-; YJK pixel. The low three bits of both are part of the YJK colour of the four
-; pixels they are in, so drawing keeps them.
-; Output   : Z in SCREEN 10
-; Registers: AF
-yae_check:
-                ld      a,(SCRMOD)
-                cp      8
-                ret     nz
-                ld      a,(RG25SAV)
-                cpl
-                and     $18
-                ret     nz
-                ld      a,(MODE)
-                and     $20
-                ret
-        ENDIF
 
 ; $0105 GETPAT
 ; Function : Returns current pattern of a character
@@ -1687,7 +1072,6 @@ font_byte:
                 pop     bc
                 ret
 
-        IF MODEL_MSX != MODEL_SUBROM
 ;--------------------------------
 ; The graphics cursor: RIGHTC, LEFTC, UPC, DOWNC, TUPC and TDOWNC
 ; The sub-ROM has its own, in sub.asm.
@@ -1763,10 +1147,6 @@ leftc_bit:
 ;          CMASK counts, also in SCREEN 5-8, where CMASK holds Y.
 gc_nibble:
                 ld      a,(SCRMOD)
-        IF VDP != TMS99X8
-                cp      4
-                jr      z,gc_nibble_mask
-        ENDIF
                 cp      2               ; blocks in every other mode
 gc_nibble_mask:
                 ld      a,(CMASK)
@@ -1777,28 +1157,6 @@ gc_nibble_mask:
                 xor     $E1
                 ret
 
-        IF VDP != TMS99X8
-; TUPC and TDOWNC in SCREEN 5-8: step Y (CMASK) between 0 and 211.
-tupc_bitmap:
-                ld      a,(CMASK)
-                or      a
-                scf
-                ret     z               ; Y = 0: the top
-                dec     a
-                ld      (CMASK),a
-                or      a
-                ret
-tdownc_bitmap:
-                ld      a,(CMASK)
-                cp      211
-                ccf
-                ret     c               ; Y >= 211: the bottom
-                push    hl
-                push    de
-                inc     a
-                jr      gc_rot          ; C is clear: Y + 1 is stored, nothing moves
-        ENDIF
-
 ;--------------------------------
 ; $0105 TUPC
 ; Function : Moves the graphics cursor one pixel up, unless it is on the top
@@ -1807,11 +1165,6 @@ tdownc_bitmap:
 ;            Else as UPC; SCREEN 5-8: A = Y
 ; Registers: AF
 tupc:
-        IF VDP != TMS99X8
-                ld      a,(SCRMOD)
-                cp      5
-                jr      nc,tupc_bitmap
-        ENDIF
                 ld      a,(CLOC)
                 and     7
                 jr      nz,upc          ; not the cell's top row
@@ -1859,11 +1212,6 @@ downc:
 ;            Else as DOWNC; SCREEN 5-8: A = Y
 ; Registers: AF
 tdownc:
-        IF VDP != TMS99X8
-                ld      a,(SCRMOD)
-                cp      5
-                jr      nc,tdownc_bitmap
-        ENDIF
                 ld      a,(CLOC)
                 inc     a
                 and     7
@@ -1885,16 +1233,8 @@ gc_row:
                 push    hl
                 push    de
                 ld      a,(SCRMOD)
-        IF VDP != TMS99X8
-                sub     4
-                jr      z,gc_row_bits
-                xor     -2              ; Z in SCREEN 2; clears C for the sbc
-gc_row_bits:
-                ld      hl,(MLTCGP)
-        ELSE
                 xor     2               ; also clears C for the sbc
                 ld      hl,0
-        ENDIF
                 ld      a,4             ; the last cell row - 1
                 jr      nz,gc_row_base
                 ld      hl,(GRPCGP)
@@ -1914,8 +1254,6 @@ gc_row_above:
                 pop     hl
                 ret
 
-        ENDIF
-
 ;--------------------------------
 ; $010E SCALXY
 ; Function : Clips a coordinate to the screen
@@ -1929,16 +1267,7 @@ gc_row_above:
 scalxy:
                 push    hl
                 ld      h,1             ; nothing clipped yet
-        IF VDP != TMS99X8
-                ld      a,(SCRMOD)
-                cp      5
                 ld      a,191
-                jr      c,scalxy_y
-                ld      a,211
-scalxy_y:
-        ELSE
-                ld      a,191
-        ENDIF
                 inc     d
                 dec     d
                 jr      nz,scalxy_yclip ; negative, or beyond 255
@@ -1952,15 +1281,7 @@ scalxy_yclip:
                 jr      z,scalxy_x
                 ld      e,d             ; negative: 0
 scalxy_x:
-        IF VDP != TMS99X8
-                ld      a,(SCRMOD)
-                sub     6
-                cp      2
-                sbc     a,a
-                neg                     ; A = 1 in SCREEN 6 and 7, else 0
-        ELSE
                 xor     a
-        ENDIF
                 cp      b
                 jr      nc,scalxy_scale ; B up to the last X's high byte
                 bit     7,b
@@ -1973,13 +1294,8 @@ scalxy_x:
 scalxy_scale:
                 ; F is part of the result: S, Z and P/V from here
                 ld      a,(SCRMOD)
-        IF VDP = TMS99X8
                 cp      2
                 jr      z,scalxy_done
-        ELSE
-                cp      3
-                jr      nz,scalxy_done
-        ENDIF
                 srl     c
                 srl     c
                 srl     e
@@ -2006,15 +1322,8 @@ scalxy_done:
 ; Registers: AF, D, HL
 mapxy:
                 ld      a,(SCRMOD)
-        IF VDP != TMS99X8
-                cp      5
-                jr      nc,mapxy_bitmap
-                cp      3
-                jr      z,mapxy_sc3
-        ELSE
                 cp      2               ; MSX1: blocks in any mode but SCREEN 2
                 jr      nz,mapxy_sc3
-        ENDIF
                 ld      a,c
                 and     7
                 inc     a
@@ -2069,13 +1378,6 @@ mapxy_base:
                 ld      (CLOC),hl
                 ret
 
-        IF VDP != TMS99X8
-mapxy_bitmap:
-                ld      h,b
-                ld      l,c             ; CLOC = X
-                ld      a,e             ; CMASK = Y
-        ENDIF
-
 ;--------------------------------
 ; $0117 STOREC
 ; Function : Sets the graphics cursor
@@ -2105,71 +1407,12 @@ fetchc:
 ; Output   : C set if the colour is out of range; ATRBYT then stays
 ; Registers: AF
 setatr:
-        IF VDP != TMS99X8
-                push    af
-                ld      a,(SCRMOD)
-                cp      6
-                jr      z,setatr_sc6
-                cp      8
-                jr      z,setatr_sc8
-setatr_16:
-                pop     af
-        ENDIF
                 cp      16
                 ccf
                 ret     c
 setatr_set:
                 ld      (ATRBYT),a
                 ret
-        IF VDP != TMS99X8
-setatr_sc8:
-        IF VDP = V9958
-                call    yae_check
-                jr      z,setatr_16     ; SCREEN 10 has 16 colours
-        ENDIF
-                pop     af
-                and     a
-                jr      setatr_set
-setatr_sc6:
-                pop     af
-                cp      32
-                ccf
-                ret     c
-                cp      16
-                jr      c,setatr_sc6_low
-                and     15
-                jr      setatr_set
-setatr_sc6_low:
-                push    hl
-                and     3
-                ld      l,a
-                add     a,a
-                add     a,a
-                add     a,l
-                pop     hl
-                jr      setatr_set
-        ENDIF
-
-        IF MODEL_MSX != MODEL_SUBROM
-        IF VDP != TMS99X8
-readc_bitmap:
-                ld      ix,$0095        ; READC in the sub-ROM
-                jp      extrom
-; The sub-ROM's SETC applies LOGOPR, this one doesn't.
-setc_bitmap:
-                push    hl
-                ld      hl,LOGOPR
-                ld      a,(hl)
-                ld      (hl),0
-                push    af
-                ld      ix,$009D        ; SETC in the sub-ROM
-                call    extrom
-                pop     af
-                ld      (hl),a
-                pop     hl
-                ld      a,$50
-                ret
-        ENDIF
 
 ;--------------------------------
 ; $011D READC
@@ -2178,11 +1421,6 @@ setc_bitmap:
 ; Registers: AF
 ; Remark   : SCREEN 5-8: through the sub-ROM's READC; F is undefined then
 readc:
-        IF VDP != TMS99X8
-                ld      a,(SCRMOD)
-                cp      5
-                jr      nc,readc_bitmap
-        ENDIF
                 push    hl
                 push    bc
                 call    fetchc
@@ -2217,11 +1455,6 @@ readc_bg:
 ;            8250, flag bits 3 and 5 are 0 when A is the pattern byte; here
 ;            they follow A.
 setc:
-        IF VDP != TMS99X8
-                ld      a,(SCRMOD)
-                cp      5
-                jr      nc,setc_bitmap
-        ENDIF
                 push    hl
                 call    fetchc          ; HL = CLOC, A = CMASK
                 jr      setc_cell
@@ -2313,15 +1546,9 @@ gc_cell:
                 ld      c,a
                 ld      b,$80
                 ld      a,(SCRMOD)
-        IF VDP != TMS99X8
-                cp      3
-                scf
-                ret     z
-        ELSE
                 cp      2               ; MSX1: blocks in every mode but
                 scf                     ; SCREEN 2
                 ret     nz
-        ENDIF
                 ld      b,c
                 ld      a,h
                 xor     $20             ; the colour byte is $2000 away
@@ -2349,15 +1576,8 @@ gc_cell:
 ;            there moves the cursor as in SCREEN 3.
 nsetcx:
                 ld      a,(SCRMOD)
-        IF VDP != TMS99X8
-                cp      3
-                jr      z,nsetcx_px
-                cp      5
-                jr      nc,nsetcx_px
-        ELSE
                 cp      2               ; MSX1: blocks in every mode but
                 jr      nz,nsetcx_px    ; SCREEN 2
-        ENDIF
                 ; Per byte: C = its pixels from the row's start rightward, B =
                 ; the same shifted right once per pixel counted off DE; then
                 ; C - B are the pixels in the row (B = 0: all of C).
@@ -2433,10 +1653,6 @@ pntini:
                 ld      a,(SCRMOD)
                 cp      2
                 jr      z,pntini_atrbyt
-        IF VDP != TMS99X8
-                cp      4
-                jr      z,pntini_atrbyt
-        ENDIF
                 pop     af
                 ld      (BRDATR),a
                 cp      $10
@@ -2469,10 +1685,6 @@ pntini_atrbyt:
 ;            Nothing is painted or saved when the skip ends the call.
 ;            Interrupts are on afterwards. SCREEN 5-8: the sub-ROM's.
 scanr:
-        IF VDP != TMS99X8
-                call    chknew
-                jp      nc,scanr_sub
-        ENDIF
                 ld      hl,0
 scanr_skip:
                 call    scan_border
@@ -2565,10 +1777,6 @@ scan_last:
 ;            SCREEN 3: paints the HL blocks. Interrupts are on afterwards.
 ;            SCREEN 5-8: the sub-ROM's.
 scanl:
-        IF VDP != TMS99X8
-                call    chknew
-                jp      nc,scanl_sub
-        ENDIF
                 ld      de,0
 scanl_count:
                 call    leftc
@@ -2605,7 +1813,5 @@ scanl_end:
                 ex      de,hl
                 ei
                 ret
-
-        ENDIF                           ; not the sub-ROM
 
 ; vim:ts=8:expandtab:filetype=z8a:syntax=z8a:
