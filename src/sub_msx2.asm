@@ -26,6 +26,7 @@
                 include "hardware.asm"
 
 VDP:            equ     V9938
+TURBO_R:        equ     NO
 
                 include "sub.asm"
 

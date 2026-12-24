@@ -57,7 +57,8 @@ RTC_DATA:       equ     $B5             ; RTC data
 
 SYSFLAGS:       equ     $F4             ; MSX2+ System flags,
                                         ; preserved after reset
-                                        ; bit 5: CPU boot mode (1=R800)
+                                        ; bit 5: CPU boot mode (1=R800);
+                                        ;        a turbo R keeps a 1
                                         ; bit 7: Boot method
                                         ;        (1=soft boot, no logo)
 

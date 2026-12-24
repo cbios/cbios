@@ -1,0 +1,208 @@
+; C-BIOS: the two CPUs of the MSX turbo R
+;
+; Copyright (c) 2026 Joost Yervante Damad.  All rights reserved.
+;
+; Redistribution and use in source and binary forms, with or without
+; modification, are permitted provided that the following conditions
+; are met:
+; 1. Redistributions of source code must retain the above copyright
+;    notice, this list of conditions and the following disclaimer.
+; 2. Redistributions in binary form must reproduce the above copyright
+;    notice, this list of conditions and the following disclaimer in the
+;    documentation and/or other materials provided with the distribution.
+;
+; THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+; IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+; OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+; IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+; INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+; NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+; DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+; THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+; (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+; THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+;
+
+; The S1990 chip runs one CPU at a time; its register 6 picks which. The other
+; one stands still and goes on after its own last instruction when it is picked
+; again; the first time after power-on that is address $0000. The two share no
+; registers, so CHGCPU leaves them on the stack and the stack pointer in
+; CHGCPU_SP.
+S1990_REG:      equ     $E4             ; register number
+S1990_DATA:     equ     $E5
+S1990_CPU:      equ     6               ; the register that picks the CPU
+CPU_Z80:        equ     $60
+CPU_R800:       equ     $40             ; R800, ROM mode
+CPU_DRAM:       equ     $00             ; R800, DRAM mode
+PAUSE_LED:      equ     $A7             ; bit 7: the turbo LED
+CHGCPU_LED:     equ     CASPRV          ; the last byte written to it;
+                                        ; bit 1: the Z80 runs
+CHGCPU_SP:      equ     $FFFD           ; the stack pointer while CPUs change
+
+BOOT_SP:        equ     $F0A0           ; the start-up's stack
+BOOT_FRAME:     equ     BOOT_SP - 24    ; chgcpu_out's 11 words and a return
+
+;--------------------------------
+; The start of the start-up, on either CPU and without RAM: at power-on nothing
+; is mapped yet. It ends on the Z80, with the R800 standing at chgcpu_out.
+; At power-on the R800 starts at $0000 and comes through cpu_start_r800 by
+; itself. After a jump to $0000 it stands there already and gets
+; there through the frame; RAM is in page 3 then.
+cpu_start:
+                ld      hl,0            ; I = 0, carry clear: interrupts stay off
+                ld      (BOOT_FRAME),hl
+                ld      hl,BOOT_FRAME
+                ld      (CHGCPU_SP),hl
+                ld      a,S1990_CPU
+                out     (S1990_REG),a
+                in      a,(S1990_DATA)
+                and     $20
+                jr      z,cpu_start_r800
+                ld      hl,cpu_start_r800
+                ld      (BOOT_SP - 2),hl
+                ld      a,CPU_R800
+                out     (S1990_DATA),a
+                jp      chkram_z80      ; the Z80 goes on here
+cpu_start_r800:
+                ld      hl,chkram_z80
+                ld      (BOOT_SP - 2),hl
+                ld      a,CPU_Z80
+                jr      chgcpu_out
+
+;--------------------------------
+; The start-up, once the work area is clear.
+cpu_init:
+                ld      a,$02           ; the Z80 runs, the turbo LED is off
+                ld      (CHGCPU_LED),a
+                out     (PAUSE_LED),a
+                ld      a,$A0           ; soft boot; bit 5 stays 1 from here on
+                out     (SYSFLAGS),a
+                ret
+
+;--------------------------------
+; $0180 CHGCPU
+; Function : Changes the CPU
+; Input    : A  - 0: Z80, 1: R800 in ROM mode, 2: R800 in DRAM mode;
+;                 bit 7: the turbo LED follows (on for the R800)
+; Output   : None; interrupts on. Another A changes nothing.
+; Registers: None
+; Remark   : Port $A7 cannot be read back: CHGCPU_LED keeps what it holds.
+chgcpu:
+                push    af
+                push    bc
+                ld      c,a
+                and     $7F
+                cp      3
+                jr      nc,chgcpu_end
+                di
+                push    de
+                push    hl
+                push    ix
+                push    iy
+                ex      af,af'
+                push    af
+                exx
+                push    bc
+                push    de
+                push    hl
+                exx
+                ld      a,i
+                scf                     ; interrupts on at the end
+                push    af
+                ld      (CHGCPU_SP),sp
+                ld      de,$0200 + CPU_Z80 ; D = bits 7 and 1 of the LED's byte
+                ld      a,c
+                and     $7F
+                sub     1
+                jr      c,chgcpu_led    ; 0
+                ld      de,$8000 + CPU_R800
+                jr      z,chgcpu_led    ; 1
+                ld      e,CPU_DRAM
+chgcpu_led:
+                ld      a,c
+                and     $80
+                xor     $FD
+                ld      c,a             ; the bits to keep
+                ld      hl,CHGCPU_LED
+                ld      a,(hl)
+                xor     d
+                and     c
+                xor     d
+                ld      (hl),a
+                out     (PAUSE_LED),a
+                ld      a,S1990_CPU
+                out     (S1990_REG),a
+                ld      a,e
+chgcpu_out:
+                out     (S1990_DATA),a
+; The other CPU goes on here, or this one when it was picked already.
+                ld      sp,(CHGCPU_SP)
+                in      a,(S1990_DATA)
+                and     $20
+                jr      z,chgcpu_regs   ; the R800 runs
+                ld      a,CPU_Z80       ; the Z80 confirms itself
+                out     (S1990_DATA),a
+chgcpu_regs:
+                im      1
+                pop     af
+                ld      i,a
+                jr      nc,chgcpu_pop
+                ei
+chgcpu_pop:
+                pop     hl
+                pop     de
+                pop     bc
+                exx
+                pop     af
+                ex      af,af'
+                pop     iy
+                pop     ix
+                pop     hl
+                pop     de
+chgcpu_end:
+                pop     bc
+                pop     af
+                ret
+
+;--------------------------------
+; $0183 GETCPU
+; Function : Tells which CPU runs
+; Input    : None
+; Output   : A  - 0: Z80, 1: R800 in ROM mode, 2: R800 in DRAM mode
+;            CF - clear only in DRAM mode; ZF clear
+; Registers: AF
+getcpu:
+                ld      a,S1990_CPU
+                out     (S1990_REG),a
+                in      a,(S1990_DATA)
+                and     $60
+                rlca
+                rlca
+                rlca
+                xor     3               ; 0, 1 or 3
+                cp      3
+                ret     nz
+                dec     a
+                ret
+
+;--------------------------------
+; The calls for hardware a turbo R does not have.
+; $00DE GTPDL: A = $00, the other registers kept.
+gtpdl:
+                xor     a
+                ret
+
+; $00E1 TAPION, $00E4 TAPIN, $00E7 TAPIOF, $00EA TAPOON, $00ED TAPOUT and
+; $00F0 TAPOOF: the carry set for an error, the other registers kept.
+; $00F3 STMOTR: nothing changes.
+tapion:
+tapin:
+tapiof:
+tapoon:
+tapout:
+tapoof:
+                scf
+stmotr:
+                ret
+
+; vim:ts=8:expandtab:filetype=z8a:syntax=z8a:

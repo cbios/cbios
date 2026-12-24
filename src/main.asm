@@ -607,13 +607,21 @@ romid:
 ; MSX TurboR BIOS calls
 ; ---------------------
 
+        IF MODEL_MSX = MODEL_MSXTR
 ; $0180 CHGCPU
+                ds      $0180 - $
+                jp      chgcpu
 
 ; $0183 GETCPU
+                ds      $0183 - $
+                jp      getcpu
 
-; $0186 PCMPLY
-
-; $0189 PCMREC
+; TODO: $0186 PCMPLY and $0189 PCMREC
+                ds      $0186 - $
+                ret
+                ds      $0189 - $
+                ret
+        ENDIF
 
 ; -------------------
 
@@ -632,6 +640,10 @@ romid:
 ; Note     : Placed before $0D01 because the area from $0D01 up to the font
 ;            at $1BBF is nearly full on MSX2 and MSX2+.
 chkram:
+        IF MODEL_MSX = MODEL_MSXTR
+                jp      cpu_start
+chkram_z80:
+        ENDIF
                 ; Initialize interface
                 ld      a,$82
                 out     (PPI_REGS),a
@@ -746,6 +758,7 @@ chkram_select:
 ;            paddle's pin (paddle 1/2 on pin 1, 3/4 on pin 2, ...) that is
 ;            as long as the paddle's value times 41 cycles: the time of one
 ;            pass of the counting loop.
+        IF MODEL_MSX != MODEL_MSXTR     ; else in turbor.asm
 gtpdl:
                 dec     a
                 srl     a               ; CF = port 2, A = R14 bit of the paddle
@@ -785,6 +798,7 @@ gtpdl_done:
                 cpl                     ; A = 255 - C: the passes while high
                 ei
                 ret
+        ENDIF
 
 ;--------------------------------
 ; $00DB GTPAD
@@ -994,6 +1008,9 @@ chkram_done:
                 ld      sp,hl
 
                 call    init_ram
+        IF MODEL_MSX = MODEL_MSXTR
+                call    cpu_init
+        ENDIF
 
                 call    check_expanded
         IF VDP != TMS99X8
@@ -1101,6 +1118,10 @@ vramsize_done:
                 call    prn_text
 
                 call    search_roms
+        IF MODEL_MSX = MODEL_MSXTR
+                ld      a,$82           ; the cartridges started on the Z80; from
+                call    chgcpu          ; here on the R800 runs, in DRAM mode
+        ENDIF
         IF VDP != TMS99X8
                 call    call_sdfscr     ; the clock chip's screen settings
         ENDIF
@@ -3517,7 +3538,9 @@ eol:
 ; Registers: AF
 rdres:
                 in      a,($f4)
+        IF MODEL_MSX != MODEL_MSXTR     ; a turbo R's port is not inverted
                 cpl
+        ENDIF
                 ret
 
 ;--------------------------------
@@ -3529,7 +3552,9 @@ rdres:
 ; Output   : None
 ; Registers: None
 wrres:
+        IF MODEL_MSX != MODEL_MSXTR
                 cpl
+        ENDIF
                 out     ($f4),a
                 ret
         ENDIF
@@ -3713,7 +3738,11 @@ vram_clear_lp:  xor     a
 
                 include "slot.asm"
                 include "inlin.asm"      ; behind the font: room for the line editor
+        IF MODEL_MSX = MODEL_MSXTR
+                include "turbor.asm"     ; behind the font: the turbo R's calls
+        ELSE
                 include "tape.asm"       ; behind the font: the cassette routines
+        ENDIF
                 include "player.asm"     ; behind the font: the music player
 
 ;---------------------------------
