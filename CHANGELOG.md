@@ -45,6 +45,7 @@ date.
 - ISFLIO did not call its hook H.ISFL
 - The MSX2 and MSX2+ start-up logo overwrote the RAM at $C000-$EA7F, which a program may keep across a reset
 - A _DISK machine without a disk crashed after MSX-DOS's date question; it shows "No cartridge found." now
+- With a disk that does not hold MSX-DOS, such as a data disk or a game in BASIC, a machine with a disk drive restarted over and over; it shows "No cartridge found." now, also after MSX-DOS's BASIC command
 - The disk ROM could hang the machine at start-up when a timer interrupt came while it wrote its timer hook
 - With Microsoft's BASIC, OPEN and SAVE on the C-BIOS_Disk extension took file names that a disk ROM refuses, such as A+B
 - SCANR and SCANL in the sub-ROM did nothing in SCREEN 5-8 and scanned SCREEN 2 and 4 in the wrong unit; below SCREEN 5 they ignored ACPAGE

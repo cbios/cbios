@@ -1396,17 +1396,10 @@ init_ram:
         ENDIF
                 ldir
 
-; Initialize Disk work
-                ld      a,$C9
-                ld      hl,$F300
-                ld      (hl),a
-                ld      de,$F301
-                ld      bc,$007F
-                ldir
-
-; initialize hook area with $C9 (assembler code for ret), A is still $C9
+; Initialize the hook area with $C9 (RET). $F300-$F37F stay: a disk ROM keeps
+; a mark there over a restart.
                 ld      hl,H_KEYI
-                ld      (hl),a
+                ld      (hl),$C9
                 ld      de,H_KEYI+1
                 ld      bc,$FFD8 - H_KEYI
                 ldir
