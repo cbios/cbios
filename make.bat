@@ -18,7 +18,7 @@ echo usage make.bat [pasmo or tniasm]
 GOTO QUIT
 :ASM
 FOR %%i IN (main_msx1;main_msx2;main_msx2+) DO call ..\build %%i %1
-FOR %%i IN (basic;sub_msx2;sub_msx2+;sub_msxtr;music;logo_msx1;logo_msx2;logo_msx2+) DO call ..\build %%i %1
+FOR %%i IN (basic;sub_msx2;sub_msx2+;sub_msxtr;music;music_msxtr;logo_msx1;logo_msx2;logo_msx2+) DO call ..\build %%i %1
 FOR %%i IN (main_msx1_eu;main_msx2_eu;main_msx2+_eu) DO call ..\build %%i %1
 FOR %%i IN (main_msx1_jp;main_msx2_jp;main_msx2+_jp;main_msxtr_jp) DO call ..\build %%i %1
 FOR %%i IN (main_msx1_br;main_msx2_br;main_msx2+_br) DO call ..\build %%i %1

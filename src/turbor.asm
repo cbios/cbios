@@ -194,7 +194,6 @@ PCM_DATA:       equ     $A4
 PCM_CTRL:       equ     $A5
 PCM_PLAYS:      equ     $03
 PCM_RECORDS:    equ     $0C
-SYSTIMER:       equ     $E6             ; counts up every 3.911 us
 PCM_PERIOD:     equ     $1049           ; one display line, 228/14 of those, times 256
 
 ; In both calls IXH is A at entry, IYH 0 to play or else PCM_CTRL while

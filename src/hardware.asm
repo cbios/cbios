@@ -62,6 +62,9 @@ SYSFLAGS:       equ     $F4             ; MSX2+ System flags,
                                         ; bit 7: Boot method
                                         ;        (1=soft boot, no logo)
 
+SYSTIMER:       equ     $E6             ; turbo R: counts up every 3.911 us
+                                        ; (14 clock cycles at 3.58 MHz)
+
 MIDI_STAT:      equ     $E9             ; turbo R MSX-MIDI status
                                         ; bit 1: a byte is waiting
                                         ; bit 7: the timer has run out
