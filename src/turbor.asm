@@ -67,7 +67,7 @@ cpu_start_r800:
                 ld      hl,chkram_z80
                 ld      (BOOT_SP - 2),hl
                 ld      a,CPU_Z80
-                jr      chgcpu_out
+                jp      chgcpu_out
 
 ;--------------------------------
 ; The start-up, once the work area is clear.
@@ -79,7 +79,45 @@ cpu_init:
                 out     (SYSFLAGS),a
                 ld      a,(EXPTBL)
                 ld      (MAINSLOT),a
+                                        ; and on into dram_copy
+
+; In DRAM mode the last 64 KB of RAM takes the place of the main ROM and of
+; slot 3-1's pages 0 and 1 (the sub-ROM and what follows it), so they are
+; copied there. The copying runs in RAM, as it switches page 0 away.
+dram_copy:
+                ld      hl,dram_copy_ram
+                ld      de,BUF
+                ld      bc,dram_copy_end - dram_copy_ram
+                ldir
+                jp      BUF
+dram_copy_ram:
+                ld      a,$05           ; slot 3: 3-1 in pages 0 and 1
+                ld      (SSL_REGS),a
+                ld      a,$FC           ; the fourth segment from the end
+                ld      h,b
+                ld      l,b
+dram_copy_lp:
+                out     (MAP_REG3),a
+                cp      $FE
+                jr      c,dram_copy_main
+                ld      c,a
+                ld      a,$FF           ; slot 3 in all pages
+                out     (PSL_STAT),a
+                ld      a,c
+dram_copy_main:
+                ld      de,$8000
+                ld      bc,$4000
+                ldir
+                res     7,h             ; after page 1, page 0 again
+                inc     a
+                jr      nz,dram_copy_lp
+                ld      (SSL_REGS),a    ; back to how chkram left them
+                inc     a
+                out     (MAP_REG3),a
+                ld      a,$F0
+                out     (PSL_STAT),a
                 ret
+dram_copy_end:
 
 ;--------------------------------
 ; $0180 CHGCPU

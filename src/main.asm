@@ -662,6 +662,15 @@ chkram_z80:
                 inc     a
                 out     (MAP_REG1),a
 
+        IF MODEL_MSX = MODEL_MSXTR
+                ; Always the built-in RAM, slot 3-0: a cartridge may have RAM
+                ; too, but DRAM mode uses the built-in one.
+                ld      a,$F0
+                out     (PSL_STAT),a
+                xor     a
+                ld      (SSL_REGS),a
+                ld      hl,$8000        ; for BOTTOM
+        ELSE
                 ; Select the longest contiguous memory area for pages 3 and 2.
                 ld      hl,$FFFF        ; Keep the current best values in the
                 exx                     ; alternative register set (HL and BC).
@@ -747,6 +756,7 @@ chkram_select:
                 ld      a,c
                 ld      (SSL_REGS),a
                 ; HL contains the start of the memory area (for BOTTOM variable).
+        ENDIF
                 exx
                 jp      chkram_done
 
