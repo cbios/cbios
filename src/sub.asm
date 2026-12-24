@@ -2333,7 +2333,6 @@ setmode:
                 rrca
                 rrca
                 rrca
-                and     $60
                 or      $1F
                 ld      (RG2SAV),a
 setmode_lines:
