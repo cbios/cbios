@@ -129,6 +129,18 @@
       <inverted>true</inverted>
     </ResetStatusRegister>
 
+    <Kanji id="Kanji ROM">
+      <rom>
+        <!--sha1:cbios_kanji.rom-->
+        <filename>cbios_kanji.rom</filename>
+      </rom>
+      <io base="0xD8" num="2" type="O"/>
+      <io base="0xD9" num="1" type="I"/>
+      <io base="0xDA" num="2" type="O"/>
+      <io base="0xDB" num="1" type="I"/>
+      <level_2_via>interlocked_write_read</level_2_via>
+    </Kanji>
+
   </devices>
 
 </msxconfig>

@@ -1,0 +1,30 @@
+The characters in kanji16.bin
+=============================
+
+They are the 16-dot Gothic face of the Shinonome font family 0.9.11, designed by Yasuyuki Furukawa and maintained by
+/efont/, the Electronic Font Open Laboratory (http://openlab.jp/efont/). Two changes: the symbols Shinonome had taken from
+X11's jiskan16 font are left out (jiskan16 is used "by permission" and is not public domain), and the kana WI is from
+Shinonome's Mincho face. The symbols left out are drawn by tools/kanji_font.py and are zerobas's own (BSD-2-Clause).
+
+Shinonome's licence, as it stands in the archive shinonome-0.9.11p1.tar.bz2
+(SHA-256 95663c95c92ba5765f63ccbdf033eb93b707be01812a989c548db943479c838f):
+
+    ●東雲フォントライセンス
+                                                                    2001
+                                     The Electronic Font Open Laboratory
+                                        http://openlab.ring.gr.jp/efont/
+
+    このアーカイブに含まれるすべてのフォントデータ、ドキュメント、スクリプ
+    ト類はすべて Public Domain で提供されています 。
+
+    但し、日本に於いては現時点で著作権を放棄することは法律上不可能であり、
+    AUTHORS に列挙されている作者がその権利を行使しないと宣言することで実質
+    的な Public Domain であるとします。
+
+    自由な改造、他フォーマットへの変換、組込み、再配布を行うことができます。
+    同時に、これらはすべて完全に無保証です。
+
+In English (our translation): All font data, documents and scripts in this archive are provided in the public domain.
+However, since giving up copyright is not legally possible in Japan at present, they are made public domain in effect by
+the authors listed in AUTHORS declaring that they will not exercise their rights. You may freely modify them, convert them
+to other formats, embed them and redistribute them. All of it comes with no warranty whatsoever.

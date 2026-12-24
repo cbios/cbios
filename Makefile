@@ -79,6 +79,14 @@ derived/bin/cbios_disk.rom: $(wildcard src/disk/* src/disk/basic/*)
 	@mkdir -p $(@D) derived/lst
 	@$(PASMO) -I src/disk src/disk/disk.asm $@ derived/lst/cbios_disk.lst
 
+# The kanji font of the Japanese MSX2 and MSX2+: see src/kanji16-license.txt.
+ROMS_FULLPATH+=derived/bin/cbios_kanji.rom
+all: derived/bin/cbios_kanji.rom
+derived/bin/cbios_kanji.rom: src/kanji16.bin
+	@echo "Copying: $<"
+	@mkdir -p $(@D)
+	@cp $< $@
+
 ifeq ($(filter clean,$(MAKECMDGOALS)),)
 
 # Include main dependency files.

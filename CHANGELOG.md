@@ -23,6 +23,7 @@ date.
 - PROMPT, SDFSCR and SETSCR in the sub-ROM
 - BLTVD, BLTDV, BLTMD and BLTDM in the sub-ROM, with a disk ROM
 - KNJPRT in the sub-ROM draws a character of the kanji ROM
+- cbios_kanji.rom, a 16x16 kanji font from the public domain Shinonome font, for the Japanese MSX2 (JIS level 1) and MSX2+ (levels 1 and 2) machines
 
 ### Changed
 - cbios_disk.rom is zerobas tag cbios-disk-rom-9: on MSX2 and newer the clock chip gives the date and time; with one drive, PHYDIO, DSKIO and DSKFMT ask for the right disk, and an open file stays on its own disk
