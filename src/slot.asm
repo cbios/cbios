@@ -10,7 +10,16 @@
 ;          D  = PSL, E = value read
 ;          Interrupts disabled.
 ; Changes: AF, BC, DE
+; Note:    Page 0 of slot 0-1, 0-2 and 0-3 on a turbo R returns only A and E.
 rdslt:
+        IF MODEL_MSX = MODEL_MSXTR
+                and     $BF             ; bit 6: 0 to read
+                ld      d,a
+                call    slot0_access
+                ld      a,e
+                ret     c
+                ld      a,d
+        ENDIF
                 push    hl
                 ld      d,a             ; init D in case call is not made
                 and     a               ; expanded slot?
@@ -94,6 +103,13 @@ rdsft_lp:
 ;          Interrupts disabled.
 ; Changes: AF, BC, DE
 wrslt:
+        IF MODEL_MSX = MODEL_MSXTR
+                or      $40             ; bit 6: 1 to write
+                ld      d,a
+                call    slot0_access
+                ret     c
+                ld      a,d
+        ENDIF
                 push    hl
                 ld      d,a             ; D = slot ID
                 push    de
@@ -108,6 +124,48 @@ wrslt:
                 call    wrprim
                 jr      slt_end
 
+        IF MODEL_MSX = MODEL_MSXTR
+; A turbo R's main ROM is in slot 0-0. Reading or writing page 0 of 0-1, 0-2 or
+; 0-3 takes this code away, so the access itself is made from page 1.
+; Input:   D  = slot ID, bit 6 set to write; HL = address; E = value to write
+; Output:  CF = 0: another slot or page, nothing done; else E = value read
+; Changes: AF; BC and D when CF = 1
+slot0_access:
+                ld      a,h
+                and     $C0
+                ret     nz              ; not page 0
+                ld      a,d
+                and     $83
+                xor     $80
+                ret     nz              ; not an expanded slot 0
+                ld      a,d
+                and     $0C
+                ret     z               ; subslot 0
+                di
+                ld      a,d
+                rrca
+                rrca
+                and     $13
+                ld      d,a             ; D = subslot, bit 4 set to write
+                in      a,(PSL_STAT)
+                ld      b,a             ; B = PSL
+                and     $33             ; page 1: slot 0; page 3: slot 0, whose
+                out     (PSL_STAT),a    ; secondary register is there. No stack.
+                ld      a,(SSL_REGS)
+                cpl
+                ld      c,a             ; C = saved SSL
+                and     $F0             ; pages 0 and 1: 0-0
+                ld      (SSL_REGS),a
+                jp      slot0_page1
+slot0_end:
+                ld      a,c
+                ld      (SSL_REGS),a
+                ld      a,b
+                out     (PSL_STAT),a
+                scf
+                ret
+        ENDIF
+
 ;-------------------------------------
 ; $001C CALSLT
 ; Function : Executes inter-slot call.
@@ -121,14 +179,27 @@ calslt:
                 exx
 
 ; Select secondary slot of target:
-; Note: This approach fails if target is in page 0 of slot 0.1, 0.2 or 0.3.
-; TODO: Put slot 0 specific routine in page 3, on the stack if necessary.
+; Note: This approach fails if target is in page 0 of slot 0.1, 0.2 or 0.3. A
+; turbo R calls the main ROM then, and switches nothing.
                 di
                 push    iy
                 pop     af              ; A = slot ID: E000SSPP
                 push    ix
                 pop     hl              ; HL = address to call
                 ld      d,a             ; D = slot ID
+        IF MODEL_MSX = MODEL_MSXTR
+                and     $03
+                ld      l,a
+                ld      a,h
+                and     $C0
+                or      l
+                jr      nz,calslt_other ; not page 0 of slot 0
+                ex      af,af'
+                exx
+                jp      (ix)
+calslt_other:
+                ld      a,d
+        ENDIF
                 and     a               ; expanded slot?
                 jp      p,calslt_prim
                 ; The frame under the target is the references': 3 words (the

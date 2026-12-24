@@ -1010,11 +1010,10 @@ chkram_done:
                 ld      sp,hl
 
                 call    init_ram
-        IF MODEL_MSX = MODEL_MSXTR
-                call    cpu_init
-        ENDIF
-
                 call    check_expanded
+        IF MODEL_MSX = MODEL_MSXTR
+                call    cpu_init        ; (reads EXPTBL)
+        ENDIF
         IF VDP != TMS99X8
                 call    chksubpos
         ENDIF
@@ -1139,7 +1138,15 @@ vramsize_done:
                 ld      ($FB29),a
 
                 ; This is the hook the disk ROM uses for booting.
+        IF MODEL_MSX = MODEL_MSXTR
+                ld      a,$80           ; a disk starts on the Z80
+                call    chgcpu
+        ENDIF
                 call    H_RUNC
+        IF MODEL_MSX = MODEL_MSXTR
+                ld      a,$82           ; nothing started: back to DRAM mode
+                call    chgcpu
+        ENDIF
 
 ; We couldn't boot anything, instead show disk contents.
 ; TODO: This breaks boot of MG2, so disabled for now.
@@ -3899,6 +3906,26 @@ unk7E14_text:   db      "unknown@7E14",0
 ; FM Music Macro is calling this unknown routine.
                 ds      $7E6B - $
                 ret
+
+        IF MODEL_MSX = MODEL_MSXTR
+; The part of slot0_access that runs while page 0 is another subslot's.
+slot0_page1:
+                ld      a,c
+                xor     d
+                and     $F0
+                xor     d               ; A = the saved SSL, but pages 0 and 1
+                bit     4,d
+                ld      (SSL_REGS),a
+                jr      nz,slot0_write
+                ld      e,(hl)
+slot0_write:
+                jr      z,slot0_done
+                ld      (hl),e
+slot0_done:
+                and     $F0
+                ld      (SSL_REGS),a
+                jp      slot0_end
+        ENDIF
 
                 ds      $8000 - $
 

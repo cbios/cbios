@@ -77,6 +77,8 @@ cpu_init:
                 out     (PAUSE_LED),a
                 ld      a,$A0           ; soft boot; bit 5 stays 1 from here on
                 out     (SYSFLAGS),a
+                ld      a,(EXPTBL)
+                ld      (MAINSLOT),a
                 ret
 
 ;--------------------------------
