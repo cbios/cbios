@@ -8,6 +8,8 @@ date.
 
 ## [Unreleased]
 
+## [0.37] - 2026-12-27
+
 ### Added
 - BASIC, in every machine: C-BIOS BASIC version 1.0 on MSX1, 2.0 on MSX2, 3.0 on MSX2+ and 4.0 on MSX turbo R, from zerobas. It has every statement and function of the MSX BASIC of that generation, the RAM disk on MSX2 and up, and works with cartridges that need the BASIC ROM. The source is in src/basic
 - Disk BASIC on every machine with a disk drive
@@ -333,7 +335,8 @@ date.
 
 Older releases are described in `doc/cbios.txt` and `doc/changelog-old.txt`.
 
-[Unreleased]: https://github.com/cbios/cbios/compare/v0.36...master
+[Unreleased]: https://github.com/cbios/cbios/compare/v0.37...master
+[0.37]: https://github.com/cbios/cbios/compare/v0.36...v0.37
 [0.36]: https://github.com/cbios/cbios/compare/v0.35...v0.36
 [0.35]: https://github.com/cbios/cbios/compare/v0.34...v0.35
 [0.34]: https://github.com/cbios/cbios/compare/v0.33...v0.34
