@@ -13,9 +13,10 @@ VERSION_FILE:=derived/asm/version.asm
 
 ROMS:=main_msx1 main_msx1_eu main_msx1_jp main_msx1_br \
 	main_msx2 main_msx2_eu main_msx2_jp main_msx2_br main_msx2+ \
-	main_msx2+_eu main_msx2+_jp main_msx2+_br main_msxtr_jp \
+	main_msx2+_eu main_msx2+_jp main_msx2+_br main_msxtr \
+	main_msxtr_eu main_msxtr_jp main_msxtr_br \
 	sub_msx2 sub_msx2+ sub_msxtr logo_msx1 logo_msx2 logo_msx2+ music music_cart music_msxtr \
-	basic
+	kanji_driver
 ROMS_FULLPATH:=$(ROMS:%=derived/bin/cbios_%.rom)
 
 # If needed override location of pasmo.
@@ -72,6 +73,9 @@ ifeq ($(Z80_ASSEMBLER),z80-as)
 		sed -e "s/;//g" -e 's/\\$$/0x/g'` -o $@
 endif
 
+# BASIC, in every main ROM. The scan for dependencies below leaves its files out.
+$(filter derived/bin/cbios_main_%,$(ROMS_FULLPATH)): $(wildcard src/basic/*)
+
 # zerobas's disk ROM, pasmo only: see src/disk/README.txt.
 ROMS_FULLPATH+=derived/bin/cbios_disk.rom
 all: derived/bin/cbios_disk.rom
@@ -80,7 +84,23 @@ derived/bin/cbios_disk.rom: $(wildcard src/disk/* src/disk/basic/*)
 	@mkdir -p $(@D) derived/lst
 	@$(PASMO) -I src/disk src/disk/disk.asm $@ derived/lst/cbios_disk.lst
 
-# The kanji font of the Japanese MSX2 and up: see src/kanji16-license.txt.
+# zerobas's MSX-DOS 2 ROM, for the turbo R machines and the C-BIOS_MSX-DOS2 cartridge, pasmo only: see src/disk2/README.txt.
+# Four banks of 16 KB. The first one holds two of the other pieces, which move to RAM at the start; src/disk2/places/
+# has their addresses, ready-made.
+ROMS_FULLPATH+=derived/bin/cbios_dos2.rom
+all: derived/bin/cbios_dos2.rom
+DOS2_PIECES:=derived/disk2
+$(DOS2_PIECES)/%.bin: src/disk2/%.asm $(wildcard src/disk2/* src/disk2/places/*)
+	@echo "Assembling: $<"
+	@mkdir -p $(@D)
+	@$(PASMO) -I src/disk2/places -I src/disk2 -I $(DOS2_PIECES) $< $@
+$(DOS2_PIECES)/rom.bin: $(DOS2_PIECES)/resident.bin $(DOS2_PIECES)/slots.bin
+derived/bin/cbios_dos2.rom: $(patsubst %,$(DOS2_PIECES)/%.bin,rom kernel basic dos1sys)
+	@echo "Joining: $@"
+	@mkdir -p $(@D)
+	@for i in $^; do cat $$i; head -c $$((16384 - $$(wc -c < $$i))) /dev/zero | LC_ALL=C tr '\000' '\377'; done > $@
+
+# The kanji font of the Japanese MSX2 and of every MSX2+ and turbo R: see src/kanji16-license.txt.
 ROMS_FULLPATH+=derived/bin/cbios_kanji.rom
 all: derived/bin/cbios_kanji.rom
 derived/bin/cbios_kanji.rom: src/kanji16.bin
@@ -88,14 +108,16 @@ derived/bin/cbios_kanji.rom: src/kanji16.bin
 	@mkdir -p $(@D)
 	@cp $< $@
 
-# The turbo R's one ROM chip, in blocks of 8 KB: 40-43 the main ROM, 56-57 the
+# The turbo R's one ROM chip, for each country, in blocks of 8 KB: 40-43 the main ROM, 56-57 the
 # sub-ROM. DRAM mode shows RAM in the place of those blocks. The rest is empty.
-ROMS_FULLPATH+=derived/bin/cbios_msxtr_jp.rom
-all: derived/bin/cbios_msxtr_jp.rom
-derived/bin/cbios_msxtr_jp.rom: derived/bin/cbios_main_msxtr_jp.rom derived/bin/cbios_sub_msxtr.rom
+MSXTR_ROMS:=$(patsubst %,derived/bin/cbios_%.rom,msxtr msxtr_eu msxtr_jp msxtr_br)
+ROMS_FULLPATH+=$(MSXTR_ROMS)
+all: $(MSXTR_ROMS)
+$(MSXTR_ROMS): derived/bin/cbios_%.rom: derived/bin/cbios_main_%.rom derived/bin/cbios_sub_msxtr.rom \
+		derived/bin/cbios_kanji_driver.rom
 	@echo "Joining: $^"
 	@(head -c 327680 /dev/zero; cat $<; head -c 98304 /dev/zero; \
-		cat $(word 2,$^); head -c 49152 /dev/zero) > $@
+		cat $(word 2,$^) $(word 3,$^); head -c 16384 /dev/zero) > $@
 
 # The FM music cartridge's ROM, four times: an FM-PAC has four banks of 16 KB,
 # and openMSX reads past the end of a file that does not have them all.
@@ -120,10 +142,10 @@ $(GENERATED_DEPS): derived/dep/%.dep: derived/asm/%.asm
 	@echo "Depending: $<"
 	@mkdir -p $(@D)
 	@echo "INCLUDES:=" > $@
-	@sed -n '/include/s/^[\t ]*include[\t ]*"\(\.\.\/derived\/asm\/\)\{0,1\}\(.*\)".*$$/INCLUDES+=\2/p' \
+	@sed -n '/"basic\//d;/include/s/^[\t ]*include[\t ]*"\(\.\.\/derived\/asm\/\)\{0,1\}\([^"]*\)".*$$/INCLUDES+=\2/p' \
 		< $< >> $@
 	@echo "INCBINS:=" >> $@
-	@sed -n '/incbin/s/^[\t ]*incbin[\t ]*"\(\.\.\/derived\/asm\/\)\{0,1\}\(.*\)".*$$/INCBINS+=\2/p' \
+	@sed -n '/incbin/s/^[\t ]*incbin[\t ]*"\(\.\.\/derived\/asm\/\)\{0,1\}\([^"]*\)".*$$/INCBINS+=\2/p' \
 		< $< >> $@
 	@echo ".SECONDARY: $(<:derived/asm/%=vdep/%)" >> $@
 	@echo "$(<:derived/asm/%=vdep/%): $<" >> $@
@@ -136,10 +158,10 @@ derived/dep/%.dep: src/%.asm
 	@echo "Depending: $<"
 	@mkdir -p $(@D)
 	@echo "INCLUDES:=" > $@
-	@sed -n '/include/s/^[\t ]*include[\t ]*"\(\.\.\/derived\/asm\/\)\{0,1\}\(.*\)".*$$/INCLUDES+=\2/p' \
+	@sed -n '/"basic\//d;/include/s/^[\t ]*include[\t ]*"\(\.\.\/derived\/asm\/\)\{0,1\}\([^"]*\)".*$$/INCLUDES+=\2/p' \
 		< $< >> $@
 	@echo "INCBINS:=" >> $@
-	@sed -n '/incbin/s/^[\t ]*incbin[\t ]*"\(\.\.\/derived\/asm\/\)\{0,1\}\(.*\)".*$$/INCBINS+=\2/p' \
+	@sed -n '/incbin/s/^[\t ]*incbin[\t ]*"\(\.\.\/derived\/asm\/\)\{0,1\}\([^"]*\)".*$$/INCBINS+=\2/p' \
 		< $< >> $@
 	@echo ".SECONDARY: $(<:src/%=vdep/%)" >> $@
 	@echo "$(<:src/%=vdep/%): $(<:src/%=$(ASMDIR)/%)" >> $@

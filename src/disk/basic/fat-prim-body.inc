@@ -10,13 +10,11 @@
 ; name_cmp), cluster-chain walk (fat_open, fat_advance, fat_next_cluster,
 ; fat_read_file_sector), free-cluster allocation and FAT12 write-back
 ; (fat_alloc_cluster, fat_write_fat_entry, fat_total_clusters, fcf_count,
-; fat_flush_data_sector), and directory create/update (fat_dir_create,
-; fat_dir_patch). The FAT image itself is written back by img_flush in
+; fat_flush_data_sector), and directory create (fmk_dir). The FAT image itself is written back by img_flush in
 ; disk/kernel-dskfmt.asm.
 ;
 ; The byte-granular fat_io_* cursor is not part of this file: it stays
-; main-ROM-resident, because the ARL_GETBYTE RAM vector points at it and is
-; only valid while the owning code is mapped in. The chain freer is in
+; main-ROM-resident, with the readers that call it. The chain freer is in
 ; basic/fat-delete-body.inc; a delete is the kernel's FDEL.
 ;
 ; Clean-room: our own code, extracted verbatim from basic/fat.asm (see that
@@ -121,7 +119,7 @@ dc_map:
 ; ===========================================================================
 
 ; fat_mount — derive FAT12 geometry into scratch from the media ID in the FAT's
-; first byte (disk/kernel.asm fat_geom_read / fat_media).
+; first byte (disk/kernel.asm fat_geom_read, dpb_mnt; dpb_geo).
 ;   out: Cy = 0 ok (geometry valid, the DPB filled, the FAT image loaded by img_load),
 ;        Cy = 1 error (FDC error / no media ID / a FAT of 0 or over 3 sectors)
 ; mnt_keep (disk/kernel.asm) selects the drive (dsel_bdos: the swap prompt, which
@@ -141,82 +139,12 @@ fat_mount:
                 jr      nc, fm_keep
                 call    fat_geom_read   ; FAT_MBUF = BPB fields (disk/fat.asm)
     IF DISK_BUILD
-                jp      c, fat_mount_bad    ; no media / unreadable: DIR_LAST := $FF too (evidence/MSTATE_cf.out)
+                jr      c, fat_mount_bad    ; no media / unreadable: DIR_LAST := $FF too (evidence/MSTATE_cf.out)
     ELSE
                 ret     c
     ENDIF
-                ; require 512 bytes per sector ($0200 LE) — matches FAT_MBUF
-                ld      hl, (FAT_MBUF + BPB_BYTSPERSEC)
-                ld      a, h
-                xor     2
-                or      l
-                jr      nz, il_bad          ; must be $0200 = 512
-                ld      a, (FAT_MBUF + BPB_SECPERCLUS)
-    IF DISK_BUILD
-                                            ; (disk.rom: no copy; the DPB's mask holds it, spc_a)
-    ELSE
-                ld      (FAT_SECPERCLUS), a
-    ENDIF
-                ld      c, a                ; C = SPC for fm_div (nothing below touches C, hl_x32 included)
-                ld      hl, (FAT_MBUF + BPB_RSVDSECCNT)
-                ld      (FAT_FATSTART), hl  ; first FAT sector = reserved sectors
-                ; first root sector = reserved + numFATs * secPerFAT
-                ld      a, (FAT_MBUF + BPB_NUMFATS)
-                ld      (FAT_NUMFATS), a    ; cache for the write path's FAT sync
-                ld      b, a
-                ld      de, (FAT_MBUF + BPB_FATSZ16)
-                ld      (FAT_SECPERFAT), de ; cache for per-copy sector stride
-                ; HL still holds RSVDSECCNT (= FAT_FATSTART): accumulate onto it
-fm_fatacc:
-                add     hl, de
-                djnz    fm_fatacc           ; HL = reserved + numFATs * secPerFAT
-                ld      (FAT_FIRSTROOT), hl
-                push    hl                  ; kept for FIRSTDATA below
-                ; root sectors = (rootEnts*32 + 511) / 512  (512 B per sector)
-                ld      hl, (FAT_MBUF + BPB_ROOTENTCNT)
-                call    hl_x32              ; HL = rootEnts * 32 (disk/driver.asm: HL and flags only)
-                ld      de, 511
-                add     hl, de
-                ld      e, h
-                srl     e                   ; DE = HL >> 9 (== H >> 1, < 256) = root sectors
-                ld      d, 0
-                ; first data sector = firstRoot + rootSecs
-                pop     hl                  ; FIRSTROOT
-                add     hl, de
-                ld      (FAT_FIRSTDATA), hl
-                ; The cluster count is computed here, once (docs/spec-diskwcache.md): the boot sector is in
-                ; FAT_MBUF now, and only this routine writes the geometry, so the
-                ; count is as trustworthy across calls as FAT_FIRSTDATA (a fat_total_clusters
-                ; that re-read the boot sector cost one read per allocated cluster).
-                ; Evidence: evidence/fdcseq_run.out.
-                ex      de, hl              ; DE = first data sector
-                ld      hl, (FAT_MBUF + 19) ; total sectors 16-bit (BPB +19)
-                or      a
-                sbc     hl, de              ; HL = data sectors
-                ld      de, 2               ; DE accumulates 2 + dataSectors / secPerClus
-                ; FLOOR(data sectors / SPC), as the FAT spec counts clusters: a count that
-                ; is not a multiple of SPC must not wrap (it would never reach exactly 0).
-                ; B = 0 on exit from the djnz above, so BC = SPC.
-                or      a                   ; Cy = 0; it stays 0 on every pass that loops
-fm_div:
-                sbc     hl, bc
-                jr      c, fm_divdone       ; fewer than SPC left: a partial cluster is no cluster
-                inc     de
-                jr      fm_div
-fm_divdone:                                 ; DE = + 2 (first data cluster is 2) already
-                ld      (FAT_TOTCLUS), de
-                call    dpb_mnt             ; the mounted drive's DPB (disk/kernel.asm)
-                call    img_load            ; before the resets, which the skip shares from fm_keep
-                ret     c                   ; failure: Cy = 1
-fm_keep:
-                ; The allocation scan starts from the caller's last cluster, so no
-                ; per-operation hint reset is needed here.
-                ; The resets follow the DPB and the image load: a refused or failed
-                ; load leaves them as they were until the next successful mount. The
-                ; failing operation ends there, and FAT_SECPERCLUS = 0 sends the
-                ; mount-skipping paths back through a mount.
-                xor     a
-                ret                         ; A = 0, Cy = 0 (the `xor a`)
+                call    dpb_mnt             ; the mounted drive's DPB, by the media ID (disk/kernel.asm)
+                call    dpb_geo             ; the geometry cells from it, as a kept mount's
 ; img_load -- the disk's whole FAT, copy 0, into FAT_IMG at every mount, after the geometry
 ; and the DPB. One DSKIO call of SECPERFAT sectors through dskio_calslt (so DISKVE's
 ; Retry / Ignore / Abort under MSX-DOS and dc_result's DISKOP_ERR mapping apply); not
@@ -238,7 +166,6 @@ img_load:
                 dec     hl                  ; 1..3 -> 0..2
                 ld      a, h
                 or      a
-il_bad:
                 jr      nz, fat_mount_bad
                 ld      a, l
                 cp      3
@@ -256,10 +183,11 @@ il_bad:
                 call    dskio_calslt        ; Cy, A = 0 / the DISKOP_ERR mapping (dc_result)
                 jr      c, fat_mount_bad
 il_kept:
-                or      a                   ; Cy = 0 (the dirty path arrives with Cy = 1)
                 ld      hl, IMG_ST
                 set     0, (hl)             ; the image is loaded and valid, for the current drive
-                ret
+fm_keep:
+                xor     a
+                ret                         ; A = 0, Cy = 0 (the `xor a`)
 fat_mount_bad:
                 push    af
     IF DISK_BUILD
@@ -281,17 +209,15 @@ fat_mount_bad:
 ff_name:
                 ld      hl, DISK_FCB_NAME
 fat_find:
-                ld      (FAT_NAMEPTR), hl
-                call    fat_dir_start       ; DIRSEC / DIRREM: the whole root
-    IF DISK_BUILD
+                call    name_set
                 ld      hl, 0               ; no free slot seen yet (sector 0 is never a root sector): ff_slot
                 ld      (FWR_DIRSEC), hl    ; keeps the first one the walk passes, for FMAKE (fmk_dir)
-    ENDIF
+                ld      de, (FAT_FIRSTROOT)
 ff_secloop:
-                call    dir_ldm             ; the next root sector in FAT_MBUF,
-                ret     c                   ; HL / B for its 16 entries; Cy: every sector scanned (A 0) or an FDC error
+                call    dir_rd              ; the next root sector in FAT_MBUF (disk/fat.asm)
+                ret     c                   ; every sector scanned, or an FDC error
+                ld      hl, FAT_MBUF
 ff_entloop:
-                push    bc
                 push    hl
                 ld      a, (hl)
                 or      a
@@ -309,28 +235,20 @@ ff_entloop:
                 jr      z, ff_found         ; system or directory entry unasked for, are skipped)
 ff_skip:
                 pop     hl
+; ff_resume -- the walk continued past the entry fat_find found (HL = it; FAT_DIRSEC / FAT_NAMEPTR as it left them).
+ff_resume:
                 ld      de, 32
                 add     hl, de              ; next 32-byte directory entry
-                pop     bc
-                djnz    ff_entloop
-                call    dir_nextsec         ; FAT_DIRSEC += 1, FAT_DIRREM -= 1
-                jr      ff_secloop
-; dir_ldm -- the root-sector step shared by fat_find and fat_dir_create. Cy = 1
-; when every root sector is scanned (dirrem_z: A 0, HL 0, Z) or the read
-; failed; else Cy 0, the sector FAT_DIRSEC in FAT_MBUF, HL = FAT_MBUF, B = 16 entries.
-dir_ldm:
-                call    dirrem_z
-                scf
-                ret     z
+                push    hl
+                ld      de, -(FAT_MBUF + 512)
+                add     hl, de
+                pop     hl
+                jr      nc, ff_entloop
                 ld      de, (FAT_DIRSEC)
-                call    rs_mbuf
-                ret     c
-                ld      hl, FAT_MBUF
-                ld      b, 16
-                ret
+                inc     de
+                jr      ff_secloop
 ff_found:
                 pop     hl                  ; HL = directory entry
-                pop     bc
     IF DISK_BUILD
                 call    dl_here             ; the search stopped here (disk/kernel-errtext.asm)
     ENDIF
@@ -352,7 +270,7 @@ ff_found:
                 pop     hl
                 or      a                   ; Cy = 0 found
                 ret
-; slot_rec -- record a directory slot's place for fat_delete / fat_dir_patch:
+; slot_rec -- record a directory slot's place for fat_delete:
 ; FWR_DIRSEC := FAT_DIRSEC, FWR_DIROFF := HL - FAT_MBUF (the slot's offset in the
 ; sector buffer).
 ;   in HL = the slot; out HL kept, DE = FAT_DIRSEC, A kept
@@ -370,9 +288,9 @@ slot_rec:
 ; ask attr_hl whether the entry is one the operation sees.
 ;   in:  HL = directory entry name, DE = search name
 ;   out: Z set if equal and seen (then HL = the entry + 11, its attribute); trashes A, BC, DE, HL
-; nc_ptr: entry that takes the search name from FAT_NAMEPTR.
+; nc_ptr: entry for the name name_set stored.
 nc_ptr:
-                ld      de, (FAT_NAMEPTR)
+                ld      de, SRCH_NAME
 name_cmp:
                 ld      b, 11
 nc_loop:
@@ -544,9 +462,10 @@ frs_head:
                 cp      (hl)
                 call    nc, fat_advance     ; current cluster exhausted -> next
     ENDIF
-                ; data clusters are 2..$0FF7: cluster - 2 < $0FF6, unsigned
+                ; data clusters are 2..$0FF7 (cluster - 2 < $0FF6, unsigned); the disk ROM reads cluster 1 too
     IF DISK_BUILD
-                call    hl_cur_isdata       ; (disk/kernel.asm)
+                ld      hl, (FAT_CURCLUS)
+                call    hl_isdata           ; (disk/kernel.asm)
     ELSE
                 ld      hl, (FAT_CURCLUS)
                 dec     hl
@@ -554,10 +473,7 @@ frs_head:
                 ld      de, -$0FF6          ; Cy iff cluster - 2 >= $0FF6
                 add     hl, de
     ENDIF
-                ret     c                   ; free (< 2) or end of chain (>= $0FF8)
-                ; sector = firstData + (cluster-2)*secPerClus + clussec: clus_sec's
-                ; arithmetic (disk/kernel.asm). The caller pops HL and reads DE / Cy only.
-                ld      hl, (FAT_CURCLUS)
+                ret     c
                 ld      a, (FAT_CLUSSEC)
                 jp      clus_sec            ; DE = the absolute sector (Cy = 0)
 
@@ -600,7 +516,7 @@ fac_claim:
                                             ; tail): Cy as fat_write_fat_entry's; HL = cluster
 fac_full:
                 ; Leave ERR 66 `Disk full` pending, the way dc_fail leaves a DSKIO
-                ; code, so `disk_error` raises it.
+                ; code, so the statement raises it.
                 ld      a,66
                 ld      (DISKOP_ERR),a
                 scf                         ; disk full
@@ -721,7 +637,6 @@ fwe_b:
 ;   out: DE = total clusters; preserves HL (Microsoft FAT spec §3.3).
 ; (the body is in disk/kernel.asm.)
 
-; (fat_dir_start / fat_rootsecs are in disk/fat.asm.)
 
 ; Sources: Microsoft FAT spec (a 0 entry is free; the 12-bit even/odd nibble packing).
 ; The count walks the image the mount just loaded (fat_free_from), registers only.
@@ -826,73 +741,38 @@ ffds_inc:
                 ret                         ; differ, and all 6 callers test Cy only
 ; (A failure leaves the image dirty; the operation's end, or the next, writes it.)
 
-; fat_dir_create — find/make a root-directory slot for an 8.3 name and write a
+; fmk_dir -- find/make a root-directory slot for an 8.3 name and write a
 ; fresh entry; record the slot's sector + offset in FWR_DIRSEC/FWR_DIROFF.
 ;   in:  HL = 11-byte 8.3 name field
 ;   out: Cy = 0 ok, Cy = 1 = directory full / I/O error
 ; (Microsoft FAT spec §3.4. Date 0821h, time 0: as the CF-3300.)
-; fmk_dir -- FMAKE's fat_dir_create (disk/driver.asm): a file of the name is made again in its own slot, its old
+; FMAKE's (disk/driver.asm): a file of the name is made again in its own slot, its old
 ; chain freed first (ff_free; none, or an I/O error there: made as a new file), as the CF-3300: the free space is
 ; the same after FMAKE over a file. The freed chain is written at once, before the directory, as the CF-3300's
 ; first write there is the FAT (a refused one asks once: evidence/AE_wpover.out).
 ; Evidence: evidence/AE_rowrite.out.
 fmk_dir:
-                push    hl
                 call    ff_free
                 call    nc, img_flush       ; something freed: the FAT out first
-                pop     hl
     IF DISK_BUILD
-                ld      (FAT_NAMEPTR), hl
                 ld      de, (FWR_DIRSEC)    ; the slot ff_free's walk found (the file's own, or the first free
                 ld      a, d                ; one, ff_slot): no second walk, as both references
                 or      e
-                jr      z, fdcr_walk        ; none noted (the root full, or a read error): the walk decides
+                scf
+                ret     z                   ; none noted: the root is full, or a read error
                 call    rs_mbuf             ; its sector (held when it was the walk's last)
                 ret     c
                 ld      hl, (FWR_DIROFF)
                 ld      de, FAT_MBUF
                 add     hl, de              ; HL = the slot
-                jr      fdcr_fill
     ENDIF
-fat_dir_create:                             ; (the unit tests' entry; FMAKE falls in from fmk_dir)
-                ld      (FAT_NAMEPTR), hl
-fdcr_walk:
-                call    fat_dir_start       ; DIRSEC / DIRREM: the whole root
-fdcr_secloop:
-                call    dir_ldm             ; Cy: no slot in any root sector, or an FDC error
-                ret     c
-fdcr_entloop:
-                push    bc
-                push    hl
-                ld      a, (hl)
-                or      a
-                jr      z, fdcr_useslot     ; $00 end-marker -> free slot here
-                cp      $E5
-                jr      z, fdcr_useslot     ; $E5 deleted -> reusable slot
-                ; same-name existing entry? (truncate-in-place) One fat_find would not see (attr_hl) is
-                ; left alone and the new entry goes beside it, as the CF-3300's FMAKE over a hidden name.
-                call    nc_ptr
-                jr      z, fdcr_useslot
-                pop     hl
-                ld      de, 32
-                add     hl, de
-                pop     bc
-                djnz    fdcr_entloop
-                call    dir_nextsec         ; FAT_DIRSEC += 1, FAT_DIRREM -= 1
-                jr      fdcr_secloop
-fdcr_useslot:
-                pop     hl                  ; HL = dir entry slot in FAT_MBUF
-                pop     bc
-                ; record the slot's sector + byte offset for fat_dir_patch.
-                call    slot_rec
-fdcr_fill:
                 ; write the 11-byte name, UPPER-CASED here: the caller's name keeps
                 ; the typed case, and the CF-3300 writes an upper-case entry from
                 ; any of them (measured as a black box: SAVE, OPEN, BDOS _FMAKE).
                 ; Evidence: evidence/fcbcase_run.out.
                 push    hl
                 ex      de, hl              ; DE = dest slot
-                ld      hl, (FAT_NAMEPTR)
+                ld      hl, SRCH_NAME       ; (ff_free's search left it)
                 call    cpy_up11            ; name -> entry +0..10, upper-cased
                 ; +11 = attribute $00 (normal file; matches MSX-DOS Create).
                 ; zero +11 too, then +12..+31 (S1/S2, rec-count, alloc-map, date/time,
@@ -906,7 +786,7 @@ fdcr_zero:
                 pop     hl                  ; HL = the slot
                 call    dir_stamp_date      ; +22..25 := the time and date
                 ; write the dir sector back.
-fdir_wrback:                                ; (fdu_write's first half too)
+fdir_wrback:                                ; (FCLOSE's too)
                 ld      de, (FWR_DIRSEC)
                 jp      fws_mbuf            ; a tail jump: dc_result's success exit is `xor a`
                                             ; (A = 0, Z, Cy = 0); its error exit is the same Cy = 1
@@ -936,43 +816,6 @@ st_de_inc:
                 ld      (hl), e
                 inc     hl
                 ld      (hl), d             ; +24..25 date
-                inc     hl                  ; out HL = the entry + 26 (fat_dir_patch goes on
-                ret                         ; there, fdcr's fws_mbuf loads HL)
+                inc     hl                  
+                ret
 
-; fdu_write — the write half of a close: the directory sector in FAT_MBUF (patched by fat_dir_patch and
-; the FCB's time and date, close_read) back to FWR_DIRSEC, then the FAT: img_flush writes a dirty image back
-; (every copy) right after the entry, in the CF-3300's order at a CLOSE (directory sector, then FAT copy 1,
-; then copy 2). A failed entry write skips the FAT (the image stays dirty: the next flush writes it).
-;   out: Cy = 0 ok, Cy = 1 = I/O error
-; Evidence: evidence/AE_wpfile_steps.out.
-fdu_write:
-                call    fdir_wrback         ; write the dir sector back
-                ret     c
-                jp      img_flush           ; then the FAT (disk/kernel.asm)
-fat_dir_patch:
-                ld      de, (FWR_DIRSEC)
-                call    rs_mbuf
-                ret     c
-                ; HL = &entry = FAT_MBUF + DIROFF
-                ld      hl, (FWR_DIROFF)
-    IF DISK_BUILD
-                call    fre_mbuf            ; HL += FAT_MBUF (disk/fat.asm)
-    ELSE
-                ld      de, FAT_MBUF
-                add     hl, de
-    ENDIF
-                call    dir_stamp_date      ; a written file is dated as the CF-3300's; HL = +26
-                ; +26 first cluster (LE) = FWR_FIRST
-                ld      de, (FWR_FIRST)
-    IF DISK_BUILD
-                call    st_de_inc           ; +28: HL
-    ELSE
-                ld      (hl), e
-                inc     hl
-                ld      (hl), d
-                ; +28 file size (4-byte LE) = FWR_BYTES: HL is at +27, so one `inc hl`
-                inc     hl
-    ENDIF
-                ex      de, hl              ; DE = &entry+28
-                ld      hl, FWR_BYTES
-                jp      copy4               ; Cy = 0: LDIR keeps it

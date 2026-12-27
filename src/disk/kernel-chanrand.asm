@@ -57,7 +57,6 @@ igd_put:
                 ld      (hl), high FAT_IMG
                 inc     hl
                 ld      (DPBLIST + 2), hl
-                ld      de, 19
                 add     hl, de
                 ld      (hl), low FAT_IMG_B
                 inc     hl
@@ -133,13 +132,8 @@ ms_row:
 ; below $8000 (a ,S save of VRAM may start anywhere), is Illegal function call, as the CF-3300 and the NMS 1200
 ; answer (evidence/AE_namescout.out). Returns when the range is good.
 bsv_chk:
-                ld      de,(BSV_ARG)
-                ld      hl,(BSV_ARG+2)
-                or      a
-                sbc     hl,de
+                call    bsv_len
                 jr      c,bsv_fc            ; end < start
-                ld      a,(BSV_FL)
-                and     2
                 ret     nz                  ; ,S
                 ld      a,d
                 cp      $80
@@ -151,23 +145,25 @@ bsv_fc:
 dnb_z:
                 inc     e
                 dec     e
-                jp      nz, dnb_ok
+                jr      nz, dnb_ok_x
                 ld      hl, BDOS_BYTESLEFT + 3
                 ld      (hl), e             ; BYTESLEFT 0: the next fetch is the end
                 pop     de
-                pop     ix                  ; IX = k47b2_body's FCB (the stack under the loop's return)
+                pop     bc
+                pop     ix                  ; IX = k47b2_body's FCB (the stack under the loop's two returns)
                 push    ix
+                push    bc
                 push    de
                 res     6, (ix+24)
                 ld      e, 10
                 call    conout_echo         ; the ^Z line ends with its LF echoed, as the CF-3300
                 ld      a, $1A
+dnb_ok_x:
                 jp      dnb_ok
 dke_bad:        db      "Bad ", 0           ; hk_errp's prefix for 60..63 (disk/kernel-errtext.asm)
 ; mdg_xfer -- ms_dget's transfer (disk/fat.asm), through the kernel's block I/O as the CF-3300's Disk BASIC
 ; does it: the FCB's record size := the file's LEN, its random record already n - 1 (mdg_have), the DTA :=
-; the record (block+9), then one record by WRBLK (PUT, the hook's C = $06) or RDBLK (GET, $91; bit 7 in
-; GP_FLAGS). A refusal raises the pending disk error, else Disk full (PUT) or Input past end (GET: nothing
+; the record (block+9), then one record by WRBLK (PUT, bit 7 of GP_FLAGS set) or RDBLK (GET). A refusal raises the pending disk error, else Disk full (PUT) or Input past end (GET: nothing
 ; at the record; a record that runs past the end comes back padded, as RDBLK pads it).
 ; Evidence: evidence/AE_basbdos_regs.out (record size 32, RR = n - 1, HL = 1).
 mdg_xfer:
@@ -182,8 +178,8 @@ mdg_xfer:
                 ld      hl,1
                 ld      a,(GP_FLAGS)
                 push    ix
-                rla                         ; CF = GET
-                jr      c,mdg_get
+                rla                         ; CF = PUT
+                jr      nc,mdg_get
                 call    wrblk_body          ; A = 0 written, 1 full, 2 I/O
                 ld      c,66                ; Disk full
                 jr      mdg_fin
@@ -194,8 +190,7 @@ mdg_fin:
                 pop     ix                  ; (RDBLK leaves IX on the DPB)
                 or      a
                 jp      z,mdg_ok
-                ld      a,(DISKOP_ERR)
-                or      a
+                call    derr
                 jr      nz,mdg_raise        ; a disk error is pending
                 ld      a,c
 mdg_raise:      jp      hk_err_exit
@@ -212,12 +207,6 @@ stmt_hdl:
                 pop     hl
                 or      a                   ; done, even if the format failed
                 ret
-; fmt_basic -- the dialogue from BASIC: the work area is ram_room's.
-fmt_basic:
-                call    ram_room            ; none: DSKFMT answers 14
-                ld      b,h
-                ld      c,l
-                jp      fmt_dlg
 ; din_fetch -- A = an INPUT channel's next record byte, +6 moved onto it; at the record's last index (255, or
 ; (size - 1) mod 256 once the random record has reached the size: the file's last record) the next record is
 ; loaded first (din_fill, disk/fat.asm). CF = none (the end, a failed read). In HL = the block's +3 (din_peek's
@@ -235,10 +224,15 @@ din_fetch:
 dft_cmp:
                 ld      a, (hl)
                 cp      c
-                jr      z, dft_fill
+                jr      nz, dft_next
+                push    hl
+                call    din_fill            ; the next record
+                pop     hl
+                ret     c                   ; none: the index stays at the end, so the next fetch asks again
+                ld      a, 255              ; index 0
+dft_next:
                 inc     a
                 ld      (hl), a
-dft_get:
                 inc     hl
                 inc     hl
                 inc     hl                  ; HL = +9, the record
@@ -250,13 +244,6 @@ dft_nc:
                 ld      a, (hl)
                 or      a                   ; CF clear
                 ret
-dft_fill:
-                push    hl
-                call    din_fill            ; the next record, +6 = 0
-                pop     hl
-                ret     c
-                xor     a                   ; index 0
-                jr      dft_get
 ; clk_put -- the chip's three numbers below and at register C := H, L, D (as clk_get reads them); without a chip
 ; nothing. The clock stands still meanwhile, as on the references. Out: A = 0, Z; HL, DE kept.
 clk_put:
@@ -283,6 +270,35 @@ f83_char:
                 sub     ' '
                 sub     1                   ; Cy = C is a blank
                 ld      a, (hl)
+                ret
+; dsl_say -- the swap prompt's text (dsel_bdos). CR LF first, at column 1
+; too: the CF-3300's blank row. fmt_pr prints from BASIC and from MSX-DOS alike.
+;   in   A = the new drive's letter. Keeps IX.
+dsl_say:
+                push    af
+                ld      hl,dsl_text_1
+                call    fmt_pr
+                pop     af
+                call    fmt_echo            ; the drive letter
+                ld      hl,dsl_text_2
+                jp      fmt_pr              ; ":" CR LF "and strike a key when ready"
+; wrblk_size_max -- BDOS_WRBYTES(32) := max(FAT_FILESIZE, WRBLK_MULACC): a 32-bit unsigned
+; compare (MSB byte first); copies the winner into BDOS_WRBYTES.
+wrblk_size_max:
+                call    mulacc_cmp
+                ld      hl, WRBLK_MULACC
+                jr      nc, to_wrbytes      ; MULACC >= FILESIZE: the new size
+                ld      hl, FAT_FILESIZE    ; MULACC < FILESIZE: the old size wins
+; to_wrbytes -- BDOS_WRBYTES := the 4 bytes at HL; copy4 -- (DE) := the 4 bytes at HL.
+; Clobber BC; HL / DE end past the copy.
+to_wrbytes:
+                ld      de, BDOS_WRBYTES
+copy4:
+                ld      bc, 4
+                ldir
+                ret
+bsw_err:                                    ; BDOS SEQWRITE's failure (kernel-dirsearch.asm): A = $FF
+                ld      a, $FF
                 ret
                 ds      $5C11 - $, $00
 ; k_5C11 -- a CF-3300 disk-kernel address that software calls: ROBOCOP.DSK's boot code CALSLTs $5C11
@@ -505,25 +521,21 @@ yr_len:
 ; month_len -- A := the length of month B (0 = January) in year 1980 + C.
 ; Keeps BC, DE, HL.
 month_len:
-                push    hl
-                ld      hl, month_days
-                ld      a, l
-                add     a, b
-                ld      l, a
-                jr      nc, ml_nc
-                inc     h
-ml_nc:
-                ld      a, (hl)
-                pop     hl
-                cp      28
-                ret     nz                  ; not February
-                bit     0, c
-                ret     nz
-                bit     1, c
-                ret     nz                  ; not a leap year
-                inc     a                   ; 29
+                ld      a, b
+                dec     a
+                jr      z, ml_feb
+                inc     a
+                cp      7                   ; 31 days: the even ones up to July (6), the odd ones from August
+                adc     a, 0                ; bit 0 set for those
+                or      30                  ; 30 or 31
                 ret
-month_days:     db      31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
+ml_feb:
+                ld      a, c
+                and     3
+                ld      a, 28
+                ret     nz
+                inc     a                   ; a leap year
+                ret
 
 ; date_fat_word -- DE := DATE_DAYS as a FAT date word: (year - 1980) << 9 |
 ; month << 5 | day (1984-01-01 = 0821h, 1999-12-31 = 279Fh). Trashes AF, BC, HL.

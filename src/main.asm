@@ -33,13 +33,13 @@
                 include "systemvars.asm"
                 include "hooks.asm"
 
-;-----------------
-; A memory address for debug
-;-----------------
-
-DISPADDR:       equ     $E010           ; Memory for dump routine
-LASTSTAC:       equ     $E000
-SP_REGS:        equ     $E002
+; What BASIC (basic/) differs in from one generation to the next.
+        IF MODEL_MSX != MODEL_MSX1
+MSX2_BASIC:     equ     1
+        ENDIF
+        IF MODEL_MSX = MODEL_MSXTR
+TURBOR_BASIC:   equ     1
+        ENDIF
 
 ;---------------------
 ; Jump table
@@ -190,7 +190,11 @@ romid:
 
 ; $0056 FILVRM  Fill VRAM
                 ds      $0056 - $
+        IF VDP = TMS99X8
                 jp      filvrm
+        ELSE
+                jp      filvrm_entry
+        ENDIF
 
 ; $0059 LDIRMV  Copy VRAM to RAM
                 ds      $0059 - $
@@ -516,7 +520,7 @@ romid:
 
 ; $014D OUTDLP
                 ds      $014D - $
-                jp      outdlp
+                jp      bios_outdlp     ; BASIC's: a failed print is its Device I/O error
 
 ; $0150 GETVCP
                 ds      $0150 - $
@@ -625,6 +629,7 @@ romid:
 
 ; -------------------
 
+                include "basic/island-0160.asm" ; BASIC's code in this padding
                 ds      $0200 - $
 
                 include "util.asm"
@@ -637,7 +642,22 @@ romid:
         ENDIF
                 include "video_main.asm"
                 include "video_shared.asm"
-                include "debug.asm"
+
+;--------------------------------
+; $0132 CHGCAP
+; Function : Alternates the CAP lamp status
+; Input    : A  - #00 is lamp on
+;             not #00 is lamp off
+; Registers: AF
+; Output   : A  - the PPI command written: $0C (lamp on) or $0D (lamp off)
+chgcap:
+                and     a
+                ld      a,$0C           ; PPI command: reset port C bit 6, lamp on
+                jr      z,chgcap_out
+                inc     a               ; $0D: set bit 6, lamp off
+chgcap_out:     out     (PPI_REGS),a
+                ret
+
 
 ; $0000 CHKRAM
 ; Function : Tests RAM and sets RAM slot for the system
@@ -905,20 +925,26 @@ gtpad_again:
                 ex      (sp),hl         ; HL = the pair before
                 ld      a,h
                 sub     d
-                add     a,4
-                cp      9
+                call    gtpad_near
                 ld      a,l
                 pop     hl
                 jr      nc,gtpad_again
                 sub     e
-                add     a,4
-                cp      9
+                call    gtpad_near
                 jr      nc,gtpad_again
                 in      a,(PSG_STAT)
                 rra                     ; lifted meanwhile: X and Y are wrong
                 jr      c,gtpad_done
                 ld      (PADY),de       ; PADY = E, PADX = D
                 jr      gtpad_done      ; CF = 0: $FF
+
+; A, CF = a difference: CF = 1 if it is 4 or less either way.
+gtpad_near:
+                jr      nc,gtpad_abs
+                neg
+gtpad_abs:
+                cp      5
+                ret
 
 ; Read a pair: D = X, E = Y. The rest is as gtpad_frame_si's.
 gtpad_xy:
@@ -971,6 +997,7 @@ gtpad_out:
 ; The game "Hacker" jumps directly to this location($0D02).
 ; Star force calls $0D0E.
 
+                include "basic/island-0b18.asm" ; BASIC's code in this padding
                 ds      $0D01 - $
 ; for all wrong jumper,put RET instruction there
                 ret
@@ -1020,8 +1047,8 @@ chkram_done:
 
                 ; The stack starts at STKTOP for HIMEM $F380: a disk ROM's
                 ; INIT claims and clears the RAM above it.
-                ld      hl,$F0A0
-                ld      sp,hl
+                ld      sp,$F0A0
+                im      1
 
                 call    init_ram
                 call    check_expanded
@@ -1040,8 +1067,15 @@ chkram_done:
                 call    inifnk
         IF VDP != TMS99X8
                 call    init_clock
+                ld      a,$D3                   ; the AV control port and its copy, as MSX2 machines start with them
+                ld      (AVCSAV),a
+                out     ($F7),a
         ENDIF
 
+                call    logo_find
+                jr      nz,logo_none
+                jr      logo_found
+logo_find:                              ; Z: there is a logo ROM
                 ld      b,15
                 ld      de,logo_ident
                 ld      hl,$8000
@@ -1055,11 +1089,13 @@ logo_check:
                 pop     de
                 pop     bc
                 cp      (hl)
-                jr      nz,logo_none
+                ret     nz
                 ex      de,hl
                 inc     de
                 inc     hl
                 djnz    logo_check
+                ret
+logo_found:
 
                 ld      ix,$8010
                 ld      iy,(EXPTBL -1)
@@ -1071,8 +1107,6 @@ logo_none:
                 ld      (BAKCLR),a
                 ld      (BDRCLR),a
                 call    init32
-                ld      hl,str_proginfo
-                call    prn_text
 
 logo_done:
         IF VDP != TMS99X8
@@ -1129,78 +1163,22 @@ vramsize_done:
                 call    extrom
         ENDIF
 
-                ld      hl,str_proginfo
-                call    prn_text
+                ; The banner lives in the logo ROM (logo_info, logo.asm), which has
+                ; room for it; without a logo ROM there is no banner.
+                call    logo_find
+                ld      ix,LOGO_INFO
+                ld      iy,(EXPTBL -1)
+                call    z,calslt
 
-                call    search_roms
-        IF MODEL_MSX = MODEL_MSXTR
-                ld      a,$82           ; the cartridges started on the Z80; from
-                call    chgcpu          ; here on the R800 runs, in DRAM mode
-        ENDIF
-        IF VDP != TMS99X8
-                call    call_sdfscr     ; the clock chip's screen settings
-        ENDIF
-                call    H_STKE
-                call    run_basic_roms
-
-                ; Set up hooks and system vars so NMS8250 disk ROM will try
-                ; to load and execute the boot sector.
-                ld      a,1
-                ld      (DEVICE),a
-                xor     a
-                ; TODO: Find out or invent name for $FB29.
-                ld      ($FB29),a
-
-                ; This is the hook the disk ROM uses for booting.
-        IF MODEL_MSX = MODEL_MSXTR
-                ld      a,$80           ; a disk starts on the Z80
-                call    chgcpu
-        ENDIF
-                call    H_RUNC
-        IF MODEL_MSX = MODEL_MSXTR
-                ld      a,$82           ; nothing started: back to DRAM mode
-                call    chgcpu
-        ENDIF
-
-; We couldn't boot anything, instead show disk contents.
-; TODO: This breaks boot of MG2, so disabled for now.
-;                jp      disk_intr
-
-                ld      a,(H_PHYD)
-                cp      $C9                     ; no disk ROM: still a RET
-                push    af
-                ld      hl,str_proginfo
-        IF VDP = TMS99X8
-                call    nz,prn_text             ; a disk ROM cleared the screen
-        ELSE
-                call    prn_text                ; SDFSCR did
-        ENDIF
-                ld      hl,str_nocart
-                call    prn_text
-                pop     af
-                ld      hl,str_disks
-                call    nz,prn_text
-                ld      hl,str_restart
-                call    prn_text
-
-                jp      hang_up_mode
+; BASIC in this ROM starts here. It looks for the other ROMs itself (search_roms_lp) and never returns.
+                ld      ix,init         ; page 1 still holds the RAM
+                jp      $0159           ; CALBAS brings BASIC there
 
 logo_ident:
                 db      "C-BIOS Logo ROM"
 
 ;----------------------
 ; Search for any extension ROMs and initialize them.
-search_roms:
-                ; Clear SLTATR.
-                ld      hl,SLTATR
-                ld      de,SLTATR+1
-                ld      bc,4*4*4-1
-                ld      (hl),0
-                ldir
-
-                ; Search for ROMs.
-                ld      hl,EXPTBL
-                xor     a               ; A = input for RDSLT
 search_roms_lp:
                 push    hl
                 or      (hl)
@@ -1225,21 +1203,27 @@ search_roms_next_slot:
                 jr      nz,search_roms_lp
                 ret
 
+        IF VDP = V9958
+; BASIC goes on with the search here, after its own place in slot 0-0.
+search_roms_rest:
+                ld      hl,EXPTBL
+                push    hl
+                ld      a,(hl)
+                jr      search_roms_no
+        ENDIF
+
                 ; Helper routine to read two bytes from a given slot.
 search_roms_read:
+                call    search_roms_byte
+search_roms_byte:
+                push    de
                 push    af              ; Save the input for RDSLT.
                 call    rdslt
                 inc     hl
                 pop     bc              ; B = input for RDSLT
-                push    bc
-                push    af
-                ld      a,b
-                call    rdslt
-                inc     hl
+                pop     de
+                ld      e,d             ; the byte before this one
                 ld      d,a
-                pop     af
-                ld      e,a
-                pop     bc              ; B = input for RDSLT
                 ld      a,b
                 ret
 
@@ -1248,43 +1232,13 @@ search_roms_check:
                 push    hl
                 call    search_roms_read
                 ld      hl,$4241        ; "AB"
-                call    dcompr          ; ZF is set if the ROM is present.
+                rst     $20             ; DCOMPR: ZF is set if the ROM is present.
                 ld      a,b
                 pop     hl
                 ret
 
                 ; Initialize the ROM and set up the related system variables.
 search_roms_init:
-                ; Output a message to show that a ROM is found.
-                push    hl
-                push    af
-                ld      hl,str_slot
-                call    prn_text
-                pop     af
-                push    af
-                ld      b,a
-                and     $03
-                add     a,'0'
-                call    chput
-                ld      a,b
-                bit     7,b
-                jr      z,search_roms_init_skip
-                ld      a,'.'
-                call    chput
-                ld      a,b
-                rrca
-                rrca
-                and     $03
-                add     a,'0'
-                call    chput
-search_roms_init_skip:
-                ld      a,$0D
-                call    chput
-                ld      a,$0A
-                call    chput
-
-                pop     af
-                pop     hl
 
                 ; Read the initialization address and initialize the ROM.
                 inc     hl
@@ -1303,10 +1257,31 @@ search_roms_init_skip:
                 ; By postponing the interrupt as long as possible,
                 ; there is a better chance they will boot correctly.
                 ; For example the game "Koronis Rift" depends on this.
+                ; Too late is wrong as well: some games are not ready yet when
+                ; the third or fourth interrupt comes. So the ROM starts where the
+                ; real machines start it, counted from a frame's interrupt flag,
+                ; which is read away here: 11 ms on the VG-8020, 5.5 on the
+                ; FS-A1WSX. On an MSX2 (19.5 on the NMS 8250) it is the moment at
+                ; which most games run. Interrupts are off since RDSLT.
+                in      a,($99)         ; an old flag does not count
 search_roms_init_waitv:
                 in      a,($99)
-                or      a
-                jp      m,search_roms_init_waitv
+                rlca
+                jr      nc,search_roms_init_waitv
+                rrca                    ; A = $9F: 0.8 ms, then 1.3 ms for each more in B
+        IF MODEL_MSX = MODEL_MSX1
+                ld      b,9             ; 11.1 ms
+        ELSE
+        IF MODEL_MSX = MODEL_MSX2
+                ld      b,6             ; 7.2 ms
+        ELSE
+                ld      b,5             ; 6.0 ms
+        ENDIF
+        ENDIF
+search_roms_init_later:
+                dec     a
+                jr      nz,search_roms_init_later
+                djnz    search_roms_init_later
                 ld      a,c             ; A = the ROM's slot, too
                 push    hl
                 call    calslt
@@ -1365,24 +1340,6 @@ search_roms_address:
                 pop     bc
                 ret
 
-;----------------------
-; Run any BASIC roms found.
-run_basic_roms:
-                ld      hl,SLTATR
-                ld      b,64
-run_basic_roms_lp:
-                ld      a,(hl)
-                bit     7,a
-                jr      z,run_basic_roms_next
-                push    hl
-                ld      hl,str_basic
-                call    prn_text
-                pop     hl
-run_basic_roms_next:
-                inc     hl
-                djnz    run_basic_roms_lp
-                ret
-
 ;------------------------
 ; Initialize RAM
 
@@ -1416,26 +1373,16 @@ init_ram:
                 ld      bc,21
                 ldir
 
-; The workarea fill above has already cleared KEYBUF and RG9SAV-RG23SAV.
+; The cells from LINL40 up; the workarea fill above has already cleared KEYBUF and
+; RG9SAV-RG23SAV.
         IF VDP != TMS99X8
                 ld      hl,LOCALE_INT >> 6 * 256 + $08
                 ld      (RG8SAV),hl     ; and RG9SAV
         ENDIF
-
-; The tape timing: CS120 (1200 baud), CS240 (2400 baud) and the current
-; speed, LOW_, HIGH_ and HEADER: 1200 baud.
-                ld      hl,init_tape
-                ld      de,CS120
-                ld      bc,init_tape_end - init_tape
+                ld      hl,init_cells
+                ld      de,LINL40
+                ld      bc,init_cells_end - init_cells
                 ldir
-
-; Set address pointer
-                ld      hl,KEYBUF
-                ld      (PUTPNT),hl
-                ld      (GETPNT),hl
-; Scan the keyboard at the first interrupt: SCNCNT := 1 (it is 0 here)
-                ld      hl,SCNCNT
-                inc     (hl)
 
 ;                ld      hl,$8000
                 exx
@@ -1447,30 +1394,8 @@ init_ram:
                 ; reserve all of it.
                 ld      hl,$F380        ; was $F168, but needs to be changed by disk ROM
                 ld      (HIMEM),hl      ; limit of usable memory
-                ; MS-BASIC's layout under HIMEM, which a disk ROM reads to
-                ; rebuild it lower: MEMSIZ $218 below HIMEM (FILTAB's table
-                ; and two file blocks in between), STKTOP 200 below MEMSIZ.
                 ld      hl,MAXFIL       ; 0 from the work-area fill
                 inc     (hl)            ; MAXFILES=1: files 0 and 1
-                ld      hl,$F0A0
-                ld      (STKTOP),hl     ; position of BASIC stack
-                dec     hl
-                dec     hl
-                ld      (SAVSTK),hl
-                ld      hl,$F168
-                ld      (MEMSIZ),hl
-                ld      (FRETOP),hl
-                inc     hl
-                inc     hl
-                ld      (FILTAB),hl
-                ld      hl,$F16E        ; the first file block
-                ld      ($F16A),hl
-                ld      (hl),0          ; a file block starts closed
-                ld      hl,$F16E + 265  ; the second
-                ld      ($F16C),hl
-                ld      (hl),0
-                ld      hl,$F16E + 9
-                ld      (NULBUF),hl
 
 ;Transmit RDPRIM to RAM.
 
@@ -1479,85 +1404,6 @@ init_ram:
                 ld      bc,m_prim_end-m_rdprim
                 ldir
 
-; Initialize table of screen 0
-                ld      hl,$0000
-                ld      (TXTNAM),hl
-                ld      hl,$0800
-                ld      (TXTCGP),hl
-
-; Initialize table of screen 1
-                ld      hl,$1800
-                ld      (T32NAM),hl
-                ld      hl,$2000
-                ld      (T32COL),hl
-                ld      hl,$0000
-                ld      (T32CGP),hl
-                ld      hl,$1B00
-                ld      (T32ATR),hl
-                ld      hl,$3800
-                ld      (T32PAT),hl
-
-; Initialize table of screen 2
-
-                ld      hl,$1800
-                ld      (GRPNAM),hl
-                ld      hl,$2000
-                ld      (GRPCOL),hl
-                ld      hl,$0000
-                ld      (GRPCGP),hl
-                ld      hl,$1B00
-                ld      (GRPATR),hl
-                ld      hl,$3800
-                ld      (GRPPAT),hl
-
-; Initialize table fo screen 3
-                ld      hl,$0800
-                ld      (MLTNAM),hl
-                ld      hl,$0000
-                ld      (MLTCGP),hl
-                ld      hl,$1B00
-                ld      (MLTATR),hl
-                ld      hl,$3800
-                ld      (MLTPAT),hl
-
-        IF VDP = TMS99X8
-; The aspect ratio, for GTASPC. On MSX2 CHGMOD sets it.
-                ld      hl,$0100
-                ld      (ASPCT1),hl
-                ld      (ASPCT2),hl
-        ENDIF
-
-; QUETAB's queues 0-2 are set up by GICINI, through INITIO.
-                ld      hl,QUETAB
-                ld      (QUEUES),hl
-
-; other settings
-        IF LOCALE_BASIC = LOCAL_BASIC_JP
-                ld      a,39
-        ELSE
-                ld      a,37
-        ENDIF
-                ld      (LINL40),a
-                ld      a,32            ; Set to 29 after splash screen.
-                ld      (LINL32),a
-                ;TODO: Rely on call to INIT32 instead.
-                ld      a,(LINL32)
-                ld      (LINLEN),a
-                ld      hl,14*256 + 24
-                ld      (CRTCNT),hl     ; and CLMLST
-                ld      hl,CLIKSW       ; 0 here
-                inc     (hl)
-
-                ld      a,COLOR_BORDER
-                ld      (BDRCLR),a
-                ld      a,COLOR_BACK
-                ld      (BAKCLR),a
-                ld      a,COLOR_FORE
-                ld      (FORCLR),a
-
-                ld      a,$A0
-                ld      (RG1SAV),a
-
                 ld      a,(EXPTBL)
                 ld      (CGPNT),a
                 ld      hl,(4)
@@ -1565,10 +1411,38 @@ init_ram:
 
                 ret
 
-init_tape:      db      83,92,38,45,15  ; CS120
-                db      37,45,14,22,31  ; CS240
-                db      83,92,38,45,15  ; the current speed: CS120's
-init_tape_end:
+; The cells from LINL40 to ASPCT2 at the start.
+init_cells:
+        IF LOCALE_BASIC = LOCAL_BASIC_JP
+                db      39              ; LINL40
+        ELSE
+                db      37
+        ENDIF
+                db      32,32           ; LINL32 (29 after the splash screen), LINLEN
+                db      24,14           ; CRTCNT, CLMLST
+                dw      $0000,$0000,$0800,$0000,$0000   ; screen 0: TXTNAM, TXTCOL, TXTCGP, TXTATR, TXTPAT
+                dw      $1800,$2000,$0000,$1B00,$3800   ; screen 1: T32NAM and on
+                dw      $1800,$2000,$0000,$1B00,$3800   ; screen 2: GRPNAM and on
+                dw      $0800,$0000,$0000,$1B00,$3800   ; screen 3: MLTNAM and on
+                db      1               ; CLIKSW
+                db      1,1             ; CSRY, CSRX
+                db      0               ; CNSDFG
+                db      0,$A0,0,0,0,0,0,0               ; RG0SAV-RG7SAV
+                db      0,0             ; STATFL, TRGFLG
+                db      COLOR_FORE,COLOR_BACK,COLOR_BORDER
+                db      0,0,0,0,0,0     ; MAXUPD, MINUPD
+                db      0               ; ATRBYT
+                dw      QUETAB          ; QUEUES: queues 0-2 are set up by GICINI, through INITIO
+                db      0               ; FRCNEW
+                db      1,0             ; SCNCNT: the keyboard is read at the first interrupt; REPCNT
+                dw      KEYBUF,KEYBUF   ; PUTPNT, GETPNT
+                db      83,92,38,45,15  ; the tape: CS120 (1200 baud)
+                db      37,45,14,22,31  ; CS240 (2400 baud)
+                db      83,92,38,45,15  ; the current speed, LOW_, HIGH_ and HEADER: 1200 baud
+        IF VDP = TMS99X8
+                dw      $0100,$0100     ; ASPCT1, ASPCT2, for GTASPC. On MSX2 CHGMOD sets them.
+        ENDIF
+init_cells_end:
 
 ;----------------------
 ; Check which slots are expanded.
@@ -1826,54 +1700,8 @@ curs2hl_mult_skip:
 ; Output   : as CHRGTR, from the matched character; returns past the
 ;            inline byte
 ; Registers: AF, HL
-; Remark   : On a mismatch it is a Syntax error: H.ERRO is called with
-;            E = 2, as BASIC does; without BASIC to go back to, C-BIOS then
-;            stops with an error screen.
-synchr:
-                ld      a,(hl)
-                ex      (sp),hl
-                cp      (hl)            ; the inline byte
-                inc     hl              ; return past it
-                ex      (sp),hl
-                jr      nz,synchr_error
-                                        ; on into CHRGTR
-;-------------------------------------
-; $0010 CHRGTR
-; Function : Steps to the next character of a program text and returns it,
-;            skipping spaces, TABs and LFs
-; Input    : HL - the current character
-; Output   : HL - the next character (spaces, TABs and LFs skipped)
-;            A  - that character
-;            F  - Z at the end of a statement (00 or ':'), C on a digit;
-;                 from ':' up a compare's flags with ':', 00 an OR's, else
-;                 a decrement's flags
-; Registers: AF, HL
-; Remark   : The numeric-constant tokens ($0B-$1F) of BASIC's text are
-;            returned as plain characters: C-BIOS has no BASIC.
-chrgtr:
-                call    H_CHRG
-chrgtr_lp:
-                inc     hl
-                ld      a,(hl)
-                cp      ':'
-                ret     nc              ; ':' and up
-                or      a
-                ret     z               ; 00: the end of the line
-                cp      ' '
-                jr      z,chrgtr_lp
-                sub     9
-                cp      2
-                jr      c,chrgtr_lp     ; TAB and LF
-                sub     '0'-9           ; A = the character - '0'
-                sub     $CF             ; A = the character + 1, C: a digit
-                dec     a
-                ret
-
-synchr_error:
-                ld      e,2             ; Syntax error
-                call    H_ERRO
-                ld      de,str_syntax_error
-                jp      print_error
+; Remark   : On a mismatch it is a Syntax error.
+; The body is BASIC's (basic/).
 
 ;--------------------------------
 ; $0020 DCOMPR
@@ -1901,18 +1729,7 @@ dcompr:
 ;       high    low     low     float   4
 ; Output   : A  - VALTYP - 3; F as OR A on it, with C when VALTYP < 8
 ; Registers: AF
-getypr:
-                ld      a,(VALTYP)
-                cp      8
-                jr      nc,getypr_dbl
-                sub     3
-                or      a
-                scf
-                ret
-getypr_dbl:
-                sub     3
-                or      a
-                ret
+; The body is BASIC's (basic/).
 
 ;--------------------------------
 ; $0030 CALLF
@@ -1988,21 +1805,48 @@ inifnk_texts:
                 db      "goto",' '+$80
                 db      "list",' '+$80
                 db      "run",$0D+$80
-                db      "color 15,4,4",$0D+$80
+                db      "color 15,4,",'0'+COLOR_BORDER,$0D+$80
+        IF VDP = V9958
+                db      "load",'"'+$80
+        ELSE
                 db      "cload",'"'+$80
+        ENDIF
                 db      "cont",$0D+$80
                 db      "list.",$0D,$1E,$1E+$80
                 db      $0C,"run",$0D+$80
 
 ;--------------------------------
 ; $009C CHSNS
-; Function : Tests the status of the keyboard buffer
+; Function : Tests the status of the keyboard buffer. With the function key
+;            line on in SCREEN 0 or 1, it draws keys 6-10 when SHIFT went down
+;            since it was drawn, and 1-5 when it came up
 ; Output   : A = PUTPNT - GETPNT (low bytes), with the flags of that
 ;            subtraction: Z-flag set if the buffer is empty
 ; Registers: AF
 chsns:
                 ei
                 push    hl
+                ld      a,(CNSDFG)
+                or      a
+                jr      z,chsns_buffer
+                ld      a,(SCRMOD)
+                cp      2
+                jr      nc,chsns_buffer
+                ld      a,(NEWKEY+6)
+                ld      hl,FNKSWI
+                xor     (hl)
+                rra
+                jr      nc,chsns_buffer ; SHIFT is as the line shows
+                push    de
+                push    bc
+                push    ix
+                push    iy
+                call    dspfnk
+                pop     iy
+                pop     ix
+                pop     bc
+                pop     de
+chsns_buffer:
                 ld      hl,GETPNT
                 ld      a,(PUTPNT)
                 sub     (hl)
@@ -2078,17 +1922,7 @@ chget_nowrap:
 ; Remark   : H_OUTD comes first (disk BASIC's file output hooks in there)
 ; Registers: F; A too for a graphic character to a printer that is not
 ;            an MSX printer (see OUTDLP)
-outdo:
-                push    af
-                call    H_OUTD
-                ld      a,(PRTFLG)
-                or      a
-                jr      nz,outdo_lpt
-                pop     af
-                jp      chput
-outdo_lpt:
-                pop     af
-                ; on to OUTDLP
+; The body is BASIC's (basic/).
 
 ;--------------------------------
 ; $014D OUTDLP
@@ -2274,10 +2108,7 @@ breakx:
 ;           the answer with no break pending: A = 0, Z, H and P/V set, and
 ;           interrupts on.
 ; Registers: AF
-iscntc:
-                and     0
-                ei
-                ret
+; The body is BASIC's (basic/).
 
 ;--------------------------------
 ; $00C6 POSIT
@@ -2337,6 +2168,7 @@ fnksb:
 ;            line's row, the rows above it first scroll up one, and the
 ;            cursor with them. SCREEN 2 and up: only CNSDFG is set.
 dspfnk:
+                call    H_DSPF
         IF VDP != TMS99X8
                 push    ix              ; the sub-ROM's DSPFNK
                 ld      ix,$011D
@@ -2418,6 +2250,7 @@ dspfnk_first:
 ; Registers: All
 ; Remark   : SCREEN 2 and up: only CNSDFG is cleared.
 erafnk:
+                call    H_ERAF
                 xor     a
                 call    fnk_span        ; A = CRTCNT
                 call    inlin_linttb
@@ -2725,14 +2558,7 @@ format:
 ;             not #00 if taking place
 ;            F  - Z set if not taking place
 ; Registers: AF
-isflio:
-                call    H_ISFL
-                push    hl
-                ld      hl,(PTRFIL)
-                ld      a,h
-                or      l               ; both bytes of the pointer
-                pop     hl
-                ret
+; The body is BASIC's (basic/).
 
 ;--------------------------------
 ; $00D5 GTSTCK
@@ -2959,21 +2785,6 @@ calc_queue_address:
                 ld      c,a
                 ld      b,0
                 add     hl,bc
-                ret
-
-;--------------------------------
-; $0132 CHGCAP
-; Function : Alternates the CAP lamp status
-; Input    : A  - #00 is lamp on
-;             not #00 is lamp off
-; Registers: AF
-; Output   : A  - the PPI command written: $0C (lamp on) or $0D (lamp off)
-chgcap:
-                and     a
-                ld      a,$0C           ; PPI command: reset port C bit 6, lamp on
-                jr      z,chgcap_out
-                inc     a               ; $0D: set bit 6, lamp off
-chgcap_out:     out     (PPI_REGS),a
                 ret
 
 ;--------------------------------
@@ -3534,9 +3345,7 @@ hang_up_mode:
 ; Input    : IX - the address to call
 ; Output   : Depends on the called routine
 ; Registers: Depends on the called routine, and IY
-calbas:
-                ld      iy,(EXPTBL-1)   ; IYH: the main ROM's slot
-                jp      calslt
+; The body is BASIC's (basic/).
 
         IF MODEL_MSX != MODEL_MSX1
 ;--------------------------------
@@ -3641,6 +3450,9 @@ lp_strprn:
 
                 jp      hang_up_mode
 
+; The padding up to the font.
+pad_font:
+                include "basic/island-font.asm" ; BASIC's code in this padding
                 ds      $1bbf - $
                 include "font.asm"
 
@@ -3649,10 +3461,8 @@ lp_strprn:
 ; address: one sub-ROM serves every main ROM.
                 ds      $23bf - $
                 jp      BDOS            ; $23BF: the disk ROM needs page 0 here
-                call    H_ERRO          ; $23C2: E = a BASIC error number
-                ld      de,str_file_error
-                jp      print_error
-str_file_error: db      "File error",0
+                ld      ix,zb_error     ; $23C2: E = a BASIC error number. Page 1 may hold the caller, a cartridge:
+                jp      $0159           ; CALBAS brings BASIC there
 
 ; The settings in the clock chip, block 2: adjust X and Y (registers 1 and 2),
 ; SCREEN mode (3, bit 0), width (4 and 5, low and high), colours, beep. They
@@ -3775,22 +3585,7 @@ vram_clear_lp:  xor     a
 ; system messages
 ;---------------------------------
 
-str_proginfo:
-                ;       [01234567890123456789012345678]
-                ;db     "C-BIOS 1.23   cbios.github.io"
-                include "../derived/asm/version.asm"
-                db      $0D,$0A
-                include "locale.asm"
-                db      $0D,$0A,$0D,$0A,$00
-str_proginfo_length:    equ     $ - str_proginfo
-
-str_slot:
-                ;       [01234567890123456789012345678]
-                db      "Init ROM in slot: ",$00
-
-str_basic:
-                ;       [01234567890123456789012345678]
-                db      "Cannot execute a BASIC ROM.",$0D,$0A,$00
+LOGO_INFO:      equ     $BF80           ; logo_info in the logo ROM (logo.asm)
 
 ;-------------------------------------
 ; error messages
@@ -3799,23 +3594,6 @@ str_error_prompt:
 
 str_memory_err:
                 db      "MEMORY NOT FOUND.",$00
-
-str_syntax_error:
-                db      "SYNTAX.",$00
-
-str_nocart:
-                ;       [01234567890123456789012345678]
-                db      $0D,$0A,$0D,$0A
-                db      "No cartridge found.",$0D,$0A
-                db      $0D,$0A
-                db      "This version of C-BIOS only",$0D,$0A
-                db      "starts cartridges",$00
-str_disks:
-                db      " and disks",$00
-str_restart:
-                db      ".",$0D,$0A
-                db      "Please restart your MSX",$0D,$0A
-                db      "(emulator) with one inserted.",$00
 
 ;-------------------------------------
 ; scan code tables
@@ -3847,103 +3625,7 @@ vdp_bios:
                 db      $00,$80,$70,$81,$00,$82,$01,$84
                 db      $F5,$87,$00,$40
 
-                include "statements.asm"
-
-; FM Music Macro is calling the routine(seems to display message).
-; in : HL(an address of string with null termination)
-                ds      $6678 - $,$FF   ; not 0: Xak takes that for an FM-PAC
-                call    prn_text ; as a substitution
-
-
-; ????
-                ds      $77CD - $
-                ret
-
-; Note: Below are a bunch of routines which do not adhere to any API that
-;       I know of. They are called directly by the NMS8250 disk ROM.
-;       For comparing the behaviour of the C-BIOS disk ROM which is under
-;       development with the known working NMS8250 disk ROM it is useful
-;       to be able to run either disk ROM in a C-BIOS machine. Therefore we
-;       have stubs for the routines that the NMS8250 disk ROM may call.
-
-; NMS8250 disk ROM can call to this address.
-                ds      $7D17 - $
-                push    hl
-                push    af
-                ld      hl,unk7D17_text
-                call    print_debug
-                pop     af
-                pop     hl
-                ret
-unk7D17_text:   db      "unknown@7D17",0
-
-; A disk ROM calls the routine at the address in this word: it sets up
-; the start-up screen before MSX-DOS starts.
-                ds      $7D2F - $
-        IF VDP != TMS99X8
-                dw      call_sdfscr
-        ELSE
-          IF LOCALE_BASIC = LOCAL_BASIC_JP
-                dw      init32
-          ELSE
-                dw      initxt
-          ENDIF
-        ENDIF
-
-; NMS8250 disk ROM can call to this address.
-                ds      $7D31 - $
-; Restore screen parameters from RTC and print welcome message.
-        IF VDP != TMS99X8
-                ld      ix,$0189        ; SETSCR
-                call    extrom
-                ; Print BASIC copyright message.
-        ENDIF
-                ret
-
-        IF VDP != TMS99X8
-
-; NMS8250 disk ROM calls to this address.
-; Restore screen parameters from RTC.
-call_sdfscr:
-                ld      ix,$0185        ; SDFSCR
-                jp      extrom
-        ENDIF
-
-; NMS8250 disk ROM can call to this address.
-                ds      $7E14 - $
-                push    hl
-                push    af
-                ld      hl,unk7E14_text
-                call    print_debug
-                pop     af
-                pop     hl
-                ret
-unk7E14_text:   db      "unknown@7E14",0
-
-; FM Music Macro is calling this unknown routine.
-                ds      $7E6B - $
-                ret
-
-        IF MODEL_MSX = MODEL_MSXTR
-; The part of slot0_access that runs while page 0 is another subslot's.
-slot0_page1:
-                ld      a,c
-                xor     d
-                and     $F0
-                xor     d               ; A = the saved SSL, but pages 0 and 1
-                bit     4,d
-                ld      (SSL_REGS),a
-                jr      nz,slot0_write
-                ld      e,(hl)
-slot0_write:
-                jr      z,slot0_done
-                ld      (hl),e
-slot0_done:
-                and     $F0
-                ld      (SSL_REGS),a
-                jp      slot0_end
-        ENDIF
-
-                ds      $8000 - $
+; BASIC has the rest of the ROM, up to $7FFF, and pieces in the padding above.
+                include "basic/main.asm"
 
 ; vim:ts=8:expandtab:filetype=z8a:syntax=z8a:

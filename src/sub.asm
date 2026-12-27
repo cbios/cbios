@@ -37,8 +37,8 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 org     $0000
                 db      "CD"
                 dw      0               ; Initialisation routine.
-                dw      0               ; Statement handler.
-                dw      0               ; Device handler.
+                dw      mem_call        ; Statement handler.
+                dw      mem_device      ; Device handler.
 ; $0008
                 ds      $0008 - $,$C9
 
@@ -78,17 +78,18 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 ret
 
 ; $0038 Handler for maskable interrupt.
+; The main ROM's handler saves every register, and CALSLT keeps AF, BC, DE and HL
+; both ways: only what CALSLT itself uses is saved here. A program's stack may be
+; small: a game with 120 bytes keeps a routine right below it.
                 ds      $0038 - $,$C9
-                push    af
-                push    bc
-                push    de
-                push    hl
                 ex      af,af'
                 exx
                 push    af
                 push    bc
                 push    de
                 push    hl
+                ex      af,af'
+                exx
                 push    ix
                 push    iy
                 ld      ix,$38
@@ -96,27 +97,34 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 call    calslt
                 pop     iy
                 pop     ix
-                pop     hl
-                pop     de
-                pop     bc
-                pop     af
                 ex      af,af'
                 exx
                 pop     hl
                 pop     de
                 pop     bc
                 pop     af
+                ex      af,af'
+                exx
                 reti
 
 ; $0066 Handler for non-maskable interrupt (not used on MSX).
                 ds      $0066 - $,$C9
-                call    H_NMI
-                retn
+                jp      nmi_sub
 
-; $0069 PAINT   (BASIC)
-; $006D PSET    (BASIC)
+; $0069 PAINT, with a BASIC
+                ei
+                jp      bas_paint
+
+; $006D PSET, with a BASIC
+                ds      $006D - $,$C9
+                ei
+                jp      bas_pset
+
 ; $0071 ATRSCN  (BASIC)
-; $0075 GLINE   (BASIC)
+; $0075 GLINE, with a BASIC
+                ds      $0075 - $,$C9
+                ei
+                jp      bas_line
 ; $0079 DOBOXF  (BASIC)
 ; $0081 BOXLIN  (BASIC)
 
@@ -364,16 +372,49 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 jp      setplt
 
 ; $0151 PUTSPRT (BASIC)
+                ds      $0151 - $,$C9
+                ei
+                jp      bas_put_sprite
 ; $0155 COLOR   (BASIC)
+                ds      $0155 - $,$C9
+                ei
+                jp      bas_color
 ; $0159 SCREEN  (BASIC)
+                ds      $0159 - $,$C9
+                ei
+                jp      bas_screen
 ; $015D WIDTHS  (BASIC)
+                ds      $015D - $,$C9
+                ei
+                jp      bas_width
 ; $0161 VDP     (BASIC)
+                ds      $0161 - $,$C9
+                ei
+                jp      bas_vdp
 ; $0165 VDPF    (BASIC)
+                ds      $0165 - $,$C9
+                ei
+                jp      bas_vdpf
 ; $0169 BASE    (BASIC)
+                ds      $0169 - $,$C9
+                ei
+                jp      bas_base
 ; $016D BASEF   (BASIC)
+                ds      $016D - $,$C9
+                ei
+                jp      bas_basef
 ; $0171 VPOKE   (BASIC)
+                ds      $0171 - $,$C9
+                ei
+                jp      bas_vpoke
 ; $0175 VPEEK   (BASIC)
+                ds      $0175 - $,$C9
+                ei
+                jp      bas_vpeek
 ; $0179 SETS    (BASIC)
+                ds      $0179 - $,$C9
+                ei
+                jp      bas_set
 
 ; $017D BEEP
                 ds      $017D - $,$C9
@@ -396,6 +437,9 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 jp      setscr
 
 ; $018D SCOPY   (BASIC)
+                ds      $018D - $,$C9
+                ei
+                jp      bas_copy
 
 ; $0191 BLTVV Copy from VRAM to VRAM
                 ds      $0191 - $,$C9
@@ -438,6 +482,9 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 jp      newpad
 
 ; $01B1 GETPUT  (BASIC)
+                ds      $01B1 - $,$C9
+                ei
+                jp      bas_get
 
 ; $01B5 CHGMDP Set screen mode, initialise palette.
                 ds      $01B5 - $,$C9
@@ -463,10 +510,14 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 ds      $0200 - $,$C9
 
                 include "util.asm"
-                include "debug.asm"
                 include "slot.asm"
                 include "video_sub.asm"
                 include "video_shared.asm"
+
+; The rest of $0066.
+nmi_sub:
+                call    H_NMI
+                retn
 
 ;-------------------------------------
 ; $0085 DOGRPH
@@ -894,6 +945,11 @@ dspfnk:
                 ld      a,(SCRMOD)
                 cp      2
                 jr      nc,dspfnk_ei
+        IF VDP = V9958
+                call    kanji_on
+                ld      ix,$4019
+                jp      nz,kanji_call
+        ENDIF
                 push    hl
                 ld      hl,CSRY
                 ld      a,(CRTCNT)
@@ -981,12 +1037,65 @@ dspfnk_first:
                 jr      dspfnk_key
 
 ;-------------------------------------
+; The main ROM's DSPFNK, which calls the hook H.DSPF and then comes here.
+dspfnk_main:
+                ld      ix,$00CF
 ; Calls IX in the main ROM and turns interrupts on.
 call_main:
                 ld      iy,(EXPTBL-1)
                 call    calslt
                 ei
                 ret
+
+        IF VDP = V9958
+; NZ: CALL KANJI's text screen is on, and SCRMOD is 0 or 1. The kanji driver is in this ROM's slot, and says so in the
+; second of the slot's 8 bytes in SLTWRK. Changes only F.
+kanji_on:
+                push    hl
+                push    af
+                ld      a,(EXBRSA)
+                ld      l,a
+                and     3
+                add     a,a
+                add     a,a
+                ld      h,a
+                ld      a,l
+                rrca
+                rrca
+                and     3
+                or      h
+                add     a,a
+                add     a,a
+                add     a,a
+                add     a,(SLTWRK + 1) & $FF
+                ld      l,a
+                ld      h,SLTWRK / 256
+                ld      a,(SCRMOD)
+                cp      2
+                sbc     a,a
+                and     (hl)
+                ld      h,a
+                pop     af
+                ld      l,a
+                ld      a,h
+                or      a
+                ld      a,l
+                pop     hl
+                ret
+
+; Calls IX in the kanji driver.
+kanji_call:
+                ld      iy,(EXBRSA - 1)
+                call    calslt
+                ei
+                ret
+
+; CLS is no statement for the kanji mode.
+kanji_no_cls:
+                call    kanji_on
+                ret     z
+                jp      bas_illegal
+        ENDIF
 
 ;-------------------------------------
 ; The graphics cursor. Outside SCREEN 5-8 the sub-ROM always works on the
@@ -1453,6 +1562,10 @@ scanl_left:
                 pop     hl
                 and     a
                 sbc     hl,de
+                jr      nz,scanl_some
+                ld      c,l             ; the border is next to the start
+                ret
+scanl_some:
                 push    hl
                 ld      h,b
                 ld      l,c
@@ -1502,12 +1615,23 @@ scan_paint_same:
                 jr      c,scan_paint_go
         IF VDP = V9958
                 call    yae_check
-                jr      z,scan_paint_go
+                jr      nz,scan_paint_byte
+                ld      a,(ATRBYT)      ; SCREEN 10: only the colour's low 4 bits
+                ld      b,a
+                and     $0F
+                ld      (ATRBYT),a
+                ld      a,c
+                call    draw_row
+                ld      a,b
+                ld      (ATRBYT),a
+                jr      scan_paint_end
+scan_paint_byte:
         ENDIF
                 ld      c,$C0           ; HMMV: a pixel is a byte
 scan_paint_go:
                 ld      a,c
                 call    draw_row
+scan_paint_end:
                 pop     af
                 ld      (LOGOPR),a
                 ld      c,$FF
@@ -1725,17 +1849,23 @@ nvbxfl:
 ;-------------------------------------
 ; $0115 CLS
 ; Function : Clears the screen of the mode in SCRMOD; in SCREEN 0 and 1 as
-;            CLRTXT, in SCREEN 2-4 followed by CHGCLR
-; Input    : BAKCLR, ACPAGE
+;            CLRTXT; SCREEN 2-4 also get their border colour
+; Input    : BAKCLR, BDRCLR, ACPAGE
 ; Registers: All
 cls_sub:
+        IF VDP = V9958
+                call    c,kanji_no_cls          ; BASIC's statement CLS
+        ENDIF
                 ld      a,(SCRMOD)
                 cp      2
                 jr      c,clrtxt
                 cp      5
                 jp      nc,cls
-                call    cls             ; with all 8 bits of BAKCLR, which
-                jp      chgclr          ; CHGCLR cuts to 4
+                call    cls
+                ld      a,(BDRCLR)
+                ld      b,a
+                ld      c,7
+                jp      wrtvdp
 
 ;-------------------------------------
 ; $0119 CLRTXT
@@ -1746,6 +1876,11 @@ cls_sub:
 ; Remark   : The interrupt state stays as it was, but with a V9938 the key
 ;            line leaves interrupts on.
 clrtxt:
+        IF VDP = V9958
+                call    kanji_on
+                ld      ix,$4013
+                jp      nz,kanji_call
+        ENDIF
                 ld      a,i             ; P/V: interrupts on
                 jp      pe,clrtxt_clear
                 ld      a,i             ; again: an NMOS Z80 reads P/V 0 when
@@ -1758,11 +1893,11 @@ clrtxt_clear:                           ; an interrupt comes during LD A,I
                 ld      a,(CNSDFG)
                 or      a
         IF VDP = V9958
-                call    nz,dspfnk
+                call    nz,dspfnk_main
                 pop     bc
         ELSE
                 pop     bc
-                jp      nz,dspfnk
+                jp      nz,dspfnk_main
         ENDIF
                 bit     2,c             ; P/V as it was
                 ret     nz
@@ -2037,7 +2172,7 @@ putchr_full:
                 ei
                 ret
 
-; Returns with interrupts off if the main ROM's character set (the low 4 bits
+; Returns if the main ROM's character set (the low 4 bits
 ; of $002B) is Japanese; else it returns to the caller's caller.
 ; Registers: F; HL if not Japanese
 japanese_only:
@@ -2056,7 +2191,6 @@ japanese_only:
                 pop     hl
                 ret     z
                 pop     hl
-                ei
                 ret
 
 ;-------------------------------------
@@ -2125,10 +2259,16 @@ inimlt:
                 ld      a,3
 chgmod:
                 cp      9
+                jr      c,chgmod_valid
                 ei
-                ret     nc
+                ret
+chgmod_valid:
                 ld      (SCRMOD),a
                 ld      e,a
+                ld      bc,(RG0SAV - 1) ; R#0 as in its copy before interrupts are
+                ld      c,0             ; let in: a line interrupt switched on
+                call    wrtvdp          ; past the copy would never end
+                ei
                 call    disscr
 
                 ld      hl,0
@@ -2242,6 +2382,14 @@ chgmod_regs:
                 or      a
                 call    nz,clrspr_tables
                 call    chgclr
+        IF VDP = V9958
+                call    kanji_on
+                ld      ix,$4010
+                jr      z,chgmod_normal
+                call    kanji_call      ; it becomes a bitmap
+                jr      chgmod_end
+chgmod_normal:
+        ENDIF
                 call    cls
                 ld      ix,$00C9        ; FNKSB: the function key line
                 call    call_main
@@ -2254,8 +2402,11 @@ chgmod_graphic:
                 push    af
                 call    c,chgmod_names
                 pop     af
+                push    af
                 call    nc,chgclr
-                call    cls_sub
+                call    cls             ; SCREEN 2-4: with all 8 bits of BAKCLR,
+                pop     af
+                call    c,chgclr        ; which CHGCLR cuts to 4
                 call    clrspr_tables
 chgmod_end:
                 call    enascr
@@ -2496,6 +2647,9 @@ setmode_next:
                 ld      b,16
                 otir
         IF VDP = V9958
+; Writes R#25 to R#27 from their copies. Interrupts have to be off.
+; Registers: A, BC, HL
+write_r25:
                 ld      a,25
                 call    scan_r17
                 ld      hl,RG25SAV
@@ -2569,6 +2723,8 @@ iniplt:
                 call    nsetwr
                 ld      bc,16
                 call    wrtvdp          ; set palette index
+                ld      a,15                    ; R#16's copy: the last colour
+                ld      (RG8SAV + 16 - 8),a
                 ld      b,32
                 ld      hl,palette_vram_init
 iniplt_loop:    ld      a,(hl)
@@ -2868,13 +3024,7 @@ sdfscr_colour:
                 ld      c,$24
                 call    redclk_byte
                 ld      b,a             ; B = the width
-sdfscr_clmlst:
-                sub     14              ; CLMLST: 14 less than the last multiple
-                jr      nc,sdfscr_clmlst ; of 14 in the width
-                cpl
-                add     a,b
-                sub     27
-                ld      (CLMLST),a
+                call    set_clmlst
                 ld      c,$23           ; bit 1: interlace, 0: SCREEN 1
                 call    redclk
                 ld      hl,RG8SAV + 9 - 8
@@ -2887,7 +3037,18 @@ sdfscr_mode:
                 ld      a,b
                 jr      c,sdfscr_screen1
                 ld      (LINL40),a
-                jp      initxt
+                ld      hl,RG0SAV
+                ld      a,(hl)
+                push    af
+                call    initxt
+                pop     af
+                cpl
+                ld      hl,RG0SAV
+                and     (hl)
+                and     4
+                ret     z
+                ei                      ; now 80 columns, and it was not before
+                ret
 sdfscr_screen1:
                 ld      (LINL32),a
                 jp      init32
@@ -2903,7 +3064,7 @@ setscr:
                 ld      c,$29
                 call    redclk
                 rra
-                call    c,dspfnk
+                call    c,dspfnk_main
                 ld      hl,setscr_text
 ; Prints the string at HL, up to a 0, or up to two spaces and then a new line.
 print_line:
@@ -2921,8 +3082,6 @@ print_line_chr:
 
 prompt_ok:      db      "Ok"
 prompt_crlf:    db      $0D,$0A,0
-setscr_text:
-                include "../derived/asm/version.asm"
 
 ; CHPUT in the main ROM. Registers: IX, IY
 chput_main:
@@ -3427,19 +3586,39 @@ blt_bdos:
                 pop     ix
                 ret
 
-; Fills the buffer from the file, or writes what is in it before HL
-; Output   : HL - the buffer
+; Fills the buffer from the file, up to its end: what is left of a file can be less
+; Output   : HL - the first byte
 ; Registers: AF
 blt_fill:
-                ld      hl,BLT_END
-                ld      a,$27                   ; random block read
-                jr      blt_buffer
-blt_flush:
-                ld      a,$26                   ; random block write
-blt_buffer:
                 push    de
                 push    bc
-                ld      c,a
+                ld      hl,BLT_END - BLT_BUF
+                ld      de,BLT_BUF
+                ld      c,$27                   ; random block read
+                call    blt_io
+                ld      b,h
+                ld      c,l
+                ld      hl,BLT_BUF - 1
+                add     hl,bc
+                ld      de,BLT_END - 1
+                ld      a,b
+                or      c
+                jr      z,blt_filled
+                lddr
+blt_filled:
+                ex      de,hl
+                inc     hl
+                pop     bc
+                pop     de
+                ret
+
+; Writes what is in the buffer before HL
+; Output   : HL - the buffer
+; Registers: AF
+blt_flush:
+                push    de
+                push    bc
+                ld      c,$26                   ; random block write
                 ld      de,BLT_BUF
                 or      a
                 sbc     hl,de
@@ -3527,6 +3706,8 @@ blt_open_ext:
                 ld      hl,BLT_FCB + 9
                 ld      b,3
                 call    blt_open_part
+                cp      ':'
+                jr      z,blt_open_bad          ; a device's name
                 cp      '.'
                 jr      nz,blt_open_call
                 inc     b
@@ -3559,6 +3740,8 @@ blt_open_part:
                 cp      '"'
                 ret     z
                 cp      '.'
+                ret     z
+                cp      ':'
                 ret     z
                 inc     b
                 dec     b
@@ -3720,8 +3903,12 @@ newpad_wait:
 ; Changes: all
 chgmdp:
                 call    chgmod
-                call    iniplt
-                ret
+        IF VDP = V9958
+                call    kanji_on
+                ld      ix,$401C        ; the registers only
+                jp      nz,kanji_call
+        ENDIF
+                jp      iniplt
 
 ;-------------------------------------
 ; $01BD KNJPRT
@@ -3912,6 +4099,34 @@ rtc_select:
                 and     15
                 out     (RTC_ADDR),a
                 ret
+
+; CLMLST: 14 less than the last multiple of 14 in the width
+; Input    : A = B - the width
+; Registers: AF
+set_clmlst:
+                sub     14
+                jr      nc,set_clmlst
+                cpl
+                add     a,b
+                sub     27
+                ld      (CLMLST),a
+                ret
+
+                include "basic_sub.asm"
+
+        IF TURBO_R = YES
+                include "pcm.asm"
+        ENDIF
+
+; C-BIOS's own entries, for its main ROM only
+                ds      SUB_MEMDEV - $
+                jp      mem_device
+                jp      mem_error_text
+        IF TURBO_R = YES
+                ds      SUB_PCMPLY - $
+                jp      pcmply
+                jp      pcmrec
+        ENDIF
 
 ; Empty space until end of page.
                 ds      $4000 - $

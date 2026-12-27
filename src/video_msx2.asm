@@ -80,7 +80,9 @@ clrspr:
 ;            FORCLR, and moves GRPACX on; CR moves to the next text line
 ; Input    : A - the character
 ; Registers: none
-; Remark   : A glyph pixel is drawn as SETC sets one, moving with RIGHTC,
+; Remark   : A 1 announces a graphic character: $40-$5F after it are
+;            glyphs $00-$1F.
+;            A glyph pixel is drawn as SETC sets one, moving with RIGHTC,
 ;            and down with TDOWNC after each line; it is a pixel where
 ;            MAPXYC takes pixels (SCREEN 2 and 4; on MSX2 also 0 and 1),
 ;            else a 4x4 block, and GRPACX then moves on by 32 instead of 8.
@@ -91,18 +93,22 @@ clrspr:
 ;            A control code leaves interrupts as they are. SCREEN 5-8: the
 ;            sub-ROM's GRPPRT.
 grpprt:
+                call    chknew
+                jr      nc,grpprt_sc5
                 push    af
                 push    hl
                 push    de
                 push    bc
+                call    cnvchr
+                jr      nc,grpprt_end   ; the 1 before a graphic character
+                jr      nz,grpprt_char  ; a graphic character
                 cp      $20
                 jr      nc,grpprt_char
                 cp      $0D
                 jr      nz,grpprt_end   ; other control codes do nothing
                 ld      hl,GRPACX
 ; CR, and a character past the right edge: a line feed to X 0, on the low
-; bytes of GRPACX and GRPACY only: Y goes on by the step, to 0 past 191 (not
-; in SCREEN 5-8).
+; bytes of GRPACX and GRPACY only: Y goes on by the step, to 0 past 191.
 grpprt_cr:
                 ld      (hl),0
                 inc     hl
@@ -112,8 +118,6 @@ grpprt_cr:
                 ld      (hl),a
                 cp      192
                 jr      c,grpprt_end
-                call    chknew
-                jr      nc,grpprt_end
                 ld      (hl),0
 grpprt_end:
                 pop     bc
@@ -123,8 +127,6 @@ grpprt_end:
                 ret
 
 grpprt_char:
-                call    chknew
-                jr      nc,grpprt_sc5
                 call    getpat          ; PATWRK = the glyph; RDSLT leaves
                 ei                      ; interrupts off
                 ld      a,(FORCLR)
@@ -168,10 +170,6 @@ grpprt_move:
                 jr      grpprt_end
 
 grpprt_sc5:
-                pop     bc
-                pop     de
-                pop     hl
-                pop     af
                 push    ix
                 ld      ix,$0089
                 jp      subrom
@@ -195,58 +193,9 @@ grpprt_step:
 
 init_vdp:
                 in      a,(VDP_STAT)    ; reset latch
-
-                ld      bc,$0000        ; R#0
-                call    wrtvdp
-                ld      bc,$E001        ; R#1
-                call    wrtvdp
-                ld      bc,$0002        ; R#2
-                call    wrtvdp
-                ld      bc,$8003        ; R#3
-                call    wrtvdp
-                ld      bc,$0104        ; R#4
-                call    wrtvdp
-                ld      bc,$0808        ; R#8
-                call    wrtvdp
-
-                ld      a,1
-                ld      (CSRY),a
-                ld      (CSRX),a
-                call    cls
-
-                ld      a ,$00
-                ld      hl,$0800
-                ld      bc,$0800
-                call    filvrm
-
-                ; for screen 1 color table
-                ld      a ,$F5
-                ld      hl,$2000
-                ld      bc,$0020
-                call    filvrm
-
-; PatGenTbl
-;        76543210 76543210
-;        00000100 00000000
-;             04h      00h
-
-                ld      bc,$F507        ; R#7
-                call    wrtvdp
-
-                ld      hl,B_Font
-                ld      de,$0800
-                ld      bc,$0800
-                call    ldirvm
-
-                ; Write colour burst settings.
-                ld      bc,$0014        ; B = $00, C = 20
-                call    wrtvdp          ; VDP R#20
-                ld      bc,$3B15        ; B = $3B, C = 21
-                call    wrtvdp          ; VDP R#21
-                ld      bc,$0516        ; B = $05, C = 22
-                call    wrtvdp          ; VDP R#22
-
-                ret
+                ld      hl,$053B        ; the colour burst: R#21 = $3B, R#22 = 5 (R#20 = 0)
+                ld      (RG8SAV + 21 - 8),hl
+                jp      init32          ; writes R#0 to R#23 from their copies
 
 ;--------------------------------
 ; $00C3 CLS
@@ -255,19 +204,15 @@ init_vdp:
 ;          Z set: the main ROM's CLS does nothing with Z clear; the sub
 ;          ROM's CLS ignores the Z flag.
 ; Changes: AF, BC, DE
-; In SCREEN 0 and 1 the main ROM's CLS draws the function key line again
-; when it is on.
+; The sub-ROM's CLS draws the function key line again when it is on.
 cls_z:
                 ret     nz
 cls:
                 push    hl
                 push    ix
-                ld      ix,$0115        ; CLS in the sub-ROM
+                ld      ix,$0115        ; CLS in the sub-ROM, with the function key line
                 call    extrom
                 pop     ix
-                ld      a,(SCRMOD)
-                cp      2
-                call    c,fnksb         ; SCREEN 0, 1: the function key line
                 pop     hl
                 ret
 
@@ -542,7 +487,7 @@ storec:
 ; $011A SETATR
 ; Function : Sets the colour for SETC and NSETCX (ATRBYT)
 ; Input    : A  - the colour, 0-15
-;                 SCREEN 8: 0-255
+;                 SCREEN 8: 0-255, in SCREEN 10 too, unlike the sub-ROM's
 ;                 SCREEN 6: 0-31; 0-15 become their 2-bit colour in both
 ;                 halves of the nibble, (A AND 3) * 5, 16-31 become A AND 15
 ; Output   : C set if the colour is out of range; ATRBYT then stays
@@ -554,7 +499,6 @@ setatr:
                 jr      z,setatr_sc6
                 cp      8
                 jr      z,setatr_sc8
-setatr_16:
                 pop     af
                 cp      16
                 ccf
@@ -563,10 +507,6 @@ setatr_set:
                 ld      (ATRBYT),a
                 ret
 setatr_sc8:
-        IF VDP = V9958
-                call    yae_check
-                jr      z,setatr_16     ; SCREEN 10 has 16 colours
-        ENDIF
                 pop     af
                 and     a
                 jr      setatr_set
@@ -787,14 +727,17 @@ gc_cell:
 nsetcx:
                 call    gc_mode
                 jr      nz,nsetcx_px
-                ; Per byte: C = its pixels from the row's start rightward, B =
-                ; the same shifted right once per pixel counted off DE; then
-                ; C - B are the pixels in the row (B = 0: all of C).
                 ex      de,hl           ; DE = the count
                 call    fetchc          ; HL = the byte's address
                 add     a,a
                 dec     a               ; the cursor's bit and all right of it
-nsetcx_byte:
+                cp      $FF
+                jr      z,nsetcx_whole
+                ; A byte with only some of its pixels in the row. C = its
+                ; pixels from the row's start rightward, B = the same shifted
+                ; right once per pixel counted off DE; then C - B are the
+                ; pixels in the row (B = 0: all of C).
+nsetcx_part:
                 ld      c,a
                 ld      b,a
 nsetcx_count:
@@ -809,10 +752,21 @@ nsetcx_mask:
                 sub     b               ; A = the byte's pixels in the row
                 inc     b
                 ret     z               ; none left at a byte's left edge: done
-                inc     a
-                jr      nz,nsetcx_setc  ; not all 8
-                ; All 8: make the colour byte ATRBYT; then ATRBYT is its
-                ; background, and SETC with mask $FF clears the pattern byte.
+                call    setc_hl
+nsetcx_next:
+                ld      bc,8
+                add     hl,bc           ; the next byte
+nsetcx_whole:
+                ld      a,e
+                sub     8
+                ld      c,a
+                ld      a,d
+                sbc     a,0
+                jr      c,nsetcx_last   ; less than 8 left
+                ld      d,a
+                ld      e,c
+                ; All 8: ATRBYT the colour byte, so the background, and the
+                ; pattern byte 0.
                 push    hl
                 ld      a,h
                 xor     $20
@@ -821,13 +775,11 @@ nsetcx_mask:
                 call    wrtvrm
                 pop     hl
                 xor     a
-nsetcx_setc:
-                dec     a
-                call    setc_hl
-                ld      bc,8
-                add     hl,bc           ; the next byte
+                call    wrtvrm
+                jr      nsetcx_next
+nsetcx_last:
                 ld      a,$FF
-                jr      nsetcx_byte
+                jr      nsetcx_part
 
 ; Other modes: a pixel at a time; only L counts, 0 as 256.
 nsetcx_px:
@@ -878,6 +830,7 @@ pntini_atrbyt:
 ;                 the run, or the row's last pixel
 ;            CSAVEA, CSAVEM - the run's first pixel
 ;            FILNAM+1 - the run's length, for SCANL
+;            C  - not 0 when a pixel of the run did not have the colour ATRBYT
 ; Registers: AF, BC, DE, HL
 ; Remark   : The run is painted as NSETCX sets pixels. Nothing is painted or
 ;            saved when the skip ends the call. Interrupts are on afterwards.
@@ -886,6 +839,7 @@ scanr:
                 call    gc_sub
                 ld      a,$C1
                 ld      hl,0
+                ld      c,l
 scanr_skip:
                 call    scan_border
                 jr      nz,scanr_run
@@ -918,6 +872,7 @@ scanr_paint:
                 dec     b
                 jr      z,scanr_end
                 ex      de,hl           ; DE = the run's length
+                push    bc
                 push    hl
                 push    de
                 call    fetchc
@@ -933,17 +888,27 @@ scanr_paint:
                 call    storec
                 pop     hl
                 pop     de
+                pop     bc
 scanr_end:
                 ei
                 ret
 
-; Output   : Z if the pixel at the graphics cursor has the border colour
+; Output   : Z if the pixel at the graphics cursor has the border colour;
+;            C not 0 if it has neither that one nor ATRBYT, else as it was
 ; Registers: AF, C
 scan_border:
+                push    hl
                 call    readc
+                ld      hl,BRDATR
+                cp      (hl)
+                jr      z,scan_pop
+                ld      hl,ATRBYT
+                sub     (hl)
+                or      c
                 ld      c,a
-                ld      a,(BRDATR)
-                cp      c
+                or      h               ; NZ
+scan_pop:
+                pop     hl
                 ret
 
 ; Output   : C if the graphics cursor is on its row's last pixel (X 255), as
@@ -964,6 +929,7 @@ scan_last:
 ;            (BRDATR) or the row's start, and paints them in ATRBYT
 ; Output   : HL - the number of pixels counted
 ;            CLOC, CMASK - the leftmost pixel counted, or the start
+;            C  - not 0 when a pixel counted did not have the colour ATRBYT
 ; Registers: AF, BC, DE, HL
 ; Remark   : Paints HL + K pixels, as NSETCX sets them, with K the run length
 ;            of the last SCANR (FILNAM+1), so that one painted run reaches from
@@ -973,6 +939,7 @@ scanl:
                 call    gc_sub
                 ld      a,$C5
                 ld      de,0
+                ld      c,e
 scanl_count:
                 call    leftc
                 call    scan_last       ; stepped off the row's start onto
@@ -983,11 +950,13 @@ scanl_count:
                 jr      scanl_count
 scanl_back:
                 call    rightc
+                push    bc
                 push    de
                 ld      hl,(FILNAM+1)
                 add     hl,de           ; HL + K pixels
                 call    nsetcx          ; the cursor stays
                 pop     hl
+                pop     bc
                 ei
                 ret
 

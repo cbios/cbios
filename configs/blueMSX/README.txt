@@ -23,11 +23,11 @@ Installation instructions:
    the "MSX2 - C-BIOS - BR" directory.
 9. Copy "cbios_main_msx2_eu.rom", "cbios_logo_msx2.rom" and "cbios_sub_msx2.rom" into
    the "MSX2 - C-BIOS - EU" directory.
-10. Copy "cbios_main_msx2+.rom", "cbios_logo_msx2+.rom", "cbios_sub_msx2+.rom" and
-   "cbios_music.rom" into the "MSX2+ - C-BIOS" directory.
-11. Copy "cbios_main_msx2+_jp.rom", "cbios_logo_msx2+.rom", "cbios_sub_msx2+.rom" and
-    "cbios_music.rom" into the "MSX2+ - C-BIOS - JP" directory.
-12. Copy "cbios_main_msx2+_br.rom", "cbios_logo_msx2+.rom", "cbios_sub_msx2+.rom" and
-    "cbios_music.rom" into the "MSX2+ - C-BIOS - BR" directory.
-13. Copy "cbios_main_msx2+_eu.rom", "cbios_logo_msx2+.rom", "cbios_sub_msx2+.rom" and
-    "cbios_music.rom" into the "MSX2+ - C-BIOS - EU" directory.
+10. Copy "cbios_main_msx2+.rom", "cbios_logo_msx2+.rom", "cbios_sub_msx2+.rom",
+   "cbios_music.rom" and "cbios_kanji_driver.rom" into the "MSX2+ - C-BIOS" directory.
+11. Copy "cbios_main_msx2+_jp.rom", "cbios_logo_msx2+.rom", "cbios_sub_msx2+.rom",
+    "cbios_music.rom" and "cbios_kanji_driver.rom" into the "MSX2+ - C-BIOS - JP" directory.
+12. Copy "cbios_main_msx2+_br.rom", "cbios_logo_msx2+.rom", "cbios_sub_msx2+.rom",
+    "cbios_music.rom" and "cbios_kanji_driver.rom" into the "MSX2+ - C-BIOS - BR" directory.
+13. Copy "cbios_main_msx2+_eu.rom", "cbios_logo_msx2+.rom", "cbios_sub_msx2+.rom",
+    "cbios_music.rom" and "cbios_kanji_driver.rom" into the "MSX2+ - C-BIOS - EU" directory.

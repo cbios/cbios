@@ -1,10 +1,13 @@
-The characters in kanji16.bin
-=============================
+The characters in kanji16.bin and kanji8.bin
+============================================
 
 They are the 16-dot Gothic face of the Shinonome font family 0.9.11, designed by Yasuyuki Furukawa and maintained by
 /efont/, the Electronic Font Open Laboratory (http://openlab.jp/efont/). Two changes: the symbols Shinonome had taken from
 X11's jiskan16 font are left out (jiskan16 is used "by permission" and is not public domain), and the kana WI is from
 Shinonome's Mincho face. The symbols left out are drawn by tools/kanji_font.py and are zerobas's own (BSD-2-Clause).
+
+kanji8.bin has the letters of 8x16 dots for the kanji text mode: Shinonome's file shnm8x16r.bdf, without changes. Three
+characters it does not have, $80, $FD and $FE, are drawn by tools/kanji_font.py and are zerobas's own.
 
 Shinonome's licence, as it stands in the archive shinonome-0.9.11p1.tar.bz2
 (SHA-256 95663c95c92ba5765f63ccbdf033eb93b707be01812a989c548db943479c838f):

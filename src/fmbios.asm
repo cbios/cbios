@@ -33,7 +33,7 @@
 
                 db      "AB"
                 dw      0               ; init
-                dw      0               ; statement
+                dw      call_statement
                 dw      0               ; device
                 dw      0               ; basic text
                 dw      0,0,0
@@ -48,6 +48,7 @@
         ENDIF
 
                 include "systemvars.asm"
+                include "hooks.asm"
 
 OPLL_REG:       equ     $7C
 OPLL_DATA:      equ     $7D
@@ -808,7 +809,7 @@ opl_wait_lp:
 ; The voices, as the chip's registers 0 to 7 have them.
 voices:
                 db      $11,$11,$5B,$04,$F2,$F3,$33,$35 ;  0 piano
-                db      $13,$11,$5E,$05,$F3,$F3,$33,$35 ;  1 piano, brighter
+                db      $11,$10,$5E,$05,$F3,$F3,$33,$35 ;  1 piano, brighter
                 db      $61,$61,$1C,$0E,$82,$71,$25,$16 ;  2 violin
                 db      $61,$61,$26,$02,$93,$82,$24,$17 ;  3 flute
                 db      $22,$61,$1E,$00,$B2,$91,$15,$17 ;  4 clarinet
@@ -818,45 +819,45 @@ voices:
                 db      $17,$11,$18,$00,$F9,$F7,$46,$46 ;  8 xylophone
                 db      $24,$22,$1E,$02,$F0,$E0,$08,$08 ;  9 organ
                 db      $13,$11,$58,$05,$F5,$E4,$33,$35 ; 10 guitar
-                db      $15,$11,$5A,$04,$F6,$F4,$33,$34 ; 11 dulcimer
+                db      $1F,$13,$5A,$04,$F6,$F4,$33,$34 ; 11 dulcimer
                 db      $1E,$11,$62,$01,$F6,$F3,$34,$25 ; 12 electric piano
-                db      $14,$11,$14,$0D,$F4,$F4,$23,$36 ; 13 clavichord
+                db      $1C,$13,$14,$0D,$F4,$F4,$23,$36 ; 13 clavichord
                 db      $13,$11,$10,$1C,$F3,$F4,$23,$36 ; 14 harpsichord
-                db      $16,$12,$12,$1B,$F3,$F4,$23,$36 ; 15 harpsichord, thin
+                db      $13,$11,$12,$1B,$F3,$F4,$23,$36 ; 15 harpsichord, thin
                 db      $84,$81,$28,$00,$F5,$F3,$33,$24 ; 16 vibraphone
                 db      $12,$11,$16,$0E,$F6,$F5,$34,$34 ; 17 koto
                 db      $00,$00,$0E,$03,$F7,$E6,$35,$46 ; 18 big drum
                 db      $60,$E0,$0A,$17,$80,$90,$04,$06 ; 19 engine
                 db      $E5,$E2,$1C,$02,$60,$70,$04,$05 ; 20 saucer
-                db      $07,$02,$1C,$00,$F3,$E3,$23,$33 ; 21 synth bell
-                db      $09,$03,$1E,$00,$F2,$F3,$22,$32 ; 22 chime
+                db      $03,$01,$1C,$00,$F3,$E3,$23,$33 ; 21 synth bell
+                db      $03,$01,$1E,$00,$F2,$F3,$22,$32 ; 22 chime
                 db      $01,$01,$12,$06,$F5,$F4,$34,$26 ; 23 synth bass
                 db      $21,$61,$12,$1D,$C3,$C2,$24,$16 ; 24 synthesizer
                 db      $02,$01,$10,$05,$F8,$F7,$46,$46 ; 25 synth percussion
                 db      $01,$01,$0C,$17,$F9,$F8,$37,$47 ; 26 synth rhythm
-                db      $01,$00,$14,$04,$F7,$F6,$36,$46 ; 27 tuned drum
+                db      $0C,$06,$14,$04,$F7,$F6,$36,$46 ; 27 tuned drum
                 db      $15,$13,$0E,$03,$F6,$F8,$27,$47 ; 28 cowbell
                 db      $0F,$0C,$00,$17,$F9,$FB,$19,$59 ; 29 closed hi-hat
                 db      $0B,$01,$00,$07,$F6,$F8,$18,$48 ; 30 snare drum
                 db      $00,$00,$08,$05,$F8,$F7,$27,$37 ; 31 bass drum
                 db      $11,$11,$64,$03,$E2,$D3,$33,$35 ; 32 piano, soft
                 db      $17,$11,$64,$03,$F5,$F3,$34,$25 ; 33 electric piano 2
-                db      $17,$12,$5C,$03,$F5,$F4,$33,$34 ; 34 dulcimer 2
+                db      $1A,$13,$5C,$03,$F5,$F4,$33,$34 ; 34 dulcimer 2
                 db      $21,$21,$14,$06,$72,$81,$15,$17 ; 35 brass
-                db      $62,$61,$2A,$01,$82,$71,$24,$17 ; 36 flute, low
-                db      $15,$11,$16,$1C,$F5,$F4,$23,$36 ; 37 clavichord 2
-                db      $12,$12,$12,$0E,$F4,$F4,$23,$36 ; 38 clavichord 3
-                db      $14,$11,$1A,$15,$F6,$F5,$34,$34 ; 39 koto 2
-                db      $21,$22,$1A,$0A,$C0,$B0,$07,$05 ; 40 pipe organ 2
-                db      $11,$11,$22,$04,$F3,$E3,$24,$25 ; 41 tine piano, left
-                db      $1E,$11,$28,$00,$F7,$E3,$34,$25 ; 42 tine piano, right
-                db      $61,$61,$18,$15,$62,$61,$14,$05 ; 43 orchestra, left
+                db      $61,$60,$2A,$01,$82,$71,$24,$17 ; 36 flute, low
+                db      $12,$10,$16,$1C,$F5,$F4,$23,$36 ; 37 clavichord 2
+                db      $10,$10,$12,$0E,$F4,$F4,$23,$36 ; 38 clavichord 3
+                db      $1C,$13,$1A,$15,$F6,$F5,$34,$34 ; 39 koto 2
+                db      $20,$21,$1A,$0A,$C0,$B0,$07,$05 ; 40 pipe organ 2
+                db      $13,$13,$22,$04,$F3,$E3,$24,$25 ; 41 tine piano, left
+                db      $1F,$13,$28,$00,$F7,$E3,$34,$25 ; 42 tine piano, right
+                db      $60,$60,$18,$15,$62,$61,$14,$05 ; 43 orchestra, left
                 db      $E2,$61,$1C,$05,$62,$61,$14,$05 ; 44 orchestra, right
-                db      $61,$61,$14,$1E,$91,$81,$15,$16 ; 45 synth violin
-                db      $22,$21,$18,$0C,$E0,$D0,$08,$08 ; 46 synth organ
-                db      $21,$61,$10,$17,$A3,$A2,$25,$17 ; 47 synth brass
+                db      $60,$60,$14,$1E,$91,$81,$15,$16 ; 45 synth violin
+                db      $24,$22,$18,$0C,$E0,$D0,$08,$08 ; 46 synth organ
+                db      $22,$62,$10,$17,$A3,$A2,$25,$17 ; 47 synth brass
                 db      $21,$20,$1E,$04,$92,$81,$15,$16 ; 48 tube
-                db      $13,$11,$12,$1E,$F7,$F6,$34,$45 ; 49 shamisen
+                db      $19,$13,$12,$1E,$F7,$F6,$34,$45 ; 49 shamisen
                 db      $A6,$E2,$20,$01,$92,$82,$23,$23 ; 50 magic
                 db      $21,$21,$0C,$07,$54,$91,$34,$16 ; 51 wah
                 db      $60,$E1,$1A,$05,$71,$71,$14,$14 ; 52 wandering
@@ -871,5 +872,45 @@ voices:
                 db      $CE,$87,$22,$00,$F3,$F3,$32,$32 ; 61 star 2
                 db      $E1,$60,$04,$1F,$90,$A0,$05,$06 ; 62 engine 2
                 db      $00,$00,$3F,$00,$00,$00,$FF,$FF ; 63 silence
+
+                include "romcall.asm"
+                include "fmbasic.asm"
+        IF TURBO_R = YES
+                include "pcmcall.asm"
+        ENDIF
+
+; The CALL statements, for call_statement.
+call_names:
+                db      "MUSIC",0
+                dw      fm_music
+                db      "VOICE",0
+                dw      fm_voice
+                db      "VOICE COPY",0
+                dw      fm_voice_copy
+                db      "VOICECOPY",0
+                dw      fm_voice_copy
+                db      "PITCH",0
+                dw      fm_pitch
+                db      "TEMPER",0
+                dw      fm_temper
+                db      "TRANSPOSE",0
+                dw      fm_transpose
+                db      "BGM",0
+                dw      fm_bgm
+                db      "STOPM",0
+                dw      fm_stopm
+                db      "PLAY",0
+                dw      fm_playing
+                db      "AUDREG",0
+                dw      fm_audreg
+        IF TURBO_R = YES
+                db      "PAUSE",0
+                dw      pcm_pause
+                db      "PCMPLAY",0
+                dw      pcm_play
+                db      "PCMREC",0
+                dw      pcm_rec
+        ENDIF
+                db      0
 
                 ds      $8000 - $,$FF

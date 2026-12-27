@@ -6,7 +6,7 @@
     <manufacturer>C-BIOS</manufacturer>
     <code>MSX turbo R JP</code>
     <release_year>2026</release_year>
-    <description>An MSX turbo R machine with a disk drive, using C-BIOS, with MSX-MUSIC, MSX-MIDI, a Japanese keyboard layout and 60Hz interrupt frequency.</description>
+    <description>An MSX turbo R machine with a disk drive and MSX-DOS 2, using C-BIOS, with MSX-MUSIC, MSX-MIDI, a Japanese keyboard layout and 60Hz interrupt frequency.</description>
     <type>MSXturboR</type>
     <region>jp</region>
   </info>
@@ -78,6 +78,7 @@
         <PanasonicRAM id="Main RAM">
           <mem base="0x0000" size="0x10000"/>
           <size>512</size>
+          <initialContent encoding="hex">FF00FF0000FF00FF</initialContent>
         </PanasonicRAM>
       </secondary>
 
@@ -90,9 +91,28 @@
             <lastblock>57</lastblock>
           </rom>
         </ROM>
+        <ROM id="C-BIOS Kanji Driver">
+          <mem base="0x4000" size="0x8000"/>
+          <mappertype>DRAM</mappertype>
+          <rom>
+            <firstblock>58</firstblock>
+            <lastblock>61</lastblock>
+          </rom>
+        </ROM>
       </secondary>
 
       <secondary slot="2">
+        <ROM id="C-BIOS MSX-DOS 2">
+          <mem base="0x4000" size="0x4000"/>
+          <rom>
+            <!--sha1:cbios_dos2.rom-->
+            <filename>cbios_dos2.rom</filename>
+          </rom>
+          <mappertype>MSXDOS2</mappertype>
+        </ROM>
+      </secondary>
+
+      <secondary slot="3">
         <WD2793 id="C-BIOS Disk">
           <mem base="0x4000" size="0x8000"/>
           <connectionstyle>National</connectionstyle>
@@ -103,8 +123,6 @@
           </rom>
         </WD2793>
       </secondary>
-
-      <secondary slot="3"/>
 
     </primary>
 

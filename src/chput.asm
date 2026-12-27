@@ -34,7 +34,10 @@ chput:
                 push    de
                 push    bc
                 push    af
+        IF DEFINED KANJI_SCREEN
+        ELSE
                 call    H_CHPU                  ; call hook
+        ENDIF
                 ld      a,(SCRMOD)              ; this only works in
                 cp      2                       ; screen modes 0 and 1
                 jr      nc,chput_exit
@@ -57,9 +60,14 @@ chput_exit:
 
 ; -- decode character in A
 chput_decode_char:                              
+        IF DEFINED KANJI_SCREEN
+                call    kt_second               ; the second byte of a kanji?
+                ret     z
+        ELSE
                 call    cnvchr                  ; Graphic character?
                 ret     nc                      ; NC  -> graphic extension hdr
                 jr      nz,chput_putchar        ; C,NZ -> graphic character
+        ENDIF
                 push    af                      ; (C,Z -> normal char)
                 ld      a,(ESCCNT)              ; ESC sequence?
                 or      a
@@ -72,9 +80,15 @@ chput_decode_char:
         
 ; -- print a normal character and move cursor to next position
 chput_putchar:
+        IF DEFINED KANJI_SCREEN
+                call    kt_first                ; the first byte of a kanji waits
+                ret     z
+                call    kt_cell
+        ELSE
                 call    curs2hl                 ; output character to screen
                 call    wrtvrm
-                
+        ENDIF
+chput_advance:
                 ld      hl,(CSRY)               ; h = (CSRX), l = (CSRY)
                 ld      a,(LINLEN)
                 inc     h
@@ -114,6 +128,9 @@ chput_ctrl_tab:
 chput_ctrl_lf:
                 call    chput_esc_b
                 ret     nc                      ; moved down a row
+        IF DEFINED KANJI_SCREEN
+                jp      kt_scroll               ; on the bottom row
+        ENDIF
                 ld      hl,(CSRY)               ; on the bottom row: scroll
                 push    hl
                 call    chput_ctrl_home
@@ -333,10 +350,18 @@ chput_esc_k:
                 ld      (hl),$AF                ; a blanked row: not linked
 ; Blanks the cursor's row from the cursor to the end of the line; HL = the
 ; cursor's VRAM address. Also the function key line's span (fnk_span).
+        IF DEFINED KANJI_SCREEN
+                jp      kt_blank
+        ELSE
 chput_esc_k_fill:
         IF VDP != TMS99X8
                 call    chput_esc_k_area
+        IF MODEL_MSX != MODEL_SUBROM
+                push    af
+                jp      filvrm_low              ; the first 16K in any mode
+        ELSE
                 jp      filvrm
+        ENDIF
 chput_esc_k_area:
         ENDIF
                 ld      a,(LINLEN)
@@ -354,6 +379,7 @@ chput_esc_k_count:
                 jp      filvrm
         ELSE
                 jp      curs2hl
+        ENDIF
         ENDIF
                 
 ; -- Insert line
@@ -471,6 +497,9 @@ dspfnk_scroll:
                 jr      chput_esc_m_rows
         ENDIF
 
+        IF DEFINED KANJI_SCREEN
+chput_copy_line: equ    kt_copy_line
+        ELSE
 ; -- Copy line: from HL to DE
 chput_copy_line:
                 push    af
@@ -515,12 +544,18 @@ chput_copy_line_copy:
                 add     hl,bc
                 ret
 
+        ENDIF
+
 ; -- Erase: move left as BS does, then blank the cell the cursor is on
 chput_erase:
                 call    chput_ctrl_left         ; Z: the cursor did not move
                 ret     z
                 ld      a,32
+        IF DEFINED KANJI_SCREEN
+                jp      kt_cell
+        ELSE
                 jr      chput_write_cursor
+        ENDIF
 
 ; -- disable cursor
 chput_remove_cursor:
@@ -528,6 +563,10 @@ chput_remove_cursor:
                 cp      1
                 ret     nz
 chput_undraw_cursor:
+        IF DEFINED KANJI_SCREEN
+                jp      kt_undraw_cursor
+        ELSE
+                call    H_ERAC
                 ld      a,(SCRMOD)              ; Are we in text mode?
                 cp      2
                 ret     nc
@@ -536,6 +575,7 @@ chput_undraw_cursor:
 chput_write_cursor:
                 call    curs2hl                 ; and drop it at the
                 jp      wrtvrm
+        ENDIF
 
 ; -- enable cursor
 chput_restore_cursor:
@@ -543,6 +583,10 @@ chput_restore_cursor:
                 cp      1
                 ret     nz
 chput_draw_cursor:
+        IF DEFINED KANJI_SCREEN
+                jp      kt_draw_cursor
+        ELSE
+                call    H_DSPC
                 ld      a,(SCRMOD)
                 cp      2
                 ret     nc
@@ -605,6 +649,7 @@ chput_restore_cursor_invert:
                 call    curs2hl                 ; place char 255 at cursor pos
                 ld      a,255
                 jp      wrtvrm
+        ENDIF
 
 ; -- Control character search table
 chput_ctrl_table:

@@ -1,105 +1,35 @@
 ; Copyright (c) 2026 Joost Yervante Damad
 ; SPDX-License-Identifier: BSD-2-Clause
 
-; GENERATED FILE -- do not hand-edit. Produced by
-; tools/gen_resident_abi.py from build/basic-reloc.sym (Makefile rule);
-; regenerated on every build so a page-0-low shift can never leave this
-; disk ROM calling stale addresses. docs/spec-basic-subrom-mathpack.md §4.
+; GENERATED FILE -- do not hand-edit. Produced by tools/gen_resident_abi.py
+; from build/basic-reloc.sym (Makefile rule) on every build: BASIC's RAM cells
+; and constants that the disk ROM uses.
 ;
 ; Clean-room: every value below is an address inside THIS project's own
-; main ROM, read out of our own build's symbol file. Nothing here is derived
+; work area, read out of our own build's symbol file. Nothing here is derived
 ; from a disassembly or byte-copy of any reference ROM.
 
-zb_frcsng equ 02FB2H
-pu_deref_body equ 02C2AH
-subrom_call equ 03C7FH
-ZB_HOST equ 0FD09H   ; (2 B) ZB_HOST_SIG while zerobas BASIC hosts the disk ROM: slot 0's own SLTWRK
-ZB_HOST_SIG equ 0425AH   ; NOT-A-CELL: "ZB", little-endian
-ENDFLAG equ 0F6FFH   ; 1 = END/STOP reached, stop the run (1 B)
+ZB_HOST equ 0FD0AH   ; ZB_HOST_SIG while zerobas BASIC hosts the disk ROM, written at the start before the cartridge scan (1 B)
+ZB_HOST_SIG equ 00042H   ; NOT-A-CELL: "B"
 ONEFLG equ 0F6BBH   ; 1 B: $FF = currently inside a handler (no RESUME
-STRSCR equ 0F55EH   ; = BUF ($F55E): [len][bytes:STRMAX] staging (256 B)
-FN_RESUME equ 0F6BCH   ; cursor past a filename expr (2 B) -- the reference's TEMP2
 DISK_FCB_NAME equ 0EF9CH   ; DISK-ONLY: +1..+11: 8.3 name field (11 bytes)
-FILES_HASPAT equ 0F09DH   ; DISK-ONLY: FILES: 1 = a filespec pattern is in DISK_FCB_NAME (1)
-FILES_HIT equ 0F09DH   ; DISK-ONLY: FILES: 0 none matched / 1 some / 2 a disk error; the
+FILES_HIT equ 0F09DH   ; DISK-ONLY: FILES: 0 none matched / 1 some / 2 a disk error (1)
 FILES_OP equ 0EFEBH   ; DISK-ONLY: FILES: DISKOP_SEL_FILES / DISKOP_SEL_LFILES, from hkf_run to the end (1)
 FAC equ 0F7F6H   ; float accumulator = DAC: value bytes as tokenised (8)
 FACTYP equ 0F663H   ; 2=int / 4=single / 8=double (1)
 FSECTOR_BUF equ 0ED95H   ; DISK-ONLY: file data / read sector buffer ($ED95..$EF94; the CF-3300's)
 FWBUF equ 0EB95H   ; DISK-ONLY: FAT/dir metadata sector buffer ($EB95..$ED94; the CF-3300's)
-STRPTR equ 0FD0EH   ; pointer to the [len][bytes] descriptor (2 bytes)
-DISKOP_ERR equ 0FC9AH   ; tenant -> main: ERR code of the last DSKIO failure, 0 = none (1)
-CLPTR equ 0F6EDH   ; CLOAD/LOAD: store cursor into the program area (2)
-CLINK equ 0F6EFH   ; CLOAD/LOAD: saved link word of the current line
-TXTBASE equ 08001H   ; text base (oracle: TXTTAB value after boot)
+DISKOP_ERR equ 0FC9AH   ; DISK-ONLY: ERR code of the last DSKIO failure, 0 = none (1)
 TXTTAB equ 0F676H   ; sysvar: pointer to the BASIC text base
-TXTMAX equ 0E595H   ; NOT-A-CELL: the text ceiling (= the workspace floor)
 TXTMAX_NODISK equ 0F380H   ; NOT-A-CELL: the diskless build's text ceiling
-DSV_PTR equ 0EFE6H   ; DISK-ONLY: SAVE: current source byte pointer (2)
-DSV_END equ 0EFE8H   ; DISK-ONLY: SAVE/BSAVE: last source byte addr, inclusive (2)
 DISKSLOT_OK equ 0FB21H   ; nonzero = DISKSLOT valid (1 B; the disk ROM's drive count once INIT ran)
-CURPTR equ 0F7BCH   ; current load pointer (2 bytes) -- SWPTMP+0
-EXECPTR equ 0F7C0H   ; execution address   (2 bytes) -- SWPTMP+4
-VRAM_FLAG equ 0F664H   ; 1 = ",S" VRAM save/load (1) -- published DORES, idle
-ENDPTR equ 0F7BEH   ; final load address  (2 bytes) -- SWPTMP+2
-BL_OFS equ 0F69FH   ; 2 B: main -> tenant, BLOAD's offset (0 = none) -- the reference's TEMP8
 COPY_SRC equ 0EFD6H   ; DISK-ONLY: the source's 11-byte 8.3 name field
 LPTPOS equ 0F415H   ; printer head column, 0-based (1)
-FCH_ACTIVE equ 0F733H   ; channel live in the engine globals, 0 = none (1)
-FCH_MODES equ 0F71CH   ; 16 B ($F71C..$F72B)
-FCH_CEIL equ 0000FH   ; the reference's MEASURED ceiling (exactly 15)
-LPT_MODE equ 00005H   ; FCH_MODES value: channel open to the LPT: printer device
-DOUT_MODE equ 00003H   ; FCH_MODES value: disk OUTPUT through disk.rom's FCB
-FCH_RECMAX equ 00100H   ; the largest record (the OPEN LEN= domain is 1..256)
-DOUT_FLG equ 00027H   ; 265 B block, +39 flags (DOUT_RFULL / DOUT_DEAD)
-DOUT_RFULL equ 00000H   ; bit: the record is full and not yet written
-DOUT_DEAD equ 00001H   ; bit: a CLOSE failed; the next CLOSE frees it
 FCH_RECLENS equ 0EFA7H   ; DISK-ONLY: 32 B ($EFA7..$EFC6)
 GP_RECNO equ 0EFCBH   ; DISK-ONLY: 4 B ($EFCB..$EFCE): GET / PUT's record number,
-GP_SEC equ 0F07BH   ; DISK-ONLY: file logical-sector index of the record (2)
-GP_WITHIN equ 0F07DH   ; DISK-ONLY: byte offset of the record within its sector (0/256, 2) (2 B)
-GP_CLUS equ 0F07FH   ; DISK-ONLY: current cluster during the chain walk (2)
-GP_CLIDX equ 0F081H   ; DISK-ONLY: cluster steps still to walk (2)
-GP_SECINCL equ 0F083H   ; DISK-ONLY: sector index within the final cluster (1)
-GP_PHYS equ 0F084H   ; DISK-ONLY: resolved absolute physical sector (2)
 GP_FLAGS equ 0F088H   ; DISK-ONLY: bit0 = extend (PUT allocates; GET does not) (1)
 GP_RECLEN equ 0F09AH   ; DISK-ONLY: active channel's record length (word), loaded per calc
-GP_SRC equ 0EFC7H   ; DISK-ONLY: pass cursor into FSECTOR_BUF (2)
-GP_LEFT equ 0EFC9H   ; DISK-ONLY: record bytes still to move (2 B)
-FCH_RDMODE equ 0F6A6H   ; current read: 0=INPUT# (stop at ','/CR), 1=LINE (1)
-STRMAX equ 000FFH   ; string heap
 LRSET_JUST equ 0EFD1H   ; DISK-ONLY: LSET/RSET: the verb's token, bit 0 = right-justify (1)
-MIDS_DEST equ 0F65EH   ; MID$ statement: the target descriptor's address (2 B)
-EQ_TOKEN equ 000EFH   ; '='
 FLD_CUROFF equ 0EFCFH   ; DISK-ONLY: FIELD: the next field's first byte, in the channel's record at block+9 (2)
 FLD_END equ 0F019H   ; DISK-ONLY: FIELD: the end of the channel's record, block+9+reclen -- ERR 50's bound (2)
-RVDESC equ 0F698H   ; [len:1][ptr:2] scratch descriptor (3 B)
 LINEBUF equ 0F55EH   ; ASCII input line = the reference's BUF (LINEMAX B) (1 B)
-SUBROM_ENTRY_BASE_P1 equ 04010H   ; sub-ROM page-1 jp-table base (the disk $4010 DSKIO convention)
-SUBROM_IDX_FORMAT equ 0000AH   ; format_tenant (sub/format.asm): CALL FORMAT's sector-build/write bulk
-
-; --- page-1 call-back targets: reached by an INTER-SLOT call (MSX2 TH), not an absolute one ---
-fname_expr equ 06D20H
-pdfcb_resume equ 06D19H
-parse_disk_fcb equ 0668FH
-eval equ 049ACH
-fch_check equ 06F69H
-fch_mode_class equ 06C25H
-tgt_store_desc equ 05B33H
-req_letter equ 040F8H
-var_str_type equ 04651H
-tgt_parse equ 0468CH
-tgt_desc equ 04774H
-skip_eq equ 0425DH
-req_operand equ 0413BH
-str_eval equ 049D6H
-type_mismatch_error equ 0428FH
-stmt_error equ 04284H
-disk_error equ 07444H
-read_line equ 04510H
-chget_getbyte equ 06E8EH
-fch_close_all equ 06FB9H
-eval_int16_checked equ 04488H
-eval_byte_arg equ 04499H
-skip_comma equ 04147H
-raise_error equ 04293H

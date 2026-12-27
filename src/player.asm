@@ -4,7 +4,7 @@
 ; The background music player: plays the queues PLAY (or a program, through
 ; PUTQ and STRTMS) fills, from the timer interrupt.
 ;
-; Taken over from zerobas (basic/playsvc.asm, play_service), measured there
+; Taken over from zerobas (docs/audio-slice3-characterization.md), measured there
 ; black-box against a Philips VG-8020 and NMS 8250 (twelve scenarios, every
 ; PSG write per frame identical on both).
 ;

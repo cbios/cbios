@@ -11,13 +11,18 @@
 ; whatever the time. Else the window test (60 interrupts), dsk_aged, shared with mnt_keep (fat_mount's skip).
 ; Evidence: evidence/phydrv.out.
 dskchg_body:
+                call    gate
+                jp      nz, g_chg
                 ld      b, 1                ; "unchanged", and the refusal's; (dc_unk sets its own)
                 push    af
                 call    drv_sel
                 inc     sp                  ; the entry AF dropped, Cy kept
                 inc     sp
                 call    nc, dsk_aged
-                jp      dcg_end
+; dskchg_body's answer.
+                jp      c, dc_unk           ; "unknown": the DPB refreshed, B = 0
+                ld      a, (DSK_CURDRV)     ; A = the drive, as both references; Cy = 0
+                ret
 ; --- conin_body - the $5445 CONIN canonical entry --------------------------
 ; Contract: disk/docs/bdos/CONIN.md. innoe_body's CHGET, then the echo via conout_body (E = the char, its
 ; ABI); A is bb_conout's A := E return, and the caller's E is popped back. BC / DE / HL kept.
@@ -33,35 +38,6 @@ conin_body:
                                             ; returns the key, $09 too (CONIN.md R-BC-CTRL)
                 pop     de
                 ret
-; dop_fill: the FCB at IX as both OPENs build it: +0 the drive as named (0 the default, 1 A:, 2 B:), +1..11 the name
-; (DISK_FCB_NAME), +12..+36 zero, RS (+14) = 1 -- a record is a byte, so the random record +33 is a
-; byte offset. f0_fill builds FCB #0 the same way. Clobbers A, B, DE, HL.
-dop_fill:
-                push    ix
-                pop     de
-                ld      hl, DK_FCB_DRV      ; +0: the file's drive from here on (fcb_drv), as both references,
-                ld      bc, 12              ; and the name behind it
-                ldir
-                ex      de, hl
-                ld      b, 37-12            ; +12..+36: zero
-                xor     a
-dop_z:
-                ld      (hl), a
-                inc     hl
-                djnz    dop_z
-                inc     a
-                ld      (ix+14), a          ; RS = 1
-                ret
-kc_ldir:
-                ldir
-kc_put:
-                ld      (RDBLK_DST), de
-                ret
-; get_rr: HL := the FCB copy's random record r0 / r1 (+33 / +34). Flags kept.
-get_rr:
-                ld      l, (ix+33)
-                ld      h, (ix+34)
-                ret
 ; hke_pr -- print the 0-ended string at HL through CHPUT; A = 0, HL past the 0.
 hke_pr:
                 ld      a, (hl)
@@ -70,42 +46,23 @@ hke_pr:
                 ret     z
                 call    CHPUT
                 jr      hke_pr
-; wh_pre: WRBLK's whole-sector chunk, before its copy: a held sector that is the target is dropped
-; (the write covers it -- WRSEQ's record 0 held in sector 0, then a WRBLK of sector 0 whole; the
-; CF-3300 writes it once), any other held sector is written first (nothing read the buffer in, so it
-; would be overwritten). Keeps HL, BC. Cy = 0 for the sbc: rrnd_sector's clus_sec ends in an `add`
-; that does not carry for a data sector, and `ld` keeps it. A failed flush is dropped, as dbuf_chk's.
-wh_pre:
-                push    hl
-                push    bc
-                call    rrnd_sector         ; DE = the target
-                ld      a, (DBUF_HELD)
-                dec     a                   ; (Cy kept)
-                ld      hl, (DBUF_TAG)
-                jr      nz, whp_fl
-                sbc     hl, de
-                call    z, dbuf_drop        ; the target itself: dropped (then dbuf_flush finds nothing)
-whp_fl:
-                call    dbuf_flush          ; another one: written (keeps BC, DE, HL)
-                pop     bc
-                pop     hl
-                ret
 ; the CALL names stmt_hdl and hk_system compare against (disk/kernel-basent.asm)
 fmt_word:       db      "FORMAT",0
 hsy_name:       db      "SYSTEM",0          ; (the 0 ends sys_stmt's whole-name compare)
 ; mnt_find: IX = an FCB: fat_mount, then fat_find its name (+1). Found: returns, HL = the entry, Cy = 0.
 ; Unreadable or not found: DROPS its return address and goes to fren_miss (A = $FF, Cy = 1), so the
 ; caller's own caller gets that answer; nothing else may be on the stack.
+; fcb_find: the same for the FCB at DE (IX := it, its drive selected).
+fcb_find:
+                call    fcb_ix
 mnt_find:
-                push    ix
-                pop     de
                 call    fat_mount
                 jr      c, mf_miss
                 call    ff_ix               ; the 8.3 name at IX+1
                 ret     nc
 mf_miss:
                 pop     af                  ; (A and the flags are fren_miss's)
-                jp      fren_miss
+                jp      ds_none
 ; boot_rd -- read drive A's boot sector (sector 0) to BOOT_LOAD ($C000) and test its
 ; signature. Out: CF = the read failed; else Z = $EB or $E9 (A = that byte, NC), NZ / NC = not
 ; a boot sector. Clobbers BC, DE, HL as DSKIO does.
@@ -183,9 +140,7 @@ hk_dskf:
                 xor     a
                 ld      (DISKOP_ERR), a     ; only this mount's failure counts
                 call    getalloc_body
-                ld      a, (DISKOP_ERR)
-                or      a
-                jp      nz, hk_err_exit
+                call    err_pend
                 ld      (FAC + 2), hl       ; the answer: an integer in DAC+2
                 ld      a, 2
 dskf_fac:
@@ -221,13 +176,6 @@ dwc_lp:
                 ret
 dwc_end:
                 pop     bc
-                ret
-; set_first -- the row's DOUT_FIRST := FAT_FIRSTCLUS (HL = it on return). Shared by hk_frnd and hk_fapp.
-set_first:
-                ld      hl, (FAT_FIRSTCLUS)
-set_hl_first:                               ; (dk_clus: HL = FWR_FIRST)
-                ld      (ix+DOUT_FIRST), l
-                ld      (ix+DOUT_FIRST+1), h
                 ret
 
 ; ms_bins -- H.BINS, SAVE tokenised. Contract: disk/docs/hooks/H.BINS.md. The file is $FF, then the text from
@@ -285,22 +233,128 @@ ff_slot:
                 call    z, slot_rec
                 pop     af
                 ret
-; ff_resume -- fat_find's walk continued past the entry it found (HL = it; FWR_DIROFF its offset, ff_found's
-; slot_rec; FAT_DIRSEC / FAT_DIRREM / FAT_NAMEPTR as it left them): the next match, as fat_find answers. B, the
-; entries left in the sector, is rebuilt from the offset (ff_found's copy4 leaves BC = 0). FDEL's walk.
-ff_resume:
+; g_chg -- DSKCHG: B = 1 (unchanged) for the drive in the mechanism within 60 interrupts of its last transfer, else 0
+; (unknown). The DPB is left alone: a DOS 2 kernel reads the boot sector itself.
+g_chg:
                 push    hl
-                ld      hl, (FWR_DIROFF)
-                add     hl, hl
-                add     hl, hl
-                add     hl, hl              ; H = the offset / 32, the entry's index in the sector
-                ld      a, 16
-                sub     h
-                ld      b, a                ; B = the entries from it to the sector's end
-                pop     hl
+                push    de
                 push    bc
+                push    af
+                call    g_adr
+                inc     hl
+                ld      e, (hl)             ; our DSKCHG_CNT
+                ld      bc, G_DRV - DSKCHG_CNT
+                add     hl, bc
+                pop     af
+                cp      (hl)
+                scf
+                jr      nz, g_ok
+                ld      a, e
+                sub     1                   ; dsk_aged's rule
+g_ok:
+                pop     bc
+                pop     de
+                pop     hl
+                sbc     a, a
+                inc     a
+                ld      b, a
+                or      a
+                ret
+fmt_echo:
+                ld      e,a
+                jp      conout_emit_e
+; hkd_num -- FRMQNT ($542F, through CALBAS) at HL: the value as an integer in DE (-32768..65535, a fraction
+; truncated; Overflow past it, Type mismatch for a string), HL past the expression. DSKI$ / DSKO$ convert both
+; arguments this way on the CF-3300: 7.9 reads sector 7, 1E4 and 40000 are sectors, 70000 is Overflow.
+; Evidence: evidence/dskiarg/ref.out.
+hkd_num:
+                ld      ix, $542F
+                jp      hkd_calbas
+; dout_slot0 -- HL = slot 0, 37 B below channel 1's FCB slot: the disk claim + 62 - 37, the
+; claim being HIMEM as this ROM set it -- the reserved top (DRVTBL + 1) + the boot's offset, DISK_HIMEM's
+; or, with one logical drive (DRVCNT 1: CTRL held at power-on), CTRL_HIMEM's. Clobbers A, DE.
+dout_slot0:
+                ld      hl, (DRVTBL + 1)
+                ld      de, DISK_HIMEM - DOS_RESV_TOP + 62 - 37
+                ld      a, (DRVCNT)
+                dec     a
+                jr      nz, dso_add
+                ld      de, CTRL_HIMEM - DOS_RESV_TOP + 62 - 37
+dso_add:
+                add     hl, de
+                ret
+; --- install_hook: write one 5-byte CALLF stub into a hook slot ---
+; (MSX2 TH §2) The stub is `RST 30H ; slot byte ; addr-lo ; addr-hi ; RET`, as in all 35 hook
+; slots of the CF-3300 (oracle; disk/docs/overview/basic-hooks.md).
+; in:  HL = hook address (a RAM cell in $FD9A..$FFE7); DE = target address in THIS ROM; hook_a: A = the slot byte
+; out: HL advanced past the stub. A = the slot byte (ibh_lp reloads it).
+install_hook:
+                ld      a, (HOOK_SLOT)      ; this ROM's slot byte
+hook_a:
+                ld      (hl), $F7           ; +0: RST 30h (CALLF)
+                inc     hl
+                ld      (hl), a             ; +1: the slot
+                inc     hl
+                call    st_de_inc           ; +2 / +3: the target
+                ld      (hl), $C9           ; +4: RET
+                ret
+; hl_x128 / hl_x32 -- HL := HL x 128 / x 32.
+hl_x128:
+                add     hl, hl
+                add     hl, hl
+hl_x32:
+                add     hl, hl
+                add     hl, hl
+                add     hl, hl
+                add     hl, hl
+                add     hl, hl
+                ret
+; drv_sel -- the DSKIO, DSKCHG and DSKFMT entries' drive: A = 0 A:, 1 B:, with the caller's AF on the stack. One the
+; machine does not have ends the caller: AF dropped, A 12, Cy, B as it is, nothing read or written. The one the drive
+; does not hold gets the swap prompt first. Out: Cy = 1 after a swap. BC, DE, HL, IX kept.
+; Evidence: evidence/AE_xdrvb.out, evidence/phydrv.out.
+drv_sel:
                 push    hl
-                jp      ff_skip
+                ld      hl, DRVTBL_S        ; our own drives
+                cp      (hl)
+                pop     hl
+                inc     a                   ; (Cy kept) the drive code
+                jp      c, dsel_keep
+                pop     af                  ; the call in the entry
+                                            ; its AF dropped; back to the entry's caller
+dxe_bad:
+                pop     af
+dxe_12:
+                ld      a, 12
+                scf
+                ret
+
+
+; seldsk_set: BDOS $0E SELDSK: E = the drive (0 A:, 1 B:) -> A = the logical-drive count (DRVCNT, $F347). The drive is stored in
+; $F247 (CURDRV_CELL) as on the CF-3300 (measured), so CURDRV answers it. An E past the count leaves $F247
+; alone (not measured on the reference). Every register but A / F kept.
+; Evidence: evidence/XB_stock.out.
+seldsk_set:
+                ld      a, (DRVCNT)
+                cp      e
+                ret     c
+                ret     z               ; E >= the count: not a drive
+                push    af
+                ld      a, e
+                ld      (CURDRV_CELL), a
+                pop     af
+                ret
+FAR_PART        defl    1
+                include "far.asm"
+; fnc_eoc -- HL := cluster HL's link (fat_next_cluster: clobbers A/BC/DE); Cy iff it is $0FF8 or more, the end of
+; the chain.
+fnc_eoc:
+                call    fat_next_cluster
+                ld      a, l
+                add     a, 8
+                ld      a, h
+                adc     a, $F0
+                ret
                 ds      $4E4B - $, $00  ; the $4E4B kernel veneer
                 ret                     ; $4E4B: a COMMAND.COM-load kernel entry, no body: returns at once
 ; --- the $F37D door: a 5-byte CALLF at $F331, as on the CF-3300 (oracle: evidence/door_probe.py; MSX2 TH CALLF) ---
@@ -364,11 +418,11 @@ fmt_bnone:
 fmt_bfcb:
                 db      0, "MSXDOS  SYS"
 FMT_BOOTLEN     equ     $ - fmt_boot
-; rh_init: INIT (disk/init.asm's init_p2): no WRSEQ sector held. Keeps A (INIT's 0 is still needed after
-; the call). After FMT_BOOTLEN: not part of the boot template.
+; rh_init: INIT (disk/init.asm's init_p2), A = 0: no WRSEQ sector held, no MSX-DOS 2 kernel. Keeps A (the 0 is still
+; needed after the call). After FMT_BOOTLEN: not part of the boot template.
 rh_init:
-                ld      hl, DBUF_HELD
-                ld      (hl), 0
+                ld      (DBUF_HELD), a
+                ld      (DOSVER), a
                 ret
 ; dpb_boot_b: INIT, right after drive A's GETDPB: drive B's DPB at $F1AA from the same mount -- the
 ; CF-3300 has both DPBs built at boot (dpbb_probe.py: B = A's fields, +0 = 1). One physical drive, so B
@@ -376,7 +430,8 @@ rh_init:
 dpb_boot_b:
                 ld      a, 1
                 ld      (DSK_CURDRV), a
-                call    dpb_mnt             ; dpb_ptr -> $F1AA, +0 = 1, the encoding; A = 0 back
+                call    dpb_mnt             ; dpb_ptr -> $F1AA, +0 = 1, the encoding
+                xor     a
                 ld      (DSK_CURDRV), a
                 ret
 ; dbt_clr: the data buffer's tag := nothing ($FFxx: no logical sector reaches it), unless a sector is held there
@@ -394,27 +449,12 @@ dbt_clr:
 hr_rdmain:
                 ld      a, (EXPTBL)         ; the main ROM's slot (MSX2 TH: EXPTBL's first byte)
                 jp      RDSLT
-; bsv_put -- BSAVE's byte A to the file (dout_put), HL and BC kept (disk/kernel-binio.asm).
-bsv_put:
-                push    hl
-                push    bc
-                call    dout_put
-                pop     bc
-                pop     hl
-                ret
-; f365_iord_tmpl -- body for the fixed disk-work-area slot-read stub at $F365. Reads the PPI primary-slot-select
-; register (port $A8) and returns; the disk-ROM work area's own per-char output loop CALLs this fixed address
-; (observed black-box: reader PC = $F365 itself, an executed 2-instruction stub; docs/tier2-m15-spec.md §7.2).
-; Installed at the FIXED address $F365 (the kernel calls it by that absolute address, like WA_JMPTAB) by
-; install_f365.
-; CLEAN-ROOM: IN A,(n) reading port $A8 is the documented i8255 PPI primary-slot-
-; select register (MSX2 TH ch.2 / i8255 PPI datasheet, docs/allowed-sources.md class
-; A) -- our own encoding of a public 2-instruction sequence, not read from the ROM.
-;   in: - ; out: A = primary-slot register; other registers preserved
-f365_iord_tmpl:
-                in      a, ($A8)
-                ret
-f365_iord_end:
+; cc_basic -- ^C at a $F37D line input under Disk BASIC: to READYR ($409B), the BASIC ROM's
+; published warm start (MSX2 TH ch. 2), in the main ROM's slot (EXPTBL's first byte -- an
+; expanded slot 0 too). Never returns: READYR rebuilds the stack and prints the prompt.
+cc_basic:
+                ld      ix, $409B           ; READYR
+                jp      calbak              ; CALSLT, IYh = the main ROM's slot
                 ds      $4EDE - $, $00  ; pad to the $4EDE kernel veneer
                 ret                     ; $4EDE: a COMMAND.COM-load kernel entry, no body: returns at once
 ; --- more BDOS functions for $F37D (oracle; MSX2 TH BDOS table)
@@ -424,7 +464,6 @@ f365_iord_end:
 ; the cell the CF-3300's own SETDTA writes from BASIC (evidence/bdos_dtacell.out: $D100), so SETDTA
 ; sets it too. STROUT is the resident '$'-string printer. Anything else: A = $FF.
 bdos_setdta_body:
-                ld      (BDOS_DTA), de
                 jp      setdta_cache_body   ; ($F23D) := DE; ret
 ; --- a disk's geometry comes from its media ID, not its BPB (oracle) ---
 ; Both references (the CF-3300; the VG-8020 + NMS 1200) read a disk whose boot
@@ -442,42 +481,22 @@ bdos_setdta_body:
 ; test (a swap invalidates the image).
 fat_geom_read:
                 ld      de, 1               ; logical sector 1: the FAT, media ID first
-                call    rd_mbuf             ; the mount's sectors go to FAT_MBUF, not over file data
+                call    rs_mbuf             ; the mount's sectors go to FAT_MBUF, not over file data
+                call    dtag_clr            ; no directory sector (flags kept)
                 ret     c
-                call    fat_media
-                jp      c, fgr_bad
-                ld      a, (FAT_MBUF)       ; DSKIO seats by this media ID
-                ld      (DSK_MEDIA), a      ; CF = 0 (fat_media's)
+                ld      a, (FAT_MBUF)
+                cp      $F8
+                jp      c, fgr_bad          ; not a media ID
+                ld      (DSK_MEDIA), a      ; DSKIO seats by it, dpb_fm fills the DPB from it; CF = 0
                 ret
-; rd_mbuf: read logical sector DE into FAT_MBUF (fat_geom_read's sector).
-rd_mbuf:
-                jp      rs_mbuf
 ; write_sector -- one sector from HL to logical sector DE of drive A. 📍 D-DISKROOM (2026-11-25): moved here from
 ; the $5E10..$5FE5 region (disk/kernel.asm), which needed the bytes for bt_keep's HIMEM reset; 10 B -> 8 B.
 write_sector:
                 jp      fatprim_write_sector    ; drive 0, Cy = 1 (write), BC = $0100 (media 0: the mounted disk's),
                                                 ; then dskio_calslt: DISKVE's handler on an error, the code in DISKOP_ERR
-; fat_media -- in: FAT_MBUF = logical sector 1. A media ID $F8..$FF there: its
-; format's fields written over FAT_MBUF + 11 .. + 23 in the BPB's own layout (so
-; fat_mount and getdpb read them as before), CF = 0. Otherwise CF = 1 and nothing
-; written.
-; Trashes AF, BC, DE, HL.
-fat_media:
-                call    dtag_clr            ; the BPB fields may be written over FAT_MBUF
-                ld      a, (FAT_MBUF)
-                ld      hl, FAT_MBUF + 11
-                sub     $F8
-                ret     c                   ; not a media ID
+; fmd_idx -- the BPB fields of format A, 0 to 7, at HL (the boot sector's +11 .. +23). Trashes AF, BC, DE, HL.
 fmd_idx:                                    ; A = the index, HL = the BPB's +11 (dskfmt_body)
-                ld      c, a
-                add     a, a
-                add     a, a
-                add     a, c                ; A = 5 * index
-                add     a, low fmd_tab
-                ld      e, a
-                adc     a, high fmd_tab
-                sub     e
-                ld      d, a                ; DE = the format's entry
+                call    fmd_ent
                 call    fmd_02c             ; +11 $0200 bytes per sector, +13 sectors per cluster
                 ld      (hl), 1
                 inc     hl                  ; +14 reserved sectors, 1
@@ -493,6 +512,16 @@ fmd_idx:                                    ; A = the index, HL = the BPB's +11 
                 call    fmd_copy            ; +22 sectors per FAT
                 ld      (hl), 0             ; +23
                 ret                         ; CF = 0: nothing after the `sub $F8` sets it
+; fmd_ent -- DE = the entry of format A, 0 to 7, C = A. A clobbered.
+fmd_ent:
+                ld      c, a
+                add     a, a
+                add     a, a
+                add     a, c                ; A = 5 * index
+                add     a, low fmd_tab
+                ld      e, a
+                ld      d, high fmd_tab
+                ret
 fmd_02c:
                 ld      (hl), 0
                 inc     hl
@@ -516,6 +545,9 @@ fmd_tab:        db      2, 112, low 720,  high 720,  2  ; $F8 1 side, 80 tracks,
                 db      2, 112, low 720,  high 720,  2  ; $FD 2 sides, 40 tracks, 9 sectors
                 db      1, 64,  low 320,  high 320,  1  ; $FE 1 side, 40 tracks, 8 sectors
                 db      2, 112, low 640,  high 640,  1  ; $FF 2 sides, 40 tracks, 8 sectors
+                IF (high fmd_tab) - (high ($ - 1))
+FMD_TAB_CROSSES_A_PAGE: equ fmd_ent_adds_to_its_low_byte_only
+                ENDIF
 ; --- MSX-DOS-1 kernel SFIRST/SNEXT dir-search entries: $4FB8/$5006 -------
 ; The relocated kernel CALLs these two page-1 entries while processing BDOS SFIRST ($11) / SNEXT
 ; ($12), to walk the root directory for entries matching the search FCB's 8.3 pattern. Black-box
@@ -568,29 +600,17 @@ bb_echo:
                 call    conout_echo
                 ld      a, e
                 ret
-; conout_echo -- conout_body for an ECHO of a key just read (BUFIN's echo and its CR, CONIN's, CON read as a file,
-; the disk-error answer's CR LF): the waiting key is taken into the hold as for any output, but a pending ^C / ^S
-; is not acted on -- the CF-3300 stores a ^S typed at the prompt (evidence/AE_bufinctl_keys.out). Every other
-; output makes co_ctl's checks. E = the character; as conout_body (A := E; a TAB answers 0).
-conout_echo:
-                push    af
-                call    const_body          ; a waiting key into an empty hold
-                jp      cnd_echo            ; conout_not_dispatch past co_ctl (runtime.asm)
-; hl_cur_isdata / hl_isdata: NC iff HL (FAT_CURCLUS) is a data cluster, 2 .. $0FF7: one unsigned add for both
-; bounds. Out: HL = cluster - 2 - $0FF6, DE = -$0FF6. Shared by wroe_incluster, wf_walk and frs_head (basic/
+; hl_cur_isdata / hl_isdata: NC iff HL (FAT_CURCLUS) can be read, 1 .. $0FF7: one unsigned add for both bounds.
+; Cluster 1 is the two sectors in front of the first real one, the end of the directory: the CF-3300, the NMS 8250
+; and the HB-F700P read a file that starts there, and some disks hide their start program that way
+; (evidence/cluster1_probe.py). Out: HL = cluster - $0FF8, DE = -$0FF7. Shared by wroe_incluster, wf_walk and frs_head (basic/
 ; fat-prim-body.inc).
-hl_cur_isdata:
-                ld      hl, (FAT_CURCLUS)
-hl_isdata:
+hl_isdata:                                  ; HL kept, DE clobbered
+                push    hl
                 dec     hl
-                dec     hl
-                ld      de, -$0FF6
+                ld      de, -$0FF7
                 add     hl, de
-                ret
-dxe_bad:
-                pop     af
-                ld      a, 12
-                scf
+                pop     hl
                 ret
 ; clk_mode -- the clock chip's mode register := A: its register block, bit 3 = the clock runs. All registers kept
 ; but A = A.
@@ -598,69 +618,86 @@ clk_mode:
                 push    af
                 ld      a, 13
                 jp      clk_wr_a
+; bget_w -- DE := the word at HL (low first) plus BLOAD's offset; HL += 2.
+bget_w:
+                ld      e,(hl)
+                inc     hl
+                ld      d,(hl)
+                inc     hl
+                push    hl
+                ld      hl,(BSV_ARG)
+                add     hl,de
+                ex      de,hl
+                pop     hl
+                ret
+FAR_PART        defl    5
+                include "far.asm"
+; dout_secread -- FAT_DBUF := the sector at (FWR_CLUS, FWR_SECIDX). Cy = I/O error. The address
+; arithmetic is clus_sec, shared with the random record engine's chain walk (frnd_locate).
+dout_secread:
+                call    fwr_sec             ; DE = the sector
+                jp      rs_dbuf
                 ds      $4FB8 - $, $00  ; pinned: SFIRST entry
 sfirst:
-                jp      sfirst_body     ; find the first matching dir entry
-; br5: br2's shared tail. br_go / br_frame put the BIOS into page 0, then [target][frame][caller's
-; $A8][caller's return], every register the caller's. BR_TGT / BR_FRM / BR_HL / BR_CFOP are read before
-; the target runs; the BIOS's CALLF returns through BR_CFOP + 3.
-br5_tmpl:
-br_go_tmpl:
-                ld      (BR_TGT), hl
-                ld      hl, BR_BACK
-br_frame_tmpl:                              ; HL = the frame; stack [HL][return]
-                di
-                ld      (BR_FRM), hl
-                pop     hl
-                push    af
-                push    bc
-                push    de
-                push    hl
-                call    BR_MAININ
-                pop     hl
-                pop     de
-                pop     bc
-                pop     af
-                ld      (BR_HL), hl
-                ld      hl, (PG_SV_A8 - 1)  ; H = the caller's $A8
-                push    hl
-                ld      hl, (BR_FRM)
-                push    hl
-                ld      hl, (BR_TGT)
-                push    hl
-                ld      hl, (BR_HL)
-                ret                         ; -> the BIOS entry
-br_tgt_tmpl:    dw      0
-br_frm_tmpl:    dw      0
-br_hl_tmpl:     dw      0
-br_cfop_tmpl:   db      0, 0, 0
-                jp      BR_BACK
-br5_end:
-; bd_step7 / bd_nosig: a disk in the drive that did not start MSX-DOS: its boot code returned from
-; step 7 (a data disk's `RET NC` / `RET` stub), or it carries no boot signature. Both references then
-; ask the date before BASIC (the CF-3300 `Enter date ( - - ):`, the VG-8020 + NMS 1200
-; `Enter date (M-D-Y):`; evidence/stepret_plain_cf.out, evidence/stepret_plain_nms.out), and the
-; CF-3300 for an all-zero image too. boot_date skips a disk with an AUTOEXEC.BAS, as both references
-; do, and returns with interrupts masked.
-; references do) and returns with interrupts masked.
-bd_step7:
-                call    boot_date
-                ei
-                ret                     ; -> the BIOS boot scan -> BASIC
-; wrblk_mul_rr_rs: its contract is at wmr_core.
-; Evidence: evidence/seqmix_run3.out.
-wrblk_mul_rr_rs:
-                call    wmr_core
-                call    dtag_clr            ; the product goes over FAT_MBUF's tail
-                ld      (WRBLK_MULACC), hl
-                ld      (WRBLK_MULACC + 2), de
-                ret
-bsw_err:                                    ; BDOS SEQWRITE's failure (kernel-dirsearch.asm): A = $FF
-                ld      a, $FF
-                ret
+                                        ; find the first matching dir entry
+sfirst_body:
+                call    sf_dev              ; from the start; a device name is found there
+                ; falls into snext_body
+
+; snext_body: BDOS SNEXT ($12): resume from BDOS_SRCHIDX, find the NEXT match.
+;   in:  DE -> search FCB (name pattern at DE+1) ; out: A=$00 found / $FF exhausted
+snext_body:
+                call    fcb_drv             ; the search's drive (SNEXT's DE is the search FCB, as SFIRST's)
+                ex      de, hl
+                inc     hl                  ; HL -> the 11-byte 8.3 pattern (FCB+1)
+                call    name_set            ; dirscan_match compares against this
+                ld      a, (BDOS_SRCHIDX)   ; $FF: SFIRST (sf_dev), which mounts as any call: past the 1 s
+                inc     a                   ; window the CF-3300 reads the media sector and the FAT again
+                jp      z, snx_full
+                call    dsel_img            ; SNEXT: the drive select first (the swap prompt, as fat_mount's);
+                                            ; then a mount SFIRST left loaded is kept, however old: the CF-3300
+                                            ; and the VG-8020 read no media sector between a DIR's root sectors,
+                jp      nc, snx_full        ; 2.7 s apart (evidence/AE_dirsnext.out)
+                call    dpb_geo             ; the geometry cells from the DPB, Cy = 0
+                jp      snx_go
+; ce_col -- conout_emit_e's logical column ($F237) after the char in CONOUT_CHAR, the
+; CF-3300's rule (black-box, BDOSXL): printable +1; CR, FF and HOME ($0B) -> 0; BS,
+; cursor-left ($1D) and DEL ($7F) -1 (also at 0: $FF, as the CF-3300); every other control
+; code (LF, BEL, ESC ...) leaves it. DIRIO's output does not count at all (conout_dirio_out,
+; disk/kernel.asm).
+; CLEAN-ROOM: the published column cell and black-box readings (BDOSXL's ($F237) per case).
+; Entered by conout_emit_e's JP, with its BC / DE / HL on the stack: it pops them and returns
+; for it. Out: A = the column.
+; Out: A = the column.
+; Evidence: evidence/XL2_stock.out.
+ce_col:
+                ld      hl, $F237
+                ld      a, (CONOUT_CHAR)
+                cp      $7F
+                jr      z, cec_dec          ; DEL: -1
+                cp      $20
+                jr      nc, cec_inc         ; printable: +1
+                cp      $08
+                jr      z, cec_dec          ; BS
+                sub     $0B
+                cp      3
+                jr      c, cec_zero         ; HOME, FF, CR ($0B .. $0D; below $0B wraps high)
+                cp      $1D - $0B
+                jr      nz, cec_done        ; other control codes: unchanged
+cec_dec:        dec     (hl)                ; BS, cursor-left, DEL: -2 here, +1 below
+                dec     (hl)
+cec_inc:        inc     (hl)
+                jr      cec_done
+cec_zero:       ld      (hl), 0
+cec_done:       ld      a, (hl)
+                jp      dirioin_done        ; page 0 back, EI, the pops
+rrnd_eof:
+                ld      hl, 1               ; past the end of the file: A = HL = 1, as the CF-3300
+                ld      a, l
+                jp      rrnd_finish
                 ds      $5006 - $, $00  ; pinned: SNEXT entry
 snext:
-                jp      snext_body      ; find the next matching dir entry
+                jr      snext_body      ; find the next matching dir entry
 ; --- MSX-DOS-1 kernel FSIZE entry: $501E (disk/docs/bdos/FSIZE.md, Kernel entry) ---
 ; The relocated kernel CALLs this page-1 entry while processing BDOS FSIZE ($23) (same dispatcher
 ; class as $4788/$4793: DE=$DA40 kernel FCB copy, A=$25/B=$00/C=$00, ret=$D88A; tier2-m28-blockrandom-spec.md
@@ -673,16 +710,16 @@ fmt_buf:
                 ld      bc, FMT_BUF
                 add     hl, bc
                 ret
-; cur_set -- a swap's first act: the held sector and a dirty FAT image written while the old diskette is still
-; the drive's (img_inval), the image dropped (the other disk's FAT is not the image's), then DSK_CURDRV := A.
-; The CF-3300 writes the cell after its writes: a two-disk COPY whose pass ends mid-sector keeps that sector
-; on the destination's diskette (evidence/AE_copyab2_twodisks.out). In: HL = DSK_CURDRV. Keeps A, HL.
-cur_set:
-                push    af
-                call    img_inval           ; (A, F only)
-                pop     af
-                ld      (hl),a
+; dhl_2 -- DE:HL := 2 x DE:HL, Cy the bit out.
+dhl_2:
+                add     hl, hl
+                rl      e
+                rl      d
                 ret
+ed_esc:                                     ; ESC / ^U (cinl_ctl): un-echo the line, start over
+                call    ed_erase1
+                jr      nc, ed_esc
+                jp      ed_top
                 ds      $501E - $, $00  ; pinned: FSIZE entry
 k_501E:
                 jp      fsize_body      ; $501E: BDOS $23 FSIZE canonical entry
@@ -731,15 +768,17 @@ msr_have:
                 ld      a,b
                 or      a
                 ret
+fw_end:
+                pop     hl
+                pop     de                  ; DE = how many renamed
+                ld      a, d
+                or      e                   ; Z: none
+                jp      fw_done
 
-; dcg_end -- dskchg_body's answer.
-dcg_end:
-                jp      c, dc_unk           ; "unknown": the DPB refreshed, B = 0
-                ld      a, (DSK_CURDRV)     ; A = the drive, as both references; Cy = 0
-                ret
                 ds      $504E - $, $00  ; pinned: LOGIN entry
 k_504E:
-                jp      login_body      ; $504E: BDOS $18 LOGIN canonical entry
+                                        ; $504E: BDOS $18 LOGIN canonical entry
+                jp      login_body          ; (disk/far.asm)
 ; --- MSX-DOS-1 kernel SETDTA-time entry: $5058 (M19) --------------------------
 ; The relocated kernel CALLs this page-1 entry while processing BDOS SETDTA ($1A), to cache the new
 ; DTA pointer (entry DE) in the disk work area. The CF-3300 stores it at the fixed cell $F23D (on it
@@ -747,12 +786,10 @@ k_504E:
 ; real runtime DTA (black-box callseq/capture/callwatch). Body =
 ; setdta_cache_body (free tail). CLEAN-ROOM: our own DE->$F23D store + the observed
 ; entry-register / write-target contract; no stock routine internals decoded.
-; a0_ix -- IX = FCB #0 (dout_slot0), channel #0's FCB (ASCII LOAD / MERGE / SAVE ,A).
-; Clobbers A, DE, HL.
-a0_ix:
-                call    dout_slot0
-                push    hl
-                pop     ix
+kc_ldir:
+                ldir
+kc_put:
+                ld      (RDBLK_DST), de
                 ret
                 ds      $5058 - $, $00  ; pinned: SETDTA-cache entry
 setdta_cache:
@@ -771,60 +808,73 @@ setdta_cache:
 ; (register/memory VALUES + one narrow RAM-kernel byte read, no stock ROM decoded).
                 ds      $505D - $, $00  ; pinned: GETALLOC entry
 getalloc:
-                jp      getalloc_body   ; FAT free-cluster scan
+                                        ; FAT free-cluster scan
+; getalloc_body: the $505D kernel GETALLOC-time entry (disk/docs/bdos/ALLOC.md).
+; BDOS $1B GETALLOC: return the volume's allocation geometry.
+;
+; Counts the $000 (free) entries of clusters 2..(rawTotal-1) with fcf_count (basic/fat-prim-body.inc, DSKF's
+; count) over the RAM image the mount just loaded.
+;
+; It clears the dispatcher's HL-passthrough flag ($F306) before `ret`, loading the final A value after the
+; clear: otherwise the kernel's common BDOS-exit path overwrites our HL with a mirror of our own A/BC.
+;
+; Any FDC read error takes the fail-safe exit (A=0 BC=$0200 DE=0 HL=0), as fat_total_clusters' own
+; "report no free space" error posture.
+;
+; CLEAN-ROOM: our own FAT scan (fat_mount + fcf_count over the image) + the published GETALLOC A/BC/DE/HL
+; contract (map.grauw.nl MSX-DOS BDOS functions) + the black-box-pinned $F306 dispatcher-flag semantics (no
+; stock code decoded).
+;   out (success): A=sectors per cluster BC=$0200 DE=total data clusters
+;                  HL=free-cluster count ; ($F306):=$00
+;                  IX = the drive's DPB ($F195 A:, $F1AA B:, as the CF-3300), IY = its FAT image
+;                  ($E595 A:, $DF94 B:, as the CF-3300; img_base)
+;   out (fail-safe): A=0 BC=$0200 DE=0 HL=0
+getalloc_body:
+                ld      a, (DRVCNT)
+                cp      e
+                sbc     a, a                     ; a drive the machine does not have: A = $FF, nothing read, as both
+                ret     c                        ; references (evidence/AE_xdrvb.out)
+                ; Under MSX-DOS the drive E names (0 the current, 1 A, 2 B) is the operation's: fat_mount selects
+                ; it (B's diskette is asked for on one drive, as the CF-3300 does), as fcb_drv does. Under BASIC
+                ; the cell is its parser's: left alone.
+                in      a, ($A8)
+                and     3
+                jr      z, ga_mnt
+                ; Evidence: evidence/AE_getalloc_b_scr.out.
+                ld      a, e
+                ld      (DK_FCB_DRV), a
+ga_mnt:
+                call    fat_mount               ; geometry -> FAT_* scratch, the FAT -> its image
+                jp      c, ga_fail
+                call    dpb_ptr                 ; HL = the drive's DPB
+                push    hl
+                call    img_base                ; IY := its FAT image (the published contract)
+                push    de
+                pop     iy
+                ld      bc, $FFFF               ; no limit
+                call    fcf_count               ; DE = free clusters
+                ex      de, hl                  ; HL := free-cluster count (final)
+                call    fat_total_clusters      ; DE := rawTotal
+                dec     de
+                dec     de                       ; DE := total data clusters (final)
+                call     clr_f306   ; clear the dispatcher's HL-passthrough flag
+                call    spc_a         ; A := sectors/cluster (final)
+                pop     ix                       ; IX := the drive's DPB
+                jp      ga_bc
+fw_io:
+                ld      hl, 16
+                add     hl, sp
+                ld      sp, hl
+fren_ioerr:
+                call    fren_miss           ; clr_f306, Cy = 1 (A $FF, overwritten)
+                ld      a, 2                ; generic FDC I/O error (fdc_read_data convention)
+                ret
 ; --- MSX-DOS-1 kernel DSKRST entry: $509F (disk/docs/bdos/DSKRST.md, Kernel entry) ---
 ; The relocated kernel CALLs this page-1 entry while processing BDOS DSKRST ($0D), to flush/reset the
 ; disk work area. k_509F sets the DTA to $0080 and runs into $50A9 (w50a9_stub), as the CF-3300's
 ; DSKRST does: $50A9's write-back and register answer are DSKRST's too.
 DK_FCB_DRV      equ     DISK_FCB_NAME - 1   ; DISK_FCB+0 (basic/sysvars.inc DISK_FCB_DRV) (1 B)
-; drv_sel -- the DSKIO, DSKCHG and DSKFMT entries' drive: A = 0 A:, 1 B:, with the caller's AF on the stack. One the
-; machine does not have ends the caller: AF dropped, A 12, Cy, B as it is, nothing read or written. The one the drive
-; does not hold gets the swap prompt first. Out: Cy = 1 after a swap. BC, DE, HL, IX kept.
-; Evidence: evidence/AE_xdrvb.out, evidence/phydrv.out.
-drv_sel:
-                push    hl
-                ld      hl, DRVCNT
-                cp      (hl)
-                pop     hl
-                inc     a                   ; (Cy kept) the drive code
-                jp      c, dsel_keep
-                pop     af                  ; the call in the entry
-                jp      dxe_bad             ; its AF dropped; back to the entry's caller
-; dio_drv -- the DSKIO entry (dskio_phy): the drive, then dskio_ext with its registers.
-dio_drv:
-                push    af                  ; Cy = the direction
-                call    drv_sel
-                pop     af
-                jp      dskio_ext
-; kf_wait -- key_fresh's end: KILBUF, then the next key typed.
-kf_wait:
-                call    bios_in
-                call    $0156               ; KILBUF
-                jp      dirio_chget
-; dsl_say -- the swap prompt's text (dsel_bdos). CR LF first, at column 1
-; too: the CF-3300's blank row. fmt_pr prints from BASIC and from MSX-DOS alike.
-;   in   A = the new drive, 0 / 1. Keeps IX.
-dsl_say:
-                push    af
-                ld      hl,dsl_text_1
-                call    fmt_pr
-                pop     af
-                add     a,'A'
-                call    fmt_echo            ; the drive letter
-                ld      hl,dsl_text_2
-                jp      fmt_pr              ; ":" CR LF "and strike a key when ready"
-hkf_io:
-                ld      a,2
-                ld      (FILES_HIT),a       ; hkn_done raises the pending disk code
-                ret
 
-; hkd_num -- FRMQNT ($542F, through CALBAS) at HL: the value as an integer in DE (-32768..65535, a fraction
-; truncated; Overflow past it, Type mismatch for a string), HL past the expression. DSKI$ / DSKO$ convert both
-; arguments this way on the CF-3300: 7.9 reads sector 7, 1E4 and 40000 are sectors, 70000 is Overflow.
-; Evidence: evidence/dskiarg/ref.out.
-hkd_num:
-                ld      ix, $542F
-                jp      hkd_calbas
                 ds      $509F - $, $00  ; pinned: DSKRST entry
 ; BDOS $0D DSKRST: the DTA cells := $0080, then the warm start's $50A9, as the CF-3300 (its DSKRST enters $50A9
 ; with the same return address and HL = $0080; evidence/AE_dskrst50.out).
@@ -889,9 +939,7 @@ dpb_mnt:
                 call    dpb_ptr
                 ld      (hl), a             ; +0 = the drive (0 / 1)
                 inc     hl
-                call    dpb_fill
-                xor     a
-                ret
+                jp      dpb_fm
                 ds      $50D5 - $, $00  ; pinned: SELDSK entry
 seldsk_drv:
                 jp      seldsk_set      ; A = ($F347) drive count
@@ -910,158 +958,3 @@ bios_in:
                 ds      $50E0 - $, $00  ; pinned: CONIN line-routine entry
 conin:
                 jp      conin_line_body ; buffered-line CHGET loop
-
-; msn_app -- APPEND's resume point. The FCB resumes at the last whole record: random record = the size
-; rounded down to 256, and that record's bytes are re-loaded into the block. A size that is a whole number
-; of records re-loads the last record entire at position 0, its offset one record back, so the next bytes
-; overwrite it from its start. A trailing Ctrl-Z is stepped back onto, so the next byte overwrites it
-; ("first\r\n\x1a" + APPEND "second" -> "first\r\nsecond\r\n\x1a"). The size field keeps the file's
-; size (LOF). IX = the row, the file found (FAT_FIRSTCLUS / FAT_FILESIZE). Raises on a read failure.
-; Evidence: evidence/AE_bfiles_u2.out, disk/docs/hooks/H.NULO.md (+6 = $28 for a 41 B file).
-msn_app:
-                call    set_first           ; the row's first cluster
-                ld      hl,(FAT_FILESIZE)
-                ld      a,(FAT_FILESIZE+2)
-                ld      (ix+16),l
-                ld      (ix+17),h
-                ld      (ix+18),a           ; the size, 24 bits (a file may pass 64 KB)
-                ld      e,a
-                or      h
-                or      l
-                ret     z                   ; empty: nothing to resume
-                ld      b,l                 ; B = bytes into the last record
-                ld      l,0
-                ld      a,b
-                or      a
-                jr      nz,mna_rr
-                ld      a,h                 ; a whole last record: re-load it all
-                or      a
-                jr      nz,mna_dech
-                dec     e
-mna_dech:
-                dec     h
-mna_rr:
-                call    set_rr              ; the random record: that record's start
-                ld      (ix+35),e
-                push    bc                  ; [B = the count, 0 = 256]
-                ld      l,h
-                ld      h,e
-                call    hl_shr1             ; HL = the record's sector in the file
-                call    spc_a
-                dec     a
-                and     l
-                ld      (FWR_SECIDX),a      ; its sector in the cluster (a power-of-two count)
-                call    spc_div             ; HL = its cluster's index in the chain
-                ld      (ix+30),l
-                ld      (ix+31),h
-                ld      b,h
-                ld      c,l
-                ld      hl,(FAT_FIRSTCLUS)  ; = the row's DOUT_FIRST (set_first above)
-mna_walk:
-                ld      a,b
-                or      c
-                jr      z,mna_there
-                call    fat_next_cluster    ; HL = the next cluster (BC kept)
-                dec     bc
-                jr      mna_walk
-mna_there:
-                call    set_c28
-                ld      (FWR_CLUS),hl
-                call    dout_secread        ; FAT_DBUF = the record's sector
-                pop     bc
-                jp      c,hkd_chk
-                ld      hl,FAT_DBUF
-                bit     0,(ix+34)           ; the sector's second half?
-                jr      z,mna_src
-                inc     h
-mna_src:
-                push    hl
-                call    rnd_rec             ; dout_pos +3
-                ex      de,hl               ; DE = the record
-                pop     hl                  ; HL = its bytes on disk
-                ld      c,b
-                ld      b,0
-                dec     c                   ; BC = B, or 256
-                inc     bc                  ; for B = 0 (C $FF + 1 carries into B)
-                push    bc
-                ldir
-                pop     bc
-                dec     de
-                ld      a,(de)              ; the last byte
-                cp      $1A
-                jr      nz,mna_pos
-                dec     bc                  ; a Ctrl-Z: the next byte goes ON it
-mna_pos:
-                call    dout_pos
-                ld      (hl),c              ; the position in the record (0 for a whole one)
-                ret
-
-; dout_part -- the FCB at IX's partial last record, if any, to the disk (dout_write; a failure raises).
-dout_part:
-                call    dout_pos
-                ld      a,(hl)
-                or      a
-                ret     z                   ; the record ended exactly: nothing partial
-                ld      l,a
-                ld      h,0
-                jp      dout_write
-; ms_eof -- H.EOF. Contract: disk/docs/hooks/H.EOF.md. The integer goes through MAKINT ($2F99), as the NMS 1200's.
-; ms_loc / ms_lof -- H.LOC / H.LOF. Contract: disk/docs/hooks/H.LOC.md, H.LOF.md. LOF reads the FCB's size
-; (+16..19), LOC its random record (+33..35).
-ms_eof:
-                ei                          ; a refill is sector I/O
-                ld      a,(hl)
-                dec     a
-                push    af                  ; [Z: an input file]
-                call    ms_row
-                pop     af
-                call    z,din_peek          ; CF = the end
-                sbc     a,a
-                ld      l,a
-                ld      h,a
-                call    $2F99               ; MAKINT: DAC := HL, VALTYP 2
-                jr      ms_iy2
-                ds      $5183 - $, $00  ; entry at $5183
-; k_5183 -- the kernel's CR LF entry: prints CR, then LF, through CONOUT. MSX-DOS's disk-error handler
-; calls it straight after the answer key's echo, so the answer ends its row. Out: A = 10, F = $44
-; (Z, P/V), as the CF-3300 leaves them; BC, DE, HL, IX, IY kept. Contract: disk/docs/fixed/5183.md.
-; Evidence: evidence/CRLF5183_regs.out.
-k_5183:
-                push    de
-                ld      de, $0A0D           ; E = CR, then D = LF
-                call    conout_echo         ; the answer's echo ends: no console checks (runtime.asm)
-                ld      e, d
-                call    conout_echo
-                pop     de
-                xor     a                   ; F = $44
-                ld      a, 10
-                ret
-
-ms_loc:
-                ld      a,33
-                db      $01                 ; ld bc,nn: skips ms_lof's load (BC is dead on this path)
-ms_lof:
-                ld      a,16
-                push    af
-                call    ms_row
-                pop     af
-                push    ix
-                pop     hl
-                ld      e,a
-                ld      d,0
-                add     hl,de
-                ld      e,(hl)
-                inc     hl
-                ld      d,(hl)
-                inc     hl
-                ld      a,(hl)
-                inc     hl
-                ld      h,(hl)
-                ld      l,a
-                ex      de,hl               ; DE:HL = the value, all 32 bits (LOC after PUT #1,1E9: 999999999)
-                call    u32_dbl
-                ld      a,8
-                ld      (FACTYP),a
-ms_iy2:
-                ld      iy,2                ; BASIC's return word
-                jp      ch_drop

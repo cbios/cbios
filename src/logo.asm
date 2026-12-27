@@ -357,8 +357,8 @@ logo_height:    equ     ($ - logo_names) / logo_width
         ENDIF
 ;
         IF VDP = V9938
-                ; Save the RAM at logo_buffer to VRAM page 1; it is put back
-                ; after the logo, so programs can keep data in RAM over a reset.
+                ; Save the RAM at logo_buffer to VRAM page 1; logo_restore puts it
+                ; back, so programs can keep data in RAM over a reset.
                 ld      a,$40                   ; write
                 call    logo_vram
                 call    logo_otir
@@ -372,8 +372,21 @@ logo_height:    equ     ($ - logo_names) / logo_width
                 ld      a,5
                 call    $5f
 
-                ld      hl,palette1
-                call    setpalette
+                ld      a,1                     ; the keyboard answers from here on: a password may be typed early
+                ld      (SCNCNT),a
+                call    logo_background
+                di
+                xor     a
+                out     ($99),a
+                ld      a,128+ 16
+                out     ($99),a
+                ld      b,16
+logo_flat:      ld      a,e
+                out     ($9a),a
+                ld      a,d
+                out     ($9a),a
+                djnz    logo_flat
+                ei
 
                 call    $41
 
@@ -435,10 +448,15 @@ loop_logo:      ld      a,2
                 otir
                 jr      loop_logo
 
-done_logo:      ld      bc,32
-                ld      de,logo_buffer
-                ld      hl,palette1
-                ldir
+done_logo:
+                call    logo_background
+                ld      hl,logo_buffer
+                ld      b,16
+logo_fade:      ld      (hl),e
+                inc     hl
+                ld      (hl),d
+                inc     hl
+                djnz    logo_fade
 
                 ld      hl,22 *8
                 ld      (GRPACX),hl
@@ -451,6 +469,10 @@ done_logo:      ld      bc,32
                 ld      hl,logo_ver
                 call    prn_text
                 ld      (LOGOPR),a
+                ld      h,a                     ; 0: the last point drawn is 0,0 for who comes next
+                ld      l,a
+                ld      (GRPACX),hl
+                ld      (GRPACY),hl
 
                 call    $44
 
@@ -553,20 +575,170 @@ glare_loop:
 
                 djnz    glare_loop
 
-                xor     a                       ; read
-                call    logo_vram
-                call    logo_inir
-                xor     a
-                jp      logo_bank
+                call    logo_title
+                jp      logo_restore
 
-setpalette:     di
+setpalette:
+                push    hl
+                call    logo_background
+                pop     hl
+                di
                 xor     a
                 out     ($99),a
                 ld      a,128+ 16
                 out     ($99),a
-                ld      bc,32 *256+ $9a
+                ld      bc,2 *256+ $9a
+                otir
+                out     (c),e                   ; colour 1: the background SET TITLE keeps
+                inc     hl
+                out     (c),d
+                inc     hl
+                ld      b,28
                 otir
                 ei
+                ret
+
+; What SET TITLE and SET PASSWORD keep in the clock chip's block 3: register 0 tells what it is, 0 = a title, 1 = a
+; password, 2 = a prompt. A title has six characters from register 1 on, the low half first, 0 = no more. A
+; password has 1, 2, 3 and its CRC. Colours and rules as on the NMS 8250, the FS-A1WSX and the FS-A1GT.
+; Evidence: evidence/bootset_probe.out.
+
+; DE := the background in palette form, the colour (0-3) in block 2, register 11
+logo_background:
+                ld      c,$2B
+                call    logo_clock
+                and     3
+                add     a,a
+                ld      e,a
+                ld      d,0
+                ld      hl,logo_backgrounds
+                add     hl,de
+                ld      e,(hl)
+                inc     hl
+                ld      d,(hl)
+                ret
+logo_backgrounds:
+                dw      $327,$420,$272,$570     ; green, red, blue
+
+; The title; a full one (six characters) waits for a key. Or the password, until it is right.
+logo_title:
+                ld      a,8                     ; only the dots of the characters
+                ld      (LOGOPR),a
+                ld      c,$30
+                call    logo_clock
+                inc     c
+                or      a
+                jr      nz,logo_password
+                ld      hl,13 *8
+                ld      (GRPACX),hl
+                ld      hl,15 *8
+                ld      (GRPACY),hl
+                ld      b,6
+logo_title_loop:
+                call    logo_clock_byte
+                or      a
+                jr      z,logo_title_end
+                push    bc
+                ld      ix,$0089                ; GRPPRT
+                call    $15f
+                pop     bc
+                djnz    logo_title_loop
+                call    $9f                     ; CHGET
+logo_title_end:
+                xor     a
+                ld      (LOGOPR),a
+                ld      h,a
+                ld      l,a
+                ld      (GRPACX),hl
+                ld      (GRPACY),hl
+                ret
+
+logo_password:
+                dec     a
+                jr      nz,logo_title_end
+                call    logo_clock
+                inc     c
+                dec     a
+                jr      nz,logo_title_end
+                call    logo_clock_byte
+                cp      $32
+                jr      nz,logo_title_end
+                ld      a,7                     ; GRAPH and STOP held: not asked
+                call    $141                    ; SNSMAT
+                and     $10
+                ld      b,a
+                ld      a,6
+                call    $141
+                and     4
+                or      b
+                jr      z,logo_title_end
+                ld      c,$34
+                call    logo_clock_byte
+                ld      e,a
+                call    logo_clock_byte
+                ld      d,a
+                push    de
+                ld      hl,8 *8
+                ld      (GRPACX),hl
+                ld      hl,15 *8
+                ld      (GRPACY),hl
+                ld      hl,logo_password_text
+                call    prn_text
+                pop     de
+logo_password_again:
+                ld      hl,0
+logo_password_key:
+                call    $9f                     ; nothing is shown, and every key counts: BS too
+                cp      13
+                jr      z,logo_password_done
+                xor     h                       ; the CRC-16 SET PASSWORD keeps: polynomial $8005, the high bit first
+                ld      h,a
+                ld      b,8
+logo_password_bit:
+                add     hl,hl
+                jr      nc,logo_password_shifted
+                ld      a,h
+                xor     $80
+                ld      h,a
+                ld      a,l
+                xor     5
+                ld      l,a
+logo_password_shifted:
+                djnz    logo_password_bit
+                jr      logo_password_key
+logo_password_done:
+                or      a
+                sbc     hl,de
+                jr      nz,logo_password_again
+                jr      logo_title_end
+logo_password_text:
+                db      "Password:",0
+
+; A = the byte in the clock chip at C, the low half, and C + 1. C := C + 2. Keeps B, DE.
+logo_clock_byte:
+                push    de
+                call    logo_clock
+                ld      e,a
+                inc     c
+                call    logo_clock
+                inc     c
+                rlca
+                rlca
+                rlca
+                rlca
+                or      e
+                pop     de
+                ret
+
+; A = the four bits in the clock chip at C
+logo_clock:
+                push    bc
+                push    de
+                ld      ix,$01F5                ; REDCLK
+                call    $15f
+                pop     de
+                pop     bc
+                and     15
                 ret
 
 prn_text:
@@ -857,8 +1029,8 @@ msx2logodata:
                 call    $17d
                 ; MSX2+ logo version
 
-                ; Save the RAM at logo_buffer to VRAM page 1; it is put back
-                ; after the logo, so programs can keep data in RAM over a reset.
+                ; Save the RAM at logo_buffer to VRAM page 2; logo_restore puts it
+                ; back, so programs can keep data in RAM over a reset.
                 ld      a,$40                   ; write
                 call    logo_vram
                 call    logo_otir
@@ -935,11 +1107,7 @@ loop_logo_1:    ld      a,2
                 otir
                 jr      loop_logo_1
 
-done_logo_1:    ld      bc,32
-                ld      de,logo_buffer
-                ld      hl,palette1_1
-                ldir
-
+done_logo_1:
                 ld      hl,22 *8
                 ld      (GRPACX),hl
                 ld      hl,12 *8 +1
@@ -951,88 +1119,29 @@ done_logo_1:    ld      bc,32
                 ld      hl,logo_ver_1
                 call    prn_text_1
                 ld      (LOGOPR),a
+                ld      h,a                     ; 0: the last point drawn is 0,0 for who comes next
+                ld      l,a
+                ld      (GRPACX),hl
+                ld      (GRPACY),hl
 
-                call    $44
-
-palette_loop_1:
-                ld      b,16
-                ld      de,palette2_1
-                ld      hl,logo_buffer
-palette_color_1:
-                ld      a,(de)                  ; change red
-                and     240
-                ld      c,a
-                ld      a,(hl)
-                and     240
-                cp      c
-                jr      z,palette_red_done_1
-                jr      nc,palette_red_down_1
-                add     a,16
-                jr      palette_red_done_1
-palette_red_down_1:
-                sub     16
-palette_red_done_1:
-                ld      c,a
-                ld      a,(hl)
-                and     15
-                or      c
-                ld      (hl),a
-
-                ld      a,(de)
-                and     15
-                ld      c,a
-                ld      a,(hl)
-                and     15
-                cp      c
-                jr      z,palette_blue_done_1
-                jr      nc,palette_blue_down_1
-                inc     a
-                jr      palette_blue_done_1
-palette_blue_down_1:
-                dec     a
-palette_blue_done_1:
-                ld      c,a
-                ld      a,(hl)
-                and     240
-                or      c
-                ld      (hl),a
-                inc     de
-                inc     hl
-
-                ld      a,(de)
-                ld      c,a
-                ld      a,(hl)
-                cp      c
-                jr      z,palette_green_done_1
-                jr      nc,palette_green_down_1
-                inc     a
-                jr      palette_green_done_1
-palette_green_down_1:
-                dec     a
-palette_green_done_1:
-                ld      (hl),a
-                inc     de
-                inc     hl
-                djnz    palette_color_1
-
-                ld      hl,logo_buffer
-                call    setpalette_1
-
-                ld      b,6
-palette_wait_1:
-                halt
-                djnz    palette_wait_1
-
-                ld      b,32
-                ld      de,palette2_1
-                ld      hl,logo_buffer
-palette_check_1:
-                ld      a,(de)
-                cp      (hl)
-                jr      nz,palette_loop_1
-                inc     de
-                inc     hl
-                djnz    palette_check_1
+                ld      a,($2D)
+                cp      3
+                jr      nz,logo_named
+                ld      hl,20 *8
+                ld      (GRPACX),hl
+                ld      hl,14 *8
+                ld      (GRPACY),hl
+                ld      a,8
+                ld      (LOGOPR),a
+                ld      hl,logo_turbor
+                call    prn_text_1
+                ld      (LOGOPR),a
+                ld      h,a
+                ld      l,a
+                ld      (GRPACX),hl
+                ld      (GRPACY),hl
+logo_named:
+                call    logo_slide
 
                 ld      b,9
                 ld      hl,glare_1
@@ -1053,11 +1162,211 @@ glare_loop_1:
 
                 djnz    glare_loop_1
 
-                xor     a                       ; read
-                call    logo_vram
-                call    logo_inir
+                jp      logo_restore
+
+; The picture slides into view: page 1, which is empty, is shown first, and in 33 frames the screen moves to page 0.
+; On an MSX2+ the even lines come from the left and the odd ones from the right; on a turbo R all come from the left,
+; in a wave that calms down. The screen's two pages count as one of 512 pixels wide (R#25), and every line has
+; its own shift, from a table that is made anew for each frame.
+SLIDE_LINES:    equ     128                     ; from the top; the picture ends above it
+slide_table:    equ     logo_buffer + $1000     ; the picture is in video memory by now; at the start of a page of 256
+logo_slide:
+                ld      hl,logo_empty
+                call    logo_fill
+                ld      hl,palette2_1
+                call    setpalette_1
+                ld      hl,logo_wide            ; both pages, and page 1 in view
+                call    logo_scroll
+                call    $44
+                di
+                ld      e,32                    ; E = the frames to go; the distance is E * E / 4
+logo_slide_lp:
+                call    logo_table
+                call    logo_lines
+                dec     e
+                jp      p,logo_slide_lp
+                ei
+                ld      hl,logo_normal
+; R#2, R#25, R#26 and R#27 := the four bytes at HL
+logo_scroll:
+                di
+                ld      a,(hl)
+                inc     hl
+                out     ($99),a
+                ld      a,128+ 2
+                out     ($99),a
+                ld      a,25
+                out     ($99),a
+                ld      a,128+ 17
+                out     ($99),a
+                ld      bc,3 *256+ $9b
+                otir
+                ei
+                ret
+logo_wide:      db      $3f,3,32,0
+logo_normal:    db      $1f,0,0,0
+
+; The table for E: 32 lines, each its R#26 (steps of 8 to the left) and R#27 (0-7 to the right), and again to the end.
+; Keeps E.
+logo_table:
+                ld      d,0
+                ld      h,d
+                ld      l,d
+                ld      b,e
+                inc     b
+                jr      logo_square
+logo_square_lp: add     hl,de
+logo_square:    djnz    logo_square_lp
+                srl     h
+                rr      l
+                srl     h
+                rr      l
+                push    hl
+                pop     ix                      ; IX = the distance
+                ld      iy,slide_table
+                ld      hl,logo_sine
+                ld      c,16
+logo_table_lp:
+                push    hl
+                ld      a,($2D)
+                cp      3
+                ld      a,(hl)
+                push    ix
+                pop     hl
+                jr      z,logo_wave
+                call    logo_entry              ; the even line from the left
+                call    logo_negate             ; the odd one from the right
+                call    logo_entry
+                jr      logo_table_nx
+logo_wave:                                      ; the distance + and - the sine times E / 16
+                push    hl
+                ld      b,a
+                inc     b
                 xor     a
-                jp      logo_bank
+                ld      h,a
+                ld      l,a
+                jr      logo_times
+logo_times_lp:  add     hl,de
+logo_times:     djnz    logo_times_lp
+                ld      b,4
+logo_div:       srl     h
+                rr      l
+                djnz    logo_div
+                pop     af                      ; the distance
+                push    bc
+                push    af
+                pop     bc                      ; BC = the distance
+                push    hl
+                add     hl,bc
+                call    logo_entry
+                pop     hl
+                call    logo_negate
+                add     hl,bc
+                ld      a,l
+                ld      bc,30                   ; the second half of the wave, 16 lines on
+                add     iy,bc
+                call    logo_entry
+                ld      bc,-32
+                add     iy,bc
+                pop     bc
+logo_table_nx:
+                pop     hl
+                inc     hl
+                dec     c
+                jr      nz,logo_table_lp
+                push    de
+                ld      hl,slide_table
+                ld      de,slide_table + 64
+                ld      bc,SLIDE_LINES * 2
+                ldir
+                pop     de
+                ret
+
+; IY := R#26 and R#27 for HL dots to the left, 0-511; IY goes on. Keeps BC, DE, HL.
+logo_entry:
+                push    hl
+                ld      a,l
+                neg
+                and     7
+                ld      (iy+1),a
+                ld      a,l
+                add     a,7
+                ld      l,a
+                jr      nc,logo_entry_nc
+                inc     h
+logo_entry_nc:
+                srl     h
+                rr      l
+                srl     l
+                srl     l
+                ld      a,l
+                and     63
+                ld      (iy+0),a
+                inc     iy
+                inc     iy
+                pop     hl
+                ret
+
+; HL := -HL
+logo_negate:
+                xor     a
+                sub     l
+                ld      l,a
+                sbc     a,a
+                sub     h
+                ld      h,a
+                ret
+
+; Shows one frame with the table: each line's two bytes are written in the border at the end of the line before it. The
+; line's start is what is waited for, as that is noticed up to 33 cycles late and the border lasts 57: the writes come 172
+; and 184 cycles after it, at 3.58 MHz. The table moves two lines a frame, so that the wave runs. Keeps E.
+logo_lines:
+                ld      a,e
+                and     15
+                add     a,a
+                add     a,a
+                ld      l,a
+                ld      h,slide_table / 256
+                ld      a,2                     ; S#2: bit 6 is the vertical border, bit 5 the horizontal one
+                out     ($99),a
+                ld      a,128+ 15
+                out     ($99),a
+logo_lines_bot: in      a,($99)
+                and     $40
+                jr      z,logo_lines_bot
+logo_lines_top: in      a,($99)
+                and     $40
+                jr      nz,logo_lines_top
+                ld      c,$9b
+                ld      d,SLIDE_LINES
+logo_lines_lp:
+                in      a,($99)
+                and     $20
+                jr      nz,logo_lines_lp
+                ld      a,26
+                out     ($99),a
+                ld      a,128+ 17
+                out     ($99),a
+                ld      b,5
+logo_lines_dly: djnz    logo_lines_dly
+                nop
+                ld      b,(hl)
+                inc     hl
+                ld      a,(hl)
+                inc     hl
+logo_lines_wr:  out     (c),b
+                out     ($9b),a
+                dec     d
+                jr      nz,logo_lines_lp
+                xor     a
+                out     ($99),a
+                ld      a,128+ 15
+                out     ($99),a
+                ret
+
+logo_sine:      db      0,3,6,9,11,13,15,16,16,16,15,13,11,9,6,3
+logo_empty:     dw      0,256,256,256
+                db      0,0,$c0
 
 setpalette_1:   di
                 xor     a
@@ -1132,6 +1441,7 @@ palette10_1:    dw      $000,$327,$117,$000,$111,$333,$555,$777
 glare_1:        dw      palette3_1,palette4_1,palette5_1,palette6_1
                 dw      palette7_1,palette8_1,palette9_1,palette10_1,palette2_1
 ;
+logo_turbor:    db      "turbo R",0
 logo_ver_1:
                 db      "V"
                 incbin  "../version.txt"
@@ -1349,13 +1659,17 @@ msx2logodata_1:
         ENDIF
 ;
         IF VDP = V9938 OR VDP = V9958
-; Sets the VDP up for the RAM the picture is unpacked in, at VRAM $08000
+; Sets the VDP up for the RAM the picture is unpacked in, at VRAM $08000, or $10000 on an MSX2+ and a turbo R, which show page 1
 ; Input:     A  - $40 to write, 0 to read
 ; Output:    HL = logo_buffer; B, C for logo_otir and logo_inir; D = 256s
 ; Registers: AF, E
 logo_vram:
                 ld      e,a
+        IF VDP = V9958
+                ld      a,4
+        ELSE
                 ld      a,2
+        ENDIF
                 call    logo_bank
                 xor     a
                 di
@@ -1389,8 +1703,92 @@ logo_inir:
                 jr      nz,logo_inir
                 ret
 
+; Puts the RAM back from VRAM and wipes page 1, for a program that looks at it without a CLS, and the copy. After its own logo
+; page 1 is empty on the NMS 8250, VG 8230, HB-F700P and HB-F1XD, and full of colour 5 on the FS-A1WSX and FS-A1GT.
+; Evidence: evidence/bootvram_probe.out.
+logo_restore:
+                xor     a                       ; read
+                call    logo_vram
+                call    logo_inir
+                xor     a
+                call    logo_bank
+        IF VDP = V9958
+                ld      hl,logo_wipe2
+                call    logo_fill
+        ENDIF
+                ld      hl,logo_wipe
+; Fills a part of video memory once the VDP is free: HL -> R#36 to R#46
+logo_fill:
+                di
+                ld      a,2
+                out     ($99),a
+                ld      a,128+ 15
+                out     ($99),a
+logo_fill_wait: in      a,($99)
+                rrca
+                jr      c,logo_fill_wait
+                xor     a
+                out     ($99),a
+                ld      a,128+ 15
+                out     ($99),a
+                ld      a,36
+                out     ($99),a
+                ld      a,128+ 17
+                out     ($99),a
+                ld      bc,11 *256+ $9b
+                otir
+                ei
+                ret
+; X, Y, width, height, colour, direction, HMMV
+logo_wipe:      dw      0,256,256,256
+        IF VDP = V9958
+                db      $55,0,$c0
+logo_wipe2:     dw      0,512,256,85
+        ENDIF
+                db      0,0,$c0
+
+; The main ROM finds the size of the video memory with a byte it writes at VRAM $10000, and leaves it there
+logo_sizebyte:
+                ld      a,4                     ; R#14: $10000
+                call    logo_bank
+                di
+                xor     a
+                out     ($99),a
+                ld      a,$40
+                out     ($99),a
+                ei
+                xor     a
+                out     ($98),a
+                jp      logo_bank
+
 logo_buffer:    equ     $c000
 logo_size:      equ     128 * 85                ; 85 lines of SCREEN 5
         ENDIF
 ;
+; The boot banner. The main ROM prints it through logo_info, at a fixed address,
+; because its own page 0 has no room for the text.
+                ds      $bf80 - $,$ff
+logo_info:
+        IF VDP = TMS99X8
+                ld      hl,$2020                ; the logo's colours go, but for the 32 bytes SCREEN 1 uses; the VG-8020 has 0 there
+                ld      bc,$07E0
+                xor     a
+                call    $56                     ; FILVRM
+        ELSE
+                call    logo_sizebyte
+        ENDIF
+                ld      hl,logo_proginfo
+logo_info_lp:
+                ld      a,(hl)
+                or      a
+                ret     z
+                call    $a2             ; CHPUT
+                inc     hl
+                jr      logo_info_lp
+logo_proginfo:
+                ;       [01234567890123456789012345678]
+                include "../derived/asm/version.asm"
+                db      $0D,$0A
+                include "locale.asm"
+                db      $0D,$0A,$0D,$0A,$00
                 ds      $c000 - $,$ff

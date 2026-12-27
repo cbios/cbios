@@ -41,6 +41,7 @@
       <secondary slot="0">
         <RAM id="Main RAM">
           <mem base="0x0000" size="0x10000"/>
+          <initialContent encoding="gz-base64">eNr7/5+B4f8IxiPb9///AwCQcf8B</initialContent>
         </RAM>
       </secondary>
       <secondary slot="1">

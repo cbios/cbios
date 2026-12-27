@@ -62,7 +62,21 @@ SYSFLAGS:       equ     $F4             ; MSX2+ System flags,
                                         ; bit 7: Boot method
                                         ;        (1=soft boot, no logo)
 
+S1990_REG:      equ     $E4             ; turbo R: the S1990's register number
+S1990_DATA:     equ     $E5             ; turbo R: that register
 SYSTIMER:       equ     $E6             ; turbo R: counts up every 3.911 us
+; The turbo R's PCM. PCM_DATA is the D/A converter, $80 for silence. PCM_CTRL:
+; bits 1-0: sound out; bit 2: filter; bit 3: input on; bit 4: hold the input;
+; reading bit 7: the input is at or above the D/A converter's level.
+PCM_DATA:       equ     $A4
+PCM_CTRL:       equ     $A5
+PCM_PLAYS:      equ     $03             ; PCM_CTRL while it plays or rests
+; C-BIOS's own entries at the end of the turbo R's sub-ROM: the main ROM's
+; PCMPLY and PCMREC go on there.
+SUB_MEMDEV:     equ     $3FF4   ; BASIC's: mem_device, basic_ramdisk.asm
+SUB_ERRTEXT:    equ     $3FF7   ; BASIC's: mem_error_text, basic_ramdisk.asm
+SUB_PCMPLY:     equ     $3FFA
+SUB_PCMREC:     equ     $3FFD
                                         ; (14 clock cycles at 3.58 MHz)
 
 MIDI_STAT:      equ     $E9             ; turbo R MSX-MIDI status

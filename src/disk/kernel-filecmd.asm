@@ -8,23 +8,23 @@
 ; --- hk_kill: KILL's body, run in the disk ROM (disk/docs/hooks/H.KILL.md) ---
 ; Main's ex_kill hands the cursor over and decodes the status; the body is here.
 ;
-;   in   FN_RESUME = the statement cursor, just past the KILL token
-;   out  A = the disposition, decoded by hkn_done; FN_RESUME = the resume cursor;
+;   in   TEMP2 = the statement cursor, just past the KILL token
+;   out  A = the disposition, decoded by hkn_done; TEMP2 = the resume cursor;
 ;        CF = 1 (claimed), which is what chan_gate tests
 ;
 ; No `ei`: measured on a real disk, KILL advances TIME the same with and without one; the verb
-; takes ~33 ms and subrom_call re-enables interrupts itself.
+; takes ~33 ms and BASIC enables interrupts itself.
 ; Evidence: evidence/xslot_kill_ei.py.
 hk_kill:
                 ; MS-BASIC's statement hook on any BASIC: HL = the text past KILL. fb_fname parses the
                 ; name (may raise 13 / 56 / 62); hkn_done ends the statement.
                 call    fb_fname            ; DISK_FCB_NAME; HL = the text past the name
+                call    hkd_end             ; anything more: nothing is deleted
                 push    hl                  ; hkn_done's slot: the cursor
                 ; The delete is the kernel's FDEL, as the CF-3300's KILL (evidence/AE_basdup.out). The mount
                 ; first keeps a disk-offline KILL answering `Disk offline`: FDEL answers a failed mount as no match.
                 call    fat_mount
-                ld      a,2                 ; mount / DSKIO error -> disk_error
-                jr      c,hkk_done
+                jp      c,hkn_io            ; mount / DSKIO error: main raises it
                 ; An open file is refused before anything is deleted: 64 `File still open`, for a file open for
 ; output or input, live or saved channel, and through a wildcard (CF-3300). Returned as DISKOP_ERR + status 2.
                 call    hkk_open_check      ; CF=1: an open file matches the pattern
@@ -32,20 +32,15 @@ hk_kill:
                 ld      de,DISK_FCB_NAME-1  ; the drive byte, then the name: all FDEL reads
                 call    fdel_body           ; every match: A = 0 deleted, $FF none, 2 an I/O error
                 inc     a                   ; -> 1 / 0 / 3
-                cp      3
-                jr      nz,hkk_done
-                dec     a                   ; the I/O error: 2
-hkk_done:
-                ; The disposition goes to hkn_done in A and is decoded there; no RAM cell holds it.
-                jr      hkn_done            ; 0 none matched / 1 deleted / 2 mount error or open file
+                jr      hkn_fcb
 
 ; --- hk_name: NAME's body, run in the disk ROM (MSX2 TH hook; disk/docs/hooks/H.NAME.md) ---
 ;
-;   in   FN_RESUME = the statement cursor, just past the NAME token
+;   in   TEMP2 = the statement cursor, just past the NAME token
 ;   out  A = the disposition, decoded by hkn_done; CF = 1 (claimed)
 ;
 ; NAME's outcomes are KILL's three (0 not found, 1 done, 2 mount / I-O), decoded by hkn_done;
-; the missing-`AS` syntax error is a fourth, status 4.
+; the missing `AS` is Syntax error.
 ;
 ; `AS` is read straight from the program text (RAM, always mapped), so no call-back.
 hk_name:
@@ -63,18 +58,19 @@ hk_name:
                 call    ff_name             ; locate the old file: FWR_DIRSEC / DIROFF
                 jp      c,hkn_nf
                 ; The rename is the kernel's FREN, as the CF-3300's NAME enters SFIRST and then FREN
-                ; (evidence/AE_basdup.out). Its FCB is built on the stack: +0 the drive (0, the one the parse
-                ; selected), +1 the old name, +17 the new one, both upper case as the entries are.
+                ; (evidence/AE_basdup.out). Its FCB is built on the stack: +0 the old name's drive,
+                ; +1 the old name, +17 the new one, both upper case as the entries are.
                 pop     bc                  ; BC = the new name's text
                 ld      hl,-28
                 add     hl,sp
                 ld      sp,hl               ; [FCB]
                 ex      de,hl               ; DE = the FCB
                 push    bc                  ; [text][FCB]
-                xor     a
+                ld      hl,DK_FCB_DRV
+                ld      a,(hl)
                 ld      (de),a              ; +0
                 inc     de
-                ld      hl,DISK_FCB_NAME
+                inc     hl
                 call    cpy_up11            ; +1..11 the old name
                 pop     hl                  ; the new name's text
                 call    fb_fname            ; -> DISK_FCB_NAME (may raise); HL past it
@@ -86,6 +82,14 @@ hk_name:
                 call    cpy_up11            ; +17..27 the new name
                 ld      hl,2
                 add     hl,sp
+                ld      a,(DK_FCB_DRV)      ; the new name's drive: none typed (0), or the old one's
+                or      a
+                jr      z,hkn_same
+                ld      c,(hl)
+                call    same_drv
+                ld      a,71                ; Rename across disk
+                jp      nz,hnd_raise
+hkn_same:
                 ex      de,hl               ; DE = the FCB
                 call    fren_wild           ; A 0 renamed; $FF Cy none, $FF NC the new name exists; 2 I/O
                 ld      b,a
@@ -96,25 +100,24 @@ hk_name:
                 add     hl,sp
                 ld      sp,hl               ; the FCB let go
                 push    de                  ; hkn_done's slot
-                ld      a,b
-                or      a
-                ld      a,1
-                jr      z,hkn_done          ; renamed
-                ld      a,b
-                cp      2
-                jr      z,hkn_done          ; I/O: the pending disk code
+                inc     b
+                ld      a,b                 ; 1 renamed, 3 an I/O error, 0 $FF
+                jr      nz,hkn_fcb
                 ; A new name that already exists is 65 `File already exists` (CF-3300).
                 ; Evidence: evidence/t6enum_b8_zb.out.
                 inc     c
                 jr      nz,hkn_exists
-                xor     a                   ; none renamed (a hidden file FREN skips): File not found
-                jr      hkn_done
+                                            ; A = 0: none renamed (a hidden file FREN skips): File not found
+hkn_fcb:                                    ; A = FDEL's / FREN's answer + 1
+                cp      3
+                jr      nz,hkn_done
+                jr      hkn_io
 hkn_open:                                   ; shared by KILL's and COPY's open arms
                 ld      a,64                ; `File still open`
                 db      $01                 ; ld bc,nn: skips the next load (BC is dead to hk_err_exit)
 hkn_exists:
                 ld      a,65                ; `File already exists`
-                ld      (DISKOP_ERR),a      ; reported by disk_error through status 2 (hkn_io)
+                ld      (DISKOP_ERR),a      ; main raises it on status 2 (hkn_io)
 hkn_io:
                 ld      a,2                 ; mount / I-O -> the mapped disk code
                 jr      hkn_done
@@ -125,49 +128,20 @@ hkn_noas:
                 ld      hl,DISK_FCB_NAME
                 call    hk_srcfind
                 jr      c,hkn_done          ; A = 2 (I/O) or 0 (missing -> 53)
-hkn_syn:
-                ld      a,4                 ; no `AS` -> Syntax error
-hkn_done:
-                ; The end of KILL, NAME and COPY. A = 1 done: the next statement (fb_stmt_end);
-                ; 0 -> 53 File not found; 2 -> the code pending in DISKOP_ERR; 3 -> 5 Illegal
-                ; function call; 4 -> 2 Syntax error, raised through ERROR. The text cursor is
-                ; the slot on the stack.
-                pop     hl
-                dec     a
-                jp      z, fb_stmt_end      ; 1
-                ld      b, a                ; 0 / 2 / 3 / 4 -> -1 / 1 / 2 / 3
-                ld      a, 53
-                inc     b
-                jr      z, hnd_raise        ; 0: File not found
-                ld      a, (DISKOP_ERR)
-                dec     b
-                dec     b
-                jr      z, hnd_raise        ; 2: the pending disk code
-                ld      a, 5
-                dec     b
-                jr      z, hnd_raise        ; 3: Illegal function call
-                ld      a, 2                ; 4: Syntax error
-hnd_raise:
-; hk_err_exit: an error from a hook handler under any BASIC, A = the code: E := it, then CALBAS into
-; ERROR ($406F, MS-BASIC's published entry), measured. ERROR resets the stack, so the frames above are let go.
-; evidence/AE_fbkill_err.out, AE_fbkill_err_zb.out.
-hk_err_exit:
-                ld      e, a
-                ld      ix, $406F
-                jp      $0159               ; CALBAS
+                jp      hkd_syn             ; no `AS` -> Syntax error
 
 ; --- hk_copy: COPY's body, both halves, in the disk ROM (MSX2 TH hook; disk/docs/hooks/H.COPY.md) ---
 ;
-;   in   FN_RESUME = the statement cursor, just past the COPY token
+;   in   TEMP2 = the statement cursor, just past the COPY token
 ;   out  A = the disposition, decoded by hkn_done; CF = 1 (claimed)
 ;
-; Dispositions are KILL's 0/1/2 plus 3 = ERR 5 and 4 = ERR 2. A missing `TO` folds into 3: the CF-3300
+; Dispositions are KILL's 0/1/2 plus 3 = ERR 5. A missing `TO` folds into 3: the CF-3300
 ; parses the one-argument form and refuses it with ERR 5, not ERR 2 (evidence/AE_copynoto.out).
 ;
 ; The one 8.3 buffer is reused, so the source is stashed first: DISK_FCB_NAME moves into
 ; COPY_SRC so the destination can overwrite it. The other order copies a file onto itself.
 hk_copy:
-                call    fb_fname            ; the source; HL past it
+                call    hk_patarg           ; the source; HL past it
                 push    hl                  ; hkn_done's slot (the cursor after the destination goes in)
                 ld      hl,DK_FCB_DRV       ; stash the source: its drive, then its name
                 ld      de,COPY_SRCDRV      ; owned by COPY alone
@@ -179,18 +153,19 @@ hkc_to:
                 cp      TO_TOKEN
                 jr      nz,hkc_noto         ; no `TO`: ERR 5 at the statement's end, else ERR 2
                 inc     hl
-                call    fb_fname            ; destination name -> DISK_FCB_NAME (may raise); HL past it
+                call    hk_patarg           ; destination name -> DISK_FCB_NAME (may raise); HL past it
                 ex      (sp),hl             ; the slot := the cursor
                 ; An open source or destination is 64 (CF-3300). DISK_FCB_NAME holds the destination and COPY_SRC
-; the source; hoc_name takes the source's pattern at DE.
-                call    fat_mount           ; for hkk_open_check's reads;
-                jr      c,hkc_go            ; on failure hkc_body reports it
+; the source; hoc_name takes the source's pattern at DE. No disk is read for this, so a machine with one drive does
+; not ask for a diskette first (evidence/copydrive_probe.py).
                 call    hkk_open_check      ; the destination
                 jr      c,hkn_open          ; `File still open`: NAME's arm
                 ld      de,COPY_SRC
                 call    hoc_name            ; the source
                 jr      c,hkn_open
-hkc_go:
+                pop     hl
+                push    hl
+                call    hkd_end             ; anything more: nothing is copied
                 call    hkc_body            ; A = 0/1/2/3
                 jr      hkc_done
 hkc_noto:
@@ -198,19 +173,39 @@ hkc_noto:
                 ; with 5, but only if the source exists: a missing one is 53. Anything else after the source is
                 ; Syntax error, the source not looked up (the CF-3300 and the NMS 1200,
                 ; evidence/AE_copynoto.out).
-                cp      ':'
-                jr      z,hkc_end
-                or      a
-                jr      nz,hkn_syn
-hkc_end:
+                call    hkd_end
                 ld      hl,COPY_SRC
                 call    hk_srcfind          ; shared with NAME's no-AS
                 jr      c,hkc_done          ; A = 2 (I/O) or 0 (missing -> 53)
 hkc_ref:
                 ld      a,3                 ; refused -> ERR 5
 hkc_done:
-                ; hkc_body returns its disposition in A rather than storing it (see hkk_done).
-                jr      hkn_done            ; 0 / 1 / 2 / 3
+                ; hkc_body returns its disposition in A rather than storing it (see hkn_done).
+                                            ; 0 / 1 / 2 / 3
+hkn_done:
+                ; The end of KILL, NAME and COPY. A = 1 done: the next statement (fb_stmt_end);
+                ; 0 -> 53 File not found; 2 -> the code pending in DISKOP_ERR; 3 -> 5 Illegal
+                ; function call, raised through ERROR. The text cursor is the slot on the stack.
+                pop     hl
+                dec     a
+                jp      z, fb_stmt_end      ; 1
+                ld      b, a                ; 0 / 2 / 3 -> -1 / 1 / 2
+                ld      a, 53
+                inc     b
+                jr      z, hnd_raise        ; 0: File not found
+                ld      a, (DISKOP_ERR)
+                dec     b
+                dec     b
+                jr      z, hnd_raise        ; 2: the pending disk code
+                ld      a, 5                ; 3: Illegal function call
+hnd_raise:
+; hk_err_exit: an error from a hook handler under any BASIC, A = the code: E := it, then CALBAS into
+; ERROR ($406F, MS-BASIC's published entry), measured. ERROR resets the stack, so the frames above are let go.
+; evidence/AE_fbkill_err.out, AE_fbkill_err_zb.out.
+hk_err_exit:
+                ld      e, a
+                ld      ix, $406F
+                jp      $0159               ; CALBAS
 
 
 
@@ -254,25 +249,18 @@ hk_srcfind:
 hk_files:
                 ; Evidence: evidence/AE_fbfiles_entry.out.
                 ei                          ; the hook arrives DI (CALSLT)
-                dec     a                   ; Z: LFILES
-                ld      a,DISKOP_SEL_FILES
-                jr      nz,hkf_sel
-                ld      a,DISKOP_SEL_LFILES
-hkf_sel:
+                dec     a                   ; DISKOP_SEL_LFILES (0), or DISKOP_SEL_FILES (any other value)
                 push    af                  ; the selector, across the evaluator
                 xor     a
-                ld      (FILES_HASPAT),a    ; no pattern yet
-                ld      (DK_FCB_DRV),a      ; and the default drive (A:) until one is typed
+                ld      (DK_FCB_DRV),a      ; the default drive (A:) and every file, until a name is typed
+                call    fcb_all
                 call    skip_sp             ; skip blanks before the filespec
 hkf_chk:
                 or      a
                 jr      z,hkf_run           ; end of statement -> whole directory
                 cp      COLON
                 jr      z,hkf_run           ; `FILES:...` -> ditto
-                call    fb_fstr             ; an expression (may raise 13 / 24): HL = the name, DE = past it
-                push    de
-                call    hkf_pat             ; the name, or none
-                pop     hl                  ; the text past the pattern
+                call    hk_patarg           ; HL = the text past the pattern
 hkf_run:
                 pop     af                  ; the selector, asserted only now
                 push    hl                  ; hkn_done's slot: the cursor
@@ -284,10 +272,10 @@ hkf_run:
 ; --- hkf_body: the directory search and the 8.3 emit (disk/docs/hooks/H.FILE.md) ---
 ;
 ;   in   FILES_OP = DISKOP_SEL_FILES | DISKOP_SEL_LFILES (op AND sink AND
-;        layout); FILES_HASPAT = 1 if DISK_FCB_NAME holds an 8.3 wildcard
+;        layout); DISK_FCB_NAME = the 8.3 pattern
 ;   out  FILES_HIT = 0 nothing matched / 1 ok / 2 mount or DSKIO error
 ;
-; FILES_HIT is working state here, in the pattern flag's cell once that is read. The end reads it
+; FILES_HIT is working state here. The end reads it
 ; back to know whether anything was emitted.
 ;
 ; Interrupts: the hook is entered with them off and nothing here turns them on; read_sector is
@@ -304,20 +292,9 @@ hkf_body:
                 ; CON on both references; evidence/AE_filesdev.out). The search FCB is the parse's name block
                 ; (its drive byte is not read under BASIC); the DTA it fills (33 B) is a frame on the stack, and
                 ; the DTA pointer is put back after.
-                ld      a,(FILES_HASPAT)
-                or      a                   ; NZ: a pattern
-                ld      a,0                 ; (flags kept)
+                xor     a
                 ld      (FILES_HIT),a       ; nothing matched yet
                 ld      (DISKOP_ERR),a      ; a failed read leaves its code; the end of the root none
-                jr      nz,hfb_pat
-                ld      hl,DISK_FCB_NAME    ; a bare FILES: every name
-                ld      b,11
-                ld      a,'?'
-hfb_q:
-                ld      (hl),a
-                inc     hl
-                djnz    hfb_q
-hfb_pat:
                 ld      hl,(DOS_DTAPTR)
                 push    hl                  ; [DTA]
                 ld      hl,-33
@@ -342,8 +319,7 @@ hfb_end:
                 ld      sp,hl
                 pop     hl
                 ld      (DOS_DTAPTR),hl     ; the DTA as it was
-                ld      a,(DISKOP_ERR)
-                or      a
+                call    derr
                 jp      nz,hkf_io
                 ; The screen form leaves the cursor where the last entry ended (CF-3300, measured); the printer form
 ; puts the head column back to 0, but only when something was emitted: on no match both machines
@@ -385,9 +361,8 @@ de_name:
                 inc     hl                  ; bytes are printable, so the OR of the three is
                 or      (hl)                ; exactly ' ' only when all three are spaces
                 cp      ' '
+                jr      z,de_dot
                 ld      a,'.'
-                jr      nz,de_dot
-                ld      a,' '
 de_dot:
                 call    df_out
                 pop     hl
@@ -438,117 +413,84 @@ df_out:
                 call    CHPUT
                 jp      dbf_out             ; pop bc / de / hl, ret
 
-; hd_end -- ms_binl's tail: VARTAB := the program's end (DE), the lines relinked, then the statement's end.
-hd_end:         ld      (VARTAB),de         ; the program's end
-                ld      de,(TXTTAB)         ; MS-BASIC's relink ($4253, through CALBAS) from TXTTAB, as the NMS
-                ld      ix,$4253            ; 1200's LOAD: a file saved with other line links (another TXTTAB)
-                call    hkd_calbas          ; lists right (evidence/AE_diskmsent_r5.out)
-                ld      a,(FILNAM)          ; BASIC's run flag: $FF for LOAD ,R
-                inc     a
-                ld      b,$8A               ; LOAD ,R: RUN
-                jr      z,hd_line
-                ld      b,$92               ; LOAD: CLEAR
-; hd_line -- the file closed, then BASIC runs `:RUN` or `:CLEAR` (token B) as a direct-mode line. Both clear
-; the variables and close the files as the reference's LOAD does; RUN then runs the program. (The
-; reference's LOAD ,R keeps other open files open, which RUN does not.)
-hd_line:
-                call    ms_close            ; A = 0, HL = 0
-                dec     hl                  ; $FFFF: direct mode
-                ld      (CURLIN),hl
-                ld      h,b
-                ld      l,':'
-                ld      (BUF),hl
-                ld      l,a
-                ld      h,a
-                ld      (BUF+2),a           ; the statement's end
-                ld      (BUF+3),hl          ; and a zero link: no line follows
-                ld      hl,BUF
-                jp      fb_stmt_end
-; br6_tmpl: CALSLT for a page-1 / page-2 target with page 0 left as the caller's RAM, so a DOS
-; program's buffer below $4000 is not the BIOS while the callee writes it (GETDPB's DPB; the CF-3300
-; runs the callee this way). Page 3 cannot switch itself, so the slot work goes through BR_ENASLT
-; (maps the BIOS in for the switch only, restores page 0): save the caller's slot for page p, ENASLT
-; the target, call it, ENASLT the caller's back. The save word rides the stack, so a callee that
-; CALSLTs cannot clobber it. A page-0 or page-3 target uses the BIOS's CALSLT. Interrupts:
-; BR_ENASLT leaves them off, as the CF-3300's CALSLT returns. LDIR'd to BR6_RAM by install_dos_env;
-; runs from page-3 RAM, so `jr` within and the BR_* / BC_* equates for every absolute reference to itself.
-;   in: IYH = the slot, IX = the address, AF / BC / DE / HL for the target
-; Evidence: evidence/getdpb_entry.out.
-br6_tmpl:
-br_cals_tmpl:
+; wrseq_wr_writeback -- the FCB (IX) after a WRITTEN sequential record (wrseq_body calls this
+; only on A=$00; spec-diskbasic-option-closure.md item 5). Fully register-transparent:
+; preserves AF/BC/DE/HL so wrseq_body returns bdos_seqwrite's exact registers (the kernel
+; mirrors H := B, L := A). Everything comes from this FCB and this call alone, not from a
+; counter shared by all FCBs and both directions:
+;   +32 CR / +12 EX   := R + 1, R = this FCB's own EX * 128 + CR (fcb_rec / fcb_setrec)
+;   +20..23, +24      := fcb_mark_written (BDOSX8)
+;   +16..19           := BDOS_WRBYTES, the size so far (FMAKE zeroed it; stock keeps it)
+;   +26/27            := BDOS_WRFIRST (bsw_first sets it on the first record)
+;   +28/29, +30/31    := BDOS_WRCLUS, the cluster just written, and ITS index in the chain:
+;                        WRBLK_CURSEC = n, the sector swr_pos placed the record in, through
+;                        wfk_cache (spc_div(n)), so a later RDBLK / WRBLK walks from the
+;                        right base through ci_cache.
+wrseq_wr_writeback:
                 push    af
-                ld      a, ixh
-                and     $C0
-                jr      z, bcs_old          ; page 0: the BIOS's CALSLT
-                cp      $C0
-                jr      z, bcs_old          ; page 3: likewise
-                push    hl
-                push    de
                 push    bc
-                ld      d, a                ; D = the page's address high byte ($40 / $80)
-                rlca
-                rlca
-                ld      b, a                ; B = p (1 / 2)
-                in      a, ($A8)
-                call    BC_FIELD
-                ld      c, a                ; C = the caller's primary slot for page p
-                ld      hl, EXPTBL
-                add     a, l
-                ld      l, a
-                bit     7, (hl)
-                jr      z, bcs_have         ; not expanded: the primary is the slot
-                ld      a, l
-                add     a, SLTTBL - EXPTBL  ; SLTTBL[primary]
-                ld      l, a
-                ld      a, (hl)
-                call    BC_FIELD            ; its subslot for page p
-                rlca
-                rlca
-                or      c
-                or      $80
-                ld      c, a                ; C = $80 | sub << 2 | primary
-bcs_have:
-                ld      e, c                ; E = the caller's slot, D = the page
-                ld      (BC_TMP), de
-                ld      h, d
-                ld      a, iyh
-                call    BR_ENASLT           ; the target's slot into page p
-                pop     bc
-                pop     de
+                push    de
+                push    hl
+                call    fcb_next            ; CR / EX := R + 1
+                call    fcb_mark_written    ; +20..23 date/time, +24's 40h cleared (BDOSX8)
+                call    fcb_size_keep       ; +16..19
+                ld      hl, (BDOS_WRFIRST)
+                call    set_hl_first
+                ld      hl, (BDOS_WRCLUS)
+                ld      (FAT_CURCLUS), hl   ; wfk_cache's source: the cluster just written
+                call    wfk_cache           ; +28/29 := it, +30/31 := spc_div(WRBLK_CURSEC)
+wfk_pops:                                   ; (the disk banner's exit too)
                 pop     hl
-                pop     af                  ; the caller's registers for the target
-                ld      iy, (BC_TMP)        ; (IY is CALSLT's input only: free now)
-                push    iy                  ; [the save word][the caller's return]
-                call    BC_JPIX             ; the target -- page 0 the caller's RAM
-                ex      (sp), hl            ; HL = the save word (H page, L slot);
-                push    af                  ; the target's HL waits on the stack
-                push    bc
-                push    de
-                ld      a, l
-                call    BR_ENASLT           ; the caller's slot back into page p
                 pop     de
                 pop     bc
                 pop     af
-                pop     hl                  ; the target's answer, every register
                 ret
-bcs_old:
-                pop     af
-                push    hl
-                ld      hl, $001C           ; CALSLT, through the BIOS (br_go)
-                jp      BR_GO
-bc_field_tmpl:                              ; A := (A >> 2B) AND 3 (B = p, kept)
-                push    bc
-bcf_lp:
-                rrca
-                rrca
-                djnz    bcf_lp
-                pop     bc
-                and     3
+; clk_get -- H, L, D := the clock chip's three numbers at register C and below: year - 1980, month, day from
+; CLK_YEAR; hour, minute, second from CLK_HOUR. 0, 0, 0 without a chip. The clock stands still meanwhile, as on the
+; references, so no digit moves between two reads. Out: A = 0; trashes BC.
+clk_get:
+                ld      hl, 0
+                ld      d, l
+                ld      a, (CLK_FOUND)
+                or      a
+                ret     z
+                xor     a
+                call    clk_mode
+                call    clk_rd2
+                ld      h, a
+                call    clk_rd2
+                ld      l, a
+                call    clk_rd2
+                ld      d, a
+clk_run:                                    ; the clock runs again, its time in view; A = 0
+                ld      a, 8
+                call    clk_mode
+                xor     a
                 ret
-bc_jpix_tmpl:
-                jp      (ix)
-bc_tmp_tmpl:    dw      0
-br6_end:
+; clk_find -- CLK_FOUND := $FF when the clock chip answers, 0 when not: a register of its free RAM (block 2) keeps
+; what is written to it. The register gets its own value back.
+; CLEAN-ROOM: the chip's published register map (MSX2 Technical Handbook, clock-IC) and the flag cell's value on five
+; disk ROMs, read as RAM.
+clk_find:
+                ld      a, $0A
+                call    clk_mode            ; block 2
+                xor     a
+                out     (CLK_REG), a
+                in      a, (CLK_DATA)
+                ld      b, a
+                cpl
+                out     (CLK_DATA), a
+                in      a, (CLK_DATA)
+                xor     b
+                and     $0F                 ; $0F: all four bits turned over
+                ld      c, a
+                ld      a, b
+                out     (CLK_DATA), a
+                ld      a, c
+                add     a, $F1
+                sbc     a, a
+                ld      (CLK_FOUND), a
+                jr      clk_run
 ; Evidence: probes/disk/dskchg.asm, probes/disk/rndfcb.asm, evidence/bisect_A_inpquote.out,
 ;   evidence/diskngram.py, evidence/dskchg_stock2.out, evidence/rndfcb_stock.out.
 

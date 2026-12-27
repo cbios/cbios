@@ -6,7 +6,7 @@
     <manufacturer>C-BIOS</manufacturer>
     <code>MSX2 BR Disk</code>
     <release_year>2010</release_year>
-    <description>An MSX2 machine with a disk drive, using C-BIOS, with Brazillian settings, like 60Hz interrupt frequency.</description>
+    <description>An MSX2 machine with two disk drives, using C-BIOS, with Brazillian settings, like 60Hz interrupt frequency.</description>
     <type>MSX2</type>
     <region>br</region>
   </info>
@@ -55,7 +55,7 @@
         <WD2793 id="C-BIOS Disk">
           <mem base="0x4000" size="0x8000"/>
           <connectionstyle>National</connectionstyle>
-          <drives>1</drives>
+          <drives>2</drives>
           <rom>
             <!--sha1:cbios_disk.rom-->
             <filename>cbios_disk.rom</filename>
@@ -67,6 +67,7 @@
         <MemoryMapper id="Main RAM">
           <mem base="0x0000" size="0x10000"/>
           <size>512</size>
+          <initialContent encoding="gz-base64">eNpj+M8wouEI9z4DAJBx/wE=</initialContent>
         </MemoryMapper>
       </secondary>
 

@@ -57,6 +57,7 @@ install: build
 	ln -s ../../../../cbios/cbios_main_msx2+.rom $(CURDIR)/debian/cbios/usr/share/openmsx/machines/C-BIOS_MSX2+/roms/cbios_main_msx2+.rom
 	ln -s ../../../../cbios/cbios_sub_msx2+.rom $(CURDIR)/debian/cbios/usr/share/openmsx/machines/C-BIOS_MSX2+/roms/cbios_sub_msx2+.rom
 	ln -s ../../../../cbios/cbios_music.rom $(CURDIR)/debian/cbios/usr/share/openmsx/machines/C-BIOS_MSX2+/roms/cbios_music.rom
+	ln -s ../../../../cbios/cbios_kanji_driver.rom $(CURDIR)/debian/cbios/usr/share/openmsx/machines/C-BIOS_MSX2+/roms/cbios_kanji_driver.rom
 
 
 # Build architecture-independent files here.

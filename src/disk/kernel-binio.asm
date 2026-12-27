@@ -40,8 +40,7 @@ bsv_opt:
                 inc     c
                 cp      'S'
                 jr      z,bsv_fl
-                ld      ix,$542F            ; FRMQNT: DE = the address
-                call    CALBAS
+                call    hkd_num             ; DE = the address
                 ex      (sp),hl
                 ld      (hl),e
                 inc     hl
@@ -83,19 +82,18 @@ bsv_open:
                 ld      b,6
 bsv_hdr:
                 ld      a,(hl)
-                call    bsv_put
+; bsv_put -- BSAVE's byte A to the file (dout_put), HL and BC kept (disk/kernel-binio.asm).
+                push    hl
+                push    bc
+                call    dout_put
+                pop     bc
+                pop     hl
                 inc     hl
                 djnz    bsv_hdr
                 call    wr_head             ; the marker and the header, one WRBLK
                 ld      a,$1A
                 call    dout_put            ; kept in the record: written only when the disk is full (dwr_fail)
-                ld      de,(BSV_ARG)
-                ld      hl,(BSV_ARG+2)
-                or      a
-                sbc     hl,de
-                inc     hl                  ; HL = the bytes, DE = the start
-                ld      a,(BSV_FL)
-                and     2
+                call    bsv_len             ; HL = the bytes, DE = the start
                 jp      nz,bld_vram         ; ,S: through the free RAM, as BLOAD ,S
                 call    wr_blk              ; the RAM, one WRBLK straight from the start (the CF-3300's last)
 bin_end:

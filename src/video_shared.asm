@@ -62,7 +62,19 @@ wrtvdp_r1:                              ; VDP R#1 := A
 ; Registers: AF
 wrtvrm:
                 push    af
+        IF VDP = TMS99X8
+                di                      ; SETWRT in line: every dot writes a byte or two
+                ld      a,l
+                out     (VDP_ADDR),a
+                ld      a,h
+                and     $3F
+                or      $40
+                out     (VDP_ADDR),a
+                ei
+                nop                     ; 29 t-states between VRAM accesses
+        ELSE
                 call    setwrt
+        ENDIF
                 pop     af
                 out     (VDP_DATA),a
                 ret
@@ -308,6 +320,23 @@ setwrt:
                 ret
 
 ;--------------------------------
+        IF MODEL_MSX != MODEL_SUBROM
+; $0056 FILVRM for callers outside the BIOS. In SCREEN 0-4 with ACPAGE not 0 it
+; fills from ACPAGE * $100 + the fill byte, as on the MSX2 machines (see nset_addr).
+filvrm_entry:
+                push    de
+                ld      e,a
+                ld      a,(ACPAGE)
+                or      a
+                ld      a,e
+                jr      z,filvrm_page0
+                call    bigfil
+                pop     de
+                ret
+filvrm_page0:
+                pop     de              ; and on into filvrm
+        ENDIF
+;--------------------------------
 ; $0056 FILVRM
 ; Function : fill VRAM with value
 ; Input    : A  - data byte
@@ -323,6 +352,7 @@ filvrm:
                 ld      a,(SCRMOD)
                 cp      5
                 jr      nc,filvrm_new
+filvrm_low:                             ; the first 16K, AF pushed
                 call    setwrt
                 jr      filvrm_cont
 filvrm_new:
@@ -533,7 +563,8 @@ bigfil_lp:
 ; 016Eh NSETRD, 0171h NSETWR
 ; Set the VRAM address to read / to write, as SETRD and SETWRT do for 14 bits
 ; Input:   HL = VRAM address
-;    (ACPAGE) = active VRAM page, in every mode
+;    (ACPAGE) = active VRAM page, in every mode; the main ROM's differ in
+;               SCREEN 0-4, see nset_addr
 ; Changes: AF
 ; Note: The address wraps within 64K.
 nsetrd:
@@ -548,6 +579,44 @@ nset_high:
                 ret
 
 ; Output : A = A13..A8, not sent yet; interrupts disabled
+        IF MODEL_MSX != MODEL_SUBROM
+; ACPAGE is not checked: bits above the page number are added to H.
+;   SCREEN 0-4       : HL, but if ACPAGE is not 0, ACPAGE * $100 + E
+;   SCREEN 5, 6      : bit 0 is A15, bit 1 is A16, bits 7-2 add to H
+;   SCREEN 7 and up  : bit 0 is A16, bits 7-1 add to H
+; SCRMOD 10 goes with SCREEN 5 and 6.
+nset_addr:
+                push    hl
+                ld      a,(SCRMOD)
+                cp      5
+                jr      nc,nset_bitmap
+                ld      a,(ACPAGE)
+                or      a               ; C-flag clear: A16
+                jr      z,nset_send
+                ld      h,a
+                ld      l,e
+                jr      nset_send
+nset_bitmap:
+                cp      10
+                jr      z,nset_32k
+                cp      7
+                ld      a,(ACPAGE)
+                jr      nc,nset_64k
+nset_32k:
+                ld      a,(ACPAGE)
+                rrca
+                and     $80
+                add     a,h
+                ld      h,a
+                ld      a,(ACPAGE)
+                srl     a
+nset_64k:
+                srl     a               ; C-flag: A16
+                push    af
+                add     a,h
+                ld      h,a
+                pop     af
+        ELSE
 nset_addr:
                 push    hl
                 ld      a,(ACPAGE)
@@ -582,6 +651,7 @@ nset_add:                               ; HL = the page's address / 256
                 rr      h               ; CF = A16
                 ex      de,hl
                 pop     de
+        ENDIF
 nset_send:                              ; CF, HL = the address
                 ld      a,h
                 rla

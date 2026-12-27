@@ -29,16 +29,10 @@ DOUT_FIRST      equ     26              ; the file's first cluster (0 = none yet
 
 ; dout_pos -- HL = &block+6, the record position. IX = the row. Clobbers A.
 dout_pos:
-                call    dout_blk
-                inc     hl
-                inc     hl
-                inc     hl
-                inc     hl
-                inc     hl
-                inc     hl
-                ret
+                call    din_held
+                jp      hl_3
 ; dout_blk -- HL = &block+0, the channel block's MODE byte (2 OUTPUT, 4 RANDOM). IX = the row.
-; The block is the word at FILTAB + 2*n, n the row's own channel (not FCH_ACTIVE: FIELD / GET / PUT
+; The block is the word at FILTAB + 2*n, n the row's own channel (not PTRFIL's: FIELD / GET / PUT
 ; / the open check address other channels' rows). Clobbers A only: DE is saved because callers
 ; (din_fetch) keep DE across dout_pos / rnd_rec.
 dout_blk:
@@ -74,70 +68,45 @@ ft_blk:
                 ld      d, 0
                 ld      hl, (FILTAB)
                 add     hl, de
-                ld      a, (hl)
-                inc     hl
-                ld      h, (hl)
-                ld      l, a
+                jp      hl_at
+
+
+
+; hk_patarg -- the file name of FILES and COPY, an expression at HL (may raise 13 / 24): a name with nothing but
+; blanks behind an optional `A:` / `B:` means every file, as on the CF-3300 and the NMS 1200 (`COPY "A.TXT" TO "B:"`,
+; `FILES " "`). `""`, `"."` and a drive behind a blank stay Bad file name, `"Q:"` Bad drive name; KILL, NAME, LOAD and
+; SAVE take fb_fname, which refuses the empty name.
+; out: DK_FCB_DRV, DISK_FCB_NAME; HL = the text past the expression.
+; Evidence: evidence/copydrive_probe.py, probes/disk/disk_probe_filesbare.py.
+hk_patarg:
+                call    fb_fstr             ; HL = the name in SECTOR_BUF, `"`-closed; DE = the text past it
+                push    de
+                call    hkp_name
+                pop     hl
                 ret
-
-; dop_link -- link the FCB's block (dout_blk): +1..+2 := the FCB, as the CF-3300 does, and +5..+8 := 0
-; (the position is +6). IX = the FCB. Clobbers A, B, DE, HL.
-dop_link:
-                call    dout_blk            ; HL = the 265 B block
-                push    ix
-                pop     de
-                inc     hl
-                call    st_de               ; block +1..+2 := the FCB; HL = block +2
-                inc     hl
-                inc     hl
-                inc     hl                  ; +5 .. +8 := 0, the position (+6) among them: BASIC reads +8 for
-                ld      b, 4                ; the file's column (PRINT #'s commas and TAB), and the reference's
-dlk_z:                                      ; open clears all four in every mode
-                ld      (hl), 0
-                inc     hl
-                djnz    dlk_z
-                ret
-
-
-
-; hkf_pat -- FILES's pattern, or NONE. A pattern holding only blanks and an optional `A:` / `B:`
-; lists the whole disk on the CF-3300 (`FILES " "`, `"A:"`, `"a:"`, `"A: "`), where the shared name
-; builder (pdfcb) answers Bad file name; `FILES ""` is 56 there and `"Q:"` is 62. The builder's own
-; rejection stays right for KILL / LOAD / SAVE.
-; out: FILES_HASPAT 0 (list all) or 1 with DISK_FCB_NAME built.
-; Evidence: probes/disk/disk_probe_filesbare.py.
-hkf_pat:
-                ld      a,(hl)              ; HL = the name in SECTOR_BUF, `"`-closed (fb_fstr)
-                cp      '"'
-                jr      z,hkp_name          ; "" -> the builder's 56, as there
-                call    hkp_sp              ; leading blanks; A = (HL)
-                and     $DF                 ; upper-case a letter
-                cp      'A'
-                jr      z,hkp_drv
-                cp      'B'
-                jr      nz,hkp_end
-hkp_drv:
-                sub     'A'-1               ; 1 A:, 2 B: (a name instead: pdfcb rewrites it)
-                ld      (DK_FCB_DRV),a
-                inc     hl
-                ld      a,(hl)
-                cp      ':'
-                jr      nz,hkp_name         ; `AB.TXT`: a name, not a drive
-                inc     hl
-                call    hkp_sp
-hkp_end:
-                ld      a,(hl)
-                cp      '"'
-                ret     z                   ; nothing left: list it all (HASPAT 0)
 hkp_name:
-                ld      hl,SECTOR_BUF       ; the whole name again (the drive too)
-                call    fb_parse            ; -> DISK_FCB_NAME (8.3 wildcard); CF = malformed
-                jp      c,fbf_bad           ; 56
-                ld      a,1
-                ld      (FILES_HASPAT),a
+                push    hl
+                call    fb_parse
+                pop     hl
+                ret     nc
+                ld      a,(hl)
+                cp      '"'
+                jp      z,fbf_dev           ; "": 56
+                call    drv_pfx
+                call    skip_sp             ; A = (HL), the first non-blank
+                cp      '"'
+                jp      nz,fbf_dev
+; fcb_all -- DISK_FCB_NAME := every file, eleven `?`; fcb_fill: eleven times A. Clobbers A, B, DE; HL kept.
+fcb_all:
+                ld      a,'?'
+fcb_fill:
+                ld      de,DISK_FCB_NAME
+                ld      b,11
+fca_lp:
+                ld      (de),a
+                inc     de
+                djnz    fca_lp
                 ret
-; hkp_sp -- out: A = (HL), the first non-blank. An alias of skip_sp (disk/fat.asm), the same code.
-hkp_sp          equ     skip_sp
 
 ; df_first -- FILES's screen listing starts on a fresh row: after `PRINT "AB";` the CF-3300 puts the
 ; first name under AB, not beside it. Only before the first entry (FILES_HIT still 0); after
@@ -160,7 +129,8 @@ df_first:
 ; --- hkk_open_check: does an open disk file match DISK_FCB_NAME? (oracle: evidence/killopen_probe.py) ---
 ; Walks BASIC's file blocks 1..MAXFIL (FILTAB); for each open one on a disk device (+0 the mode, +4 the
 ; device, a negative one being BASIC's own CAS / CRT / GRP / LPT) it matches the FCB's name against the
-; pattern with fat_find's name_cmp, so `KILL "K*.TXT"` sees an open K1.TXT as the reference does.
+; pattern with fat_find's name_cmp, so `KILL "K*.TXT"` sees an open K1.TXT as the reference does. The byte before the
+; pattern is its drive.
 ;   out: CF=1 a match is open; CF=0 none. Clobbers everything.
 hkk_open_check:
                 ld      de,DISK_FCB_NAME
@@ -185,9 +155,15 @@ hoc_lp:
                 jr      nz,hoc_nx           ; not a disk file
                 ld      a,b
                 call    dout_row            ; HL = its FCB row
-                inc     hl                  ; the FCB's name
                 pop     de
                 push    de
+                dec     de
+                ld      a,(de)
+                xor     (hl)                ; the drives, a code's bit 1: 2 = B:, 0 / 1 = A:
+                and     2
+                jr      nz,hoc_nx           ; the same name on the other drive is another file
+                inc     de
+                inc     hl                  ; the FCB's name
                 call    hoc_cmp             ; Z = it matches the pattern
                 jr      z,hoc_hit
 hoc_nx:
@@ -239,7 +215,35 @@ dout_write:
 wr_blk:
                 call    wr_blk0
                 ret     z
-                jp      dwr_fail
+; dwr_fail -- a record write failed. A file of FCB #0 (SAVE, BSAVE) on a full disk keeps what is already on
+; it, and what its record still holds is written first: the CF-3300 stamps SAVE ,A's file with the records that
+; fit, SAVE's with its marker alone, BSAVE's with its header and a Ctrl-Z. Any other failure raises with the
+; chain kept: the file is still open.
+; Evidence: evidence/savefull_run.out, evidence/AE_diskfullstamp.out.
+dwr_fail:
+                ld      a,(DISKOP_ERR)
+                cp      66
+                scf                         ; (hkd_chk raises when CF = 1)
+                jp      nz,hkd_chk
+                call    dout_slot0
+                push    ix
+                pop     de
+                or      a
+                sbc     hl,de
+                jr      nz,dwf_66           ; FCB #0 only, not a numbered file
+                call    dout_pos
+                ld      a,(hl)
+                ld      (hl),0              ; emptied first: a write that fails again lands here with nothing
+                or      a
+                ld      l,a
+                ld      h,0
+                call    nz,dout_write       ; what the record holds: BSAVE's Ctrl-Z (wr_head)
+                push    ix
+                pop     de
+                call    bdos_close          ; (its DSKIO clears the code)
+dwf_66:
+                ld      a,66
+                jp      hk_err_exit
 ; wr_blk0 -- one WRBLK of HL records at DE, to the FCB at IX (COPY's too). Out: Z written; NZ failed, its code in
 ; DISKOP_ERR: the driver's, or 66 (Disk full: nothing written).
 wr_blk0:
@@ -255,58 +259,30 @@ wr_blk0:
                 ld      (DISKOP_ERR), a
                 or      a
                 ret
-dwr_szcmp:                                  ; (wrrnd_extend's compare too: A:HL = the new size, A = 0)
-                ld      c, a                ; C:HL = the random record
-                ld      e, (ix+16)
-                ld      d, (ix+17)
-                ex      de, hl
-                or      a
-                sbc     hl, de
-                ld      a, (ix+18)
-                sbc     a, c                ; size - random record, 24 bits
-                jr      nc, dwr_lof         ; the size already reaches it
-                ld      (ix+16), e
-                ld      (ix+17), d
-                ld      (ix+18), c          ; size := the random record
-dwr_lof:
-                xor     a                   ; A = 0, CF = 0
-                ret
-
-; fwr_sec -- DE = the absolute sector of the write cursor (FWR_CLUS / FWR_SECIDX); falls into
-; clus_sec. Also entered by ffds_haveclus (basic/fat-prim-body.inc, disk.rom).
-fwr_sec:
-                ld      hl, (FWR_CLUS)
-                ld      a, (FWR_SECIDX)
-; clus_sec -- DE = the absolute sector of sector A of cluster HL:
-; FIRSTDATA + (cluster - 2) * secPerClus + A. Clobbers A, B, HL.
-clus_sec:
-                dec     hl
-                dec     hl
-                ex      de, hl              ; DE = cluster - 2 (a data cluster is >= 2)
-                ld      l, a
-                ld      h, 0                ; HL = the sector in the cluster
-                call    spc_a
-                ld      b, a
-cs_mul:
-                add     hl, de
-                djnz    cs_mul              ; + (cluster - 2) * secPerClus
-                ld      de, (FAT_FIRSTDATA)
-                add     hl, de
-                ex      de, hl
-                ret
 
 
 ; wrblk_fcbstate -- WRBLK's per-call state from the FCB instead of a mount and a find. The geometry
 ; is mounted only when mnt_if says so (never read, or drive A's image invalidated since: img_inval);
 ; FAT_FIRSTCLUS from +26,
 ; FAT_FILESIZE from +16..19 (wrblk_fcb_keep writes both after every call); and the directory entry
-; for fat_dir_patch from +25, the root index -- sector FIRSTROOT + index / 16, offset (index mod
+; for bdos_close from +25, the root index -- sector FIRSTROOT + index / 16, offset (index mod
 ; 16) x 32.
 ;   in: IX = the FCB copy; out: CF = the mount failed
 wrblk_fcbstate:
                 call    mnt_if
                 ret     c
-                call    fcb_fatst           ; the chain and the size, from the FCB
+                ; the chain and the size, from the FCB
+; fcb_fatst: FAT_FIRSTCLUS := FCB +26..27, FAT_FILESIZE := FCB +16..19 (IX = the FCB).
+; Out: HL = the size's high word; A, BC, DE untouched.
+                ld      l, (ix+26)
+                ld      h, (ix+27)
+                ld      (FAT_FIRSTCLUS), hl
+                push    ix
+                pop     hl
+                ld      bc, 16
+                add     hl, bc
+                ld      de, FAT_FILESIZE
+                call    copy4
                 call    root_pos_ix         ; the entry's root index (ix+25)
                 ld      (BDOS_DIRSEC), de
                 ld      (BDOS_DIROFF), hl
@@ -314,7 +290,6 @@ wrblk_fcbstate:
 
 root_pos_ix:
                 ld      a, (ix+25)
-root_pos:
                 push    af
                 rrca
                 rrca
@@ -328,8 +303,7 @@ root_pos:
                 ex      de, hl              ; DE = the entry's sector
                 pop     af
                 and     $0F
-                ld      l, a
-                ld      h, 0
+                ld      l, a                ; (H = 0 from D)
                 jp      hl_x32            ; HL = (index mod 16) x 32 (tail call)
 ; dta_rec / dta_chunk -- SECTOR_BUF + HL := RECSIZE (dta_rec) or BC (dta_chunk) bytes from the DTA
 ; (BDOS_DTA). Out: HL / DE past the source / the destination, BC = 0.
@@ -347,8 +321,11 @@ dta_chunk:
 
 ; ms_nulo -- H.NULO, an open. Contract: disk/docs/hooks/H.NULO.md. Mode 4 keeps the file, or makes it when
 ; missing, with H.NOFO's LEN= as its record length; the record (+9) is not touched, as the CF-3300 leaves it.
-; A mode other than 1, 2, 4, 8 and $80 is a plain return: BASIC's own code takes it.
+; A device that is no drive (the tape, the printer, a screen, a cartridge's), and a mode other than 1, 2, 4, 8 and $80,
+; is a plain return: BASIC's own code takes it.
 ms_nulo:
+                cp      9
+                ret     nc
                 ld      b,a
                 ld      a,e
                 dec     a
@@ -374,7 +351,10 @@ msn_open:
                 push    bc
                 push    de
                 ld      hl,FILNAM
-                ld      de,DISK_FCB_NAME
+                ld      de,DISK_FCB_NAME - 1
+                ld      a,b
+                ld      (de),a              ; the drive, for fat_mount
+                inc     de
                 call    ldir_11
                 call    msn_nowild          ; a wildcard or a malformed name is Bad file name, in every mode
                 ; A file open under another number is 54 in every mode, two INPUTs too (the VG-8020 + NMS 1200).
@@ -396,8 +376,41 @@ msn_open:
                 push    de                  ; [E = the mode asked]
                 call    dc_ok               ; only this open's failure is pending
                 call    ms_rowp              ; IX = the block's FCB row
-                call    dop_fill            ; drive, name, +12.. zero, RS = 1
-                call    dop_link            ; +1/+2 := the FCB, +5..+8 := 0
+                ; drive, name, +12.. zero, RS = 1
+; dop_fill: the FCB at IX as both OPENs build it: +0 the drive as named (0 the default, 1 A:, 2 B:), +1..11 the name
+; (DISK_FCB_NAME), +12..+36 zero, RS (+14) = 1 -- a record is a byte, so the random record +33 is a
+; byte offset. f0_fill builds FCB #0 the same way. Clobbers A, B, DE, HL.
+                push    ix
+                pop     de
+                ld      hl, DK_FCB_DRV      ; +0: the file's drive from here on (fcb_drv), as both references,
+                ld      bc, 12              ; and the name behind it
+                ldir
+                ex      de, hl
+                ld      b, 37-12            ; +12..+36: zero
+                xor     a
+dop_z:
+                ld      (hl), a
+                inc     hl
+                djnz    dop_z
+                inc     a
+                ld      (ix+14), a          ; RS = 1
+                ; +1/+2 := the FCB, +5..+8 := 0
+
+; dop_link -- link the FCB's block (dout_blk): +1..+2 := the FCB, as the CF-3300 does, and +5..+8 := 0
+; (the position is +6). IX = the FCB. Clobbers A, B, DE, HL.
+                call    dout_blk            ; HL = the 265 B block
+                push    ix
+                pop     de
+                inc     hl
+                call    st_de               ; block +1..+2 := the FCB; HL = block +2
+                inc     hl
+                inc     hl
+                inc     hl                  ; +5 .. +8 := 0, the position (+6) among them: BASIC reads +8 for
+                ld      b, 4                ; the file's column (PRINT #'s commas and TAB), and the reference's
+dlk_z:                                      ; open clears all four in every mode
+                ld      (hl), 0
+                inc     hl
+                djnz    dlk_z
                 call    fat_mount
                 pop     de
                 jr      c,msn_io
@@ -461,10 +474,8 @@ msn_in:
                 call    msn_fopen
                 jr      nz,msn_nf
                 call    din_open_fcb        ; +3 := the first byte (FOPEN filled the size and the chain)
-                ld      a,(DISKOP_ERR)      ; a failed read-ahead is the OPEN's error, as the CF-3300's
-                or      a                   ; (an empty file or a Ctrl-Z first also sets CF: no error)
-                jr      nz,msn_io
-                call    din_held
+                call    rd_chk              ; a failed read-ahead is the OPEN's error, as the CF-3300's
+                call    din_held            ; (an empty file or a Ctrl-Z first is none)
                 ld      b,(hl)
                 ld      a,b
                 inc     hl
@@ -517,6 +528,7 @@ ms_inds:
                 ld      (hl),0              ; consumed (din_take's work, without a second lookup)
                 jr      msi_out
 msi_z:
+                call    err_pend            ; no byte because the read failed: its own error, not the end
                 ld      a,$1A
                 scf
 msi_out:
@@ -573,8 +585,7 @@ msc_ent:
                 ; clear its error. If that fails it stays held, for the next CLOSE, as on the CF-3300.
                 ; Evidence: probes/disk/disk_probe_closefail.py (wp).
                 call    dbuf_flush
-                ld      a,(DISKOP_ERR)
-                or      a
+                call    derr
                 ld      hl,DBUF_HELD
                 jr      nz,msc_held
                 push    ix
@@ -584,13 +595,14 @@ msc_ent:
                 ; FCLOSE answers $FF also when the entry no longer carries the file's name (it was killed or
                 ; renamed while open): the CF-3300's CLOSE says nothing then. A disk error has left its code.
                 ; Evidence: probes/disk/disk_probe_namecase.py (kill_open, name_open).
-                ld      a,(DISKOP_ERR)
-                or      a
+err_pend:                                   ; raise the disk's pending error, or come back with A = 0
+                call    derr
                 ret     z
+err_pend_x:
                 jp      hk_err_exit
 msc_held:
                 inc     (hl)                ; DBUF_HELD := 1
-                jp      hk_err_exit
+                jr      err_pend_x
 
 ; chd_top -- IX = the address of the first word BASIC keeps: its entry SP + the frame + IY. AF, DE kept.
 chd_top:

@@ -71,7 +71,14 @@ wrtvdp_nosav:
 ; Output   : A  - value which was read
 ; Registers: AF
 rdvrm:
-                call    setrd
+                di                      ; SETRD in line: every dot reads two bytes
+                ld      a,l
+                out     (VDP_ADDR),a
+                ld      a,h
+                and     $3F
+                out     (VDP_ADDR),a
+                ei
+                nop
                 ; wait (at least) 29 t-states between VRAM accesses;
                 ; an AND, as it leaves F with H set
                 and     $FF
@@ -319,35 +326,26 @@ clrspr_attr_8:
 ; Output   : NAMBAS, CGPBAS, LINLEN, SCRMOD, OLDSCR
 ; Registers: All
 initxt:
-                ; Disable video output.
-                call    disscr
-
-                ; New screen mode.
-                ld      a,$00
-                ld      (SCRMOD),a
-                ld      (OLDSCR),a
-
-                ; Line length.
                 ld      a,(LINL40)
                 ld      (LINLEN),a
-
-                ; Cursor position: top-left.
-                ld      a,1
-                ld      (CSRY),a
-                ld      (CSRX),a
-
-                ; Table base addresses.
                 ld      hl,(TXTNAM)     ; name table
                 ld      (NAMBAS),hl
                 ld      hl,(TXTCGP)     ; pattern table
                 ld      (CGPBAS),hl     ; ATRBAS and PATBAS stay as they were
-
-                ; Update VDP regs and VRAM.
-                call    chgclr
+                xor     a
+                ld      (OLDSCR),a
+                call    init_mode
                 call    settxt
-                call    cls             ; and the function key line
+                call    cls             ; the cursor home, and the function key line
                 call    init_font       ; stays whole if tables overlap
-                jp      chgmod_finish
+                jr      init_done
+
+; INITXT, INIT32, INIGRP and INIMLT start here: the screen off, A = the new
+; mode, and its colours.
+init_mode:
+                ld      (SCRMOD),a
+                call    disscr
+                jp      chgclr
 
 ;--------------------------------
 ; $006F INIT32
@@ -356,36 +354,32 @@ initxt:
 ; Output   : NAMBAS, CGPBAS, LINLEN, SCRMOD, OLDSCR
 ; Registers: All
 init32:
-                ; Disable video output.
-                call    disscr
-
-                ld      a,$01           ; SCREEN1
-                ld      (SCRMOD),a
-                ld      (OLDSCR),a
-
-                ld      a,1
-                ld      (CSRY),a
-                ld      (CSRX),a
-
-                call    chgclr
-
+                ld      a,(LINL32)
+                ld      (LINLEN),a
                 ld      hl,(T32NAM)
                 ld      (NAMBAS),hl
                 ld      hl,(T32CGP)
                 ld      (CGPBAS),hl
-                ld      hl,(T32PAT)
-                ld      (PATBAS),hl
+                ld      a,1             ; SCREEN1
+                ld      (OLDSCR),a
+                call    init_mode
                 ld      hl,(T32ATR)
-                ld      (ATRBAS),hl
-
-                ld      a,(LINL32)
-                ld      (LINLEN),a
-
+                ld      de,(T32PAT)
+                call    init_sprites
                 call    sett32
-                call    cls             ; and the function key line
+                call    cls             ; the cursor home, and the function key line
                 call    init_font
+; The end of a mode with sprites: they are put away, and the screen is on again.
+init_sprites_done:
                 call    clrspr_attr_spritemode1
+init_done:
                 jp      chgmod_finish
+
+; The sprites' tables: HL = the attributes, DE = the patterns.
+init_sprites:
+                ld      (ATRBAS),hl
+                ld      (PATBAS),de
+                ret
 
 ;--------------------------------
 ; $0072 INIGRP
@@ -394,13 +388,8 @@ init32:
 ; Output   : PATBAS, ATRBAS, SCRMOD; on MSX2 also NAMBAS, CGPBAS
 ; Registers: All
 inigrp:
-                ; Disable video output.
-                call    disscr
-
-                ld      a,$02
-                ld      (SCRMOD),a
-
-                call    chgclr
+                ld      a,2
+                call    init_mode
 
                 ld      hl,(GRPNAM)
                 call    setwrt
@@ -415,15 +404,12 @@ inigrp_lp:
                 ei
 
                 ld      hl,(GRPATR)
-                ld      (ATRBAS),hl
-
-                ld      hl,(GRPPAT)
-                ld      (PATBAS),hl
+                ld      de,(GRPPAT)
+                call    init_sprites
 
                 call    setgrp
                 call    cls_screen2     ; the tables, then the sprites
-                call    clrspr_attr_spritemode1
-                jp      chgmod_finish
+                jr      init_sprites_done
 
 ;------------------------------
 ; $0075 INIMLT
@@ -432,13 +418,8 @@ inigrp_lp:
 ; Output   : PATBAS, ATRBAS, SCRMOD; on MSX2 also NAMBAS, CGPBAS
 ; Registers: All
 inimlt:
-                ; Disable video output.
-                call    disscr
-
-                ld      a,$03
-                ld      (SCRMOD),a
-
-                call    chgclr
+                ld      a,3
+                call    init_mode
 
                 ld      hl,(MLTNAM)
                 call    setwrt
@@ -465,14 +446,12 @@ inimlt_loop3:
                 ei
 
                 ld      hl,(MLTATR)
-                ld      (ATRBAS),hl
-                ld      hl,(MLTPAT)
-                ld      (PATBAS),hl
+                ld      de,(MLTPAT)
+                call    init_sprites
 
                 call    setmlt
                 call    cls_screen3     ; the patterns, then the sprites
-                call    clrspr_attr_spritemode1
-                jp      chgmod_finish
+                jr      init_sprites_done
 
 ;------------------------------
 ; $0078 SETTXT
@@ -480,27 +459,9 @@ inimlt_loop3:
 ; Input    : TXTNAM, TXTCGP
 ; Registers: All
 settxt:
-
-                ld      a,(RG0SAV)
-                and     $01             ; only bit 0, external video
-                ld      b,a
-                ld      c,0
-                call    wrtvdp          ; write VDP R#0
-
-                ld      a,(RG1SAV)
-                and     $E7             ; MASK 11100111
-                or      $10
-                ld      b,a
-                inc     c
-                call    wrtvdp          ; write VDP R#1
-
-                ; Set the VDP base address registers.
+                ld      l,$10           ; M1
                 ld      de,TXTNAM
-                ; MSX1 sets all five, MSX2 only the name and pattern
-                ; generator tables.
-                jr      set_base_5
-
-; Switches VDP to TEXT2 mode (SCREEN 0, WIDTH 80).
+                jr      set_mode
 
 ;------------------------------
 ; $007B SETT32
@@ -508,21 +469,9 @@ settxt:
 ; Input    : T32NAM, T32COL, T32CGP, T32ATR, T32PAT
 ; Registers: All
 sett32:
-                ld      a,(RG0SAV)
-                and     $01             ; only bit 0, external video
-                ld      b,a
-                ld      c,0
-                call    wrtvdp          ; write VDP R#0
-
-                ld      a,(RG1SAV)
-                and     $E7             ; MASK 11100111
-                ld      b,a
-                inc     c
-                call    wrtvdp          ; write VDP R#1
-
-                ; Set the base address registers.
+                ld      l,0
                 ld      de,T32NAM
-                jr      set_base_5
+                jr      set_mode
 
 ;------------------------------
 ; $007E SETGRP
@@ -532,21 +481,13 @@ sett32:
 setgrp:
                 ld      a,(RG0SAV)
                 or      $02             ; M3 = 1
-                ld      b,a
-                ld      c,0
-                call    wrtvdp          ; write VDP R#0
-
-                ld      a,(RG1SAV)
-                and     $E7             ; MASK 11100111
-                ld      b,a
-                inc     c
-                call    wrtvdp          ; write VDP R#1
-
-                ; Set the base address registers. This works because GRPNAM,
+                ld      l,0
+                call    set_mode_regs
+                ; The base address registers. This works because GRPNAM,
                 ; GRPCOL, GRPCGP, GRPATR and GRPPAT are in same order as the
                 ; VDP base address registers.
                 ld      de,GRPNAM
-                ld      c,2
+                inc     c               ; 2
 
                 xor     a
                 call    set_base_address
@@ -557,9 +498,7 @@ setgrp:
                 xor     a
                 call    set_base_address
                 xor     a
-                call    set_base_address
-
-                ret
+                jr      set_base_address
 
 ;------------------------------
 ; $0081 SETMLT
@@ -567,23 +506,28 @@ setgrp:
 ; Input    : MLTNAM, MLTCGP, MLTCOL, MLTATR, MLTPAT
 ; Registers: All
 setmlt:
+                ld      l,$08           ; M2
+                ; TODO: Should we ignore MLTCOL?
+                ld      de,MLTNAM
+
+; The mode L, and the base address registers from the table at DE.
+set_mode:
                 ld      a,(RG0SAV)
                 and     $01             ; only bit 0, external video
+                call    set_mode_regs
+                jr      set_base_5
+
+; VDP R#0 := A, and the mode bits of R#1 := L. Out: C = 1. Keeps DE.
+set_mode_regs:
                 ld      b,a
                 ld      c,0
                 call    wrtvdp
-
                 ld      a,(RG1SAV)
-                and     $E7
-                or      $08             ; M2 = 1
+                and     $E7             ; MASK 11100111
+                or      l
                 ld      b,a
                 inc     c
-                call    wrtvdp
-
-                ; Set the base address registers.
-                ; TODO: Should we ignore MLTCOL?
-                ld      de,MLTNAM
-                ; fall through
+                jp      wrtvdp
 
 ;------------------------------
 ; Set the VDP base address registers R#2 to R#6 from a table of five
@@ -659,7 +603,9 @@ set_base_address_table:
 ;            FORCLR, and moves GRPACX on; CR moves to the next text line
 ; Input    : A - the character
 ; Registers: none
-; Remark   : A glyph pixel is drawn as SETC sets one, moving with RIGHTC,
+; Remark   : A 1 announces a graphic character: $40-$5F after it are
+;            glyphs $00-$1F.
+;            A glyph pixel is drawn as SETC sets one, moving with RIGHTC,
 ;            and down with TDOWNC after each line; it is a pixel where
 ;            MAPXYC takes pixels (SCREEN 2 and 4; on MSX2 also 0 and 1),
 ;            else a 4x4 block, and GRPACX then moves on by 32 instead of 8.
@@ -674,6 +620,9 @@ grpprt:
                 push    hl
                 push    de
                 push    bc
+                call    cnvchr
+                jr      nc,grpprt_end   ; the 1 before a graphic character
+                jr      nz,grpprt_char  ; a graphic character
                 cp      $20
                 jr      nc,grpprt_char
                 cp      $0D
@@ -759,54 +708,14 @@ grpprt_step:
 
 init_vdp:
                 in      a,(VDP_STAT)    ; reset latch
-
-                ld      bc,$0000        ; R#0
-                call    wrtvdp
-                ld      bc,$E001        ; R#1
-                call    wrtvdp
-                ld      bc,$0002        ; R#2
-                call    wrtvdp
-                ld      bc,$8003        ; R#3
-                call    wrtvdp
-                ld      bc,$0104        ; R#4
-                call    wrtvdp
-
-                ld      a,1
-                ld      (CSRY),a
-                ld      (CSRX),a
-                call    cls_screen1
-
-                ld      a ,$00
-                ld      hl,$0800
-                ld      bc,$0800
-                call    filvrm
-
-                ; for screen 1 color table
-                ld      a ,$F5
-                ld      hl,$2000
-                ld      bc,$0020
-                call    filvrm
-
-; PatGenTbl
-;        76543210 76543210
-;        00000100 00000000
-;             04h      00h
-
-                ld      bc,$F507        ; R#7
-                call    wrtvdp
-
-                ld      hl,B_Font
-                ld      de,$0800
-                ld      bc,$0800
-                call    ldirvm
-
-                ret
+                jp      init32
 
 ;------------------------------
 ; Initialise font.
 ; Uploads the font at CGPNT to the VRAM address in CGPBAS: in one block from
 ; page 0 of the main ROM, where C-BIOS's own font is, else byte by byte.
 init_font:
+                call    H_INIP
                 ld      hl,CGPNT
                 ld      a,(EXPTBL)
                 cp      (hl)
@@ -1276,7 +1185,8 @@ readc_bg:
 ;            they follow A.
 setc:
                 push    hl
-                call    fetchc          ; HL = CLOC, A = CMASK
+                ld      hl,(CLOC)
+                ld      a,(CMASK)
                 jr      setc_cell
 
 ; Sets the pixels of mask A in the pattern byte at HL, as SETC sets one.
@@ -1398,14 +1308,17 @@ nsetcx:
                 ld      a,(SCRMOD)
                 cp      2               ; MSX1: blocks in every mode but
                 jr      nz,nsetcx_px    ; SCREEN 2
-                ; Per byte: C = its pixels from the row's start rightward, B =
-                ; the same shifted right once per pixel counted off DE; then
-                ; C - B are the pixels in the row (B = 0: all of C).
                 ex      de,hl           ; DE = the count
                 call    fetchc          ; HL = the byte's address
                 add     a,a
                 dec     a               ; the cursor's bit and all right of it
-nsetcx_byte:
+                cp      $FF
+                jr      z,nsetcx_whole
+                ; A byte with only some of its pixels in the row. C = its
+                ; pixels from the row's start rightward, B = the same shifted
+                ; right once per pixel counted off DE; then C - B are the
+                ; pixels in the row (B = 0: all of C).
+nsetcx_part:
                 ld      c,a
                 ld      b,a
 nsetcx_count:
@@ -1420,10 +1333,21 @@ nsetcx_mask:
                 sub     b               ; A = the byte's pixels in the row
                 inc     b
                 ret     z               ; none left at a byte's left edge: done
-                inc     a
-                jr      nz,nsetcx_setc  ; not all 8
-                ; All 8: make the colour byte ATRBYT; then ATRBYT is its
-                ; background, and SETC with mask $FF clears the pattern byte.
+                call    setc_hl
+nsetcx_next:
+                ld      bc,8
+                add     hl,bc           ; the next byte
+nsetcx_whole:
+                ld      a,e
+                sub     8
+                ld      c,a
+                ld      a,d
+                sbc     a,0
+                jr      c,nsetcx_last   ; less than 8 left
+                ld      d,a
+                ld      e,c
+                ; All 8: ATRBYT the colour byte, so the background, and the
+                ; pattern byte 0.
                 push    hl
                 ld      a,h
                 xor     $20
@@ -1432,20 +1356,41 @@ nsetcx_mask:
                 call    wrtvrm
                 pop     hl
                 xor     a
-nsetcx_setc:
-                dec     a
-                call    setc_hl
-                ld      bc,8
-                add     hl,bc           ; the next byte
+                call    wrtvrm
+                jr      nsetcx_next
+nsetcx_last:
                 ld      a,$FF
-                jr      nsetcx_byte
+                jr      nsetcx_part
 
-; Other modes: a pixel at a time; only L counts, 0 as 256.
+; Other modes: a block at a time, or both blocks of a byte at once; only L
+; counts, 0 as 256.
 nsetcx_px:
                 push    hl
+                dec     l
+                jr      z,nsetcx_one    ; the last one
+                ld      a,(CMASK)
+                rla
+                jr      nc,nsetcx_one   ; the right one of a byte
+                ld      a,(ATRBYT)
+                ld      h,a
+                add     a,a
+                add     a,a
+                add     a,a
+                add     a,a
+                or      h
+                ld      hl,(CLOC)
+                call    wrtvrm
+                ld      de,8
+                add     hl,de
+                ld      (CLOC),hl       ; CMASK stays: the left one
+                pop     hl
+                dec     l
+                jr      nsetcx_less
+nsetcx_one:
                 call    setc
                 call    rightc
                 pop     hl
+nsetcx_less:
                 dec     l
                 jr      nz,nsetcx_px
                 ret
@@ -1490,12 +1435,14 @@ pntini_atrbyt:
 ;                 the run, or the row's last pixel
 ;            CSAVEA, CSAVEM - the run's first pixel
 ;            FILNAM+1 - SCREEN 2 and 4: the run's length, for SCANL
+;            C  - not 0 when a pixel of the run did not have the colour ATRBYT
 ; Registers: AF, BC, DE, HL
 ; Remark   : The run is painted as NSETCX sets pixels; in SCREEN 3 always.
 ;            Nothing is painted or saved when the skip ends the call.
 ;            Interrupts are on afterwards. SCREEN 5-8: the sub-ROM's.
 scanr:
                 ld      hl,0
+                ld      c,l
 scanr_skip:
                 call    scan_border
                 jr      nz,scanr_run
@@ -1532,6 +1479,7 @@ scanr_paint:
                 jr      z,scanr_end
 scanr_fill:
                 ex      de,hl           ; DE = the run's length
+                push    bc
                 push    hl
                 push    de
                 call    fetchc
@@ -1547,17 +1495,27 @@ scanr_fill:
                 call    storec
                 pop     hl
                 pop     de
+                pop     bc
 scanr_end:
                 ei
                 ret
 
-; Output   : Z if the pixel at the graphics cursor has the border colour
+; Output   : Z if the pixel at the graphics cursor has the border colour;
+;            C not 0 if it has neither that one nor ATRBYT, else as it was
 ; Registers: AF, C
 scan_border:
+                push    hl
                 call    readc
+                ld      hl,BRDATR
+                cp      (hl)
+                jr      z,scan_pop
+                ld      hl,ATRBYT
+                sub     (hl)
+                or      c
                 ld      c,a
-                ld      a,(BRDATR)
-                cp      c
+                or      h               ; NZ
+scan_pop:
+                pop     hl
                 ret
 
 ; Output   : C if the graphics cursor is on its row's last pixel (X 255,
@@ -1580,6 +1538,7 @@ scan_last:
 ;            paints them in ATRBYT
 ; Output   : HL - the number of pixels counted
 ;            CLOC, CMASK - the leftmost pixel counted, or the start
+;            C  - not 0 when a pixel counted did not have the colour ATRBYT
 ; Registers: AF, BC, DE, HL
 ; Remark   : SCREEN 2 and 4: paints HL + K pixels, as NSETCX sets them, with
 ;            K the run length of the last SCANR (FILNAM+1), so that one
@@ -1588,6 +1547,7 @@ scan_last:
 ;            SCREEN 5-8: the sub-ROM's.
 scanl:
                 ld      de,0
+                ld      c,e
 scanl_count:
                 call    leftc
                 call    scan_last       ; stepped off the row's start onto
@@ -1597,6 +1557,7 @@ scanl_count:
                 inc     de
                 jr      scanl_count
 scanl_back:
+                push    bc
                 call    rightc
                 call    fetchc
                 push    hl
@@ -1621,6 +1582,7 @@ scanl_end:
                 pop     hl
                 call    storec          ; SCREEN 3: NSETCX moved the cursor
                 ex      de,hl
+                pop     bc
                 ei
                 ret
 

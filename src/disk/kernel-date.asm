@@ -12,75 +12,26 @@
 ; (fat_find_body is in runtime.asm; tier2-m22-cpmver-spec.md §4.6.)
 
 
-; boot_call0 -- step 5: calls the boot sector's code at $C01E with Cy = 0 ("custom boot") under the DOS_TRY
-; mark, so a boot loader that falls back to $4022 from this call asks the date as the references do.
-; As in dos_go, the mark as it was comes back if the code returns.
+; boot_call0 -- step 5: enters the boot sector's code at $C01E with Cy = 0 ("custom boot"); boot_callc with the
+; caller's Cy. Under the DOS_TRY mark, so a boot loader that falls back to $4022 asks the date as the references do.
+; It is jumped to: its return goes to our caller, as the stack's place asks (init.asm), which calls boot_back when no
+; system was loaded: the mark cleared, the BIOS back in page 0.
 ; Evidence: evidence/diskcorpus_rerun2.out.
 boot_call0:
-                or      a               ; Cy = 0 -> step-5 "custom boot" call
+                xor     a               ; A = 0, Cy = 0 -> step-5 "custom boot" call
 boot_callc:
-                ld      hl, (BASENT_REQ)
-                push    hl
                 ld      hl, DOS_TRY
                 ld      (BASENT_REQ), hl
                 ld      de, $F368       ; DE / HL as the CF-3300 hands them
                 ld      hl, $F323       ; to the boot code at both steps
-                ; z80flow: targets external reads=DE,HL,F
-                call    BOOT_ENTRY      ; (data-disk default RET NC returns here)
-                pop     hl
+                jp      BOOT_ENTRY
+boot_back:
+                ld      hl, 0
                 ld      (BASENT_REQ), hl
-                ret
+                jp      page0_ram_out
 
 ; --- random record multiply for hk_dget (own code) ---
 
-; bsr_have -- the record to the DTA: SEQREAD's and RDRND's, after srd_pos set the sector and RECIDX.
-bsr_have:
-                ; n = real bytes this record = min(RECSIZE, BYTESLEFT).
-                ; BYTESLEFT is nonzero here; if the high word is set or low word
-                ; >= RECSIZE then a full RECSIZE record; otherwise n = low byte.
-                ld      hl, BDOS_BYTESLEFT + 3
-                ld      a, (hl)
-                dec     hl
-                or      (hl)
-                dec     hl
-                or      (hl)
-                jr      nz, bsr_full                ; >= 256 left -> full record
-                dec     hl
-                ld      a, (hl)                     ; < 256 bytes left
-                cp      RECSIZE
-                jr      c, bsr_partial              ; < 128 -> partial record
-bsr_full:
-                ld      a, RECSIZE                  ; full 128-byte record
-bsr_partial:
-                ; A = n (real bytes, 1..128). Compute source in SECTOR_BUF.
-                push    af                          ; save n (for the pad and the decrement)
-                ld      c, a
-                ld      b, 0            ; BC = n real bytes
-                ld      a, (BDOS_RECIDX)
-                ld      h, b
-                ld      l, a
-                call    hl_x128            ; HL = RECIDX * 128
-                call    hl_plus_dbuf    ; HL = source record in SECTOR_BUF
-                ld      de, (BDOS_DTA)  ; settable DTA (BDOS $1A); default $0080
-                call    P1_BLIT         ; copy n real bytes to the DTA via P1_BLIT (page 1 = RAM,
-                                        ; so a page-1 DTA gets them too)
-                ; zero-fill the remaining RECSIZE - n bytes of the record (DE now
-                ; points just past the real bytes in the DTA).
-                pop     af              ; A = n
-                push    af              ; keep n for the decrement
-                neg
-                add     a, RECSIZE      ; A = RECSIZE - n (pad count, 0..127)
-                jr      z, bsr_nopad
-                ld      b, a            ; B = pad byte count
-bsr_padloop:
-                push    bc              ; each pad byte through P1_BLIT too
-                xor     a               ; a $00 source byte (oracle: MSX-DOS pads with $00)
-                call    blit1           ; DE advances
-                pop     bc
-                djnz    bsr_padloop
-bsr_nopad:
-                ; BYTESLEFT -= n (n in A on stack); 4-byte LE subtract.
-                pop     af              ; A = n
 ; bl_sub_a -- BDOS_BYTESLEFT -= A (1..255); also used by k47b2_run's run copy (disk/kernel.asm).
 ; Out: A = 0, Cy = 0, B = 0, C = the A given (BC = n).
 bl_sub_a:
@@ -97,24 +48,11 @@ bsr_borrow:
                 ld      (hl), a
                 inc     hl
                 djnz    bsr_borrow
-                                        ; no RECIDX ++: SEQREAD and RDRND each set RECIDX before every record
-                xor     a               ; A = $00 success
+                xor     a
                 ret
 
 
 
-; cr_copy1 / cr_copy2 -- copy the closed FCB's first cluster and size (wrblk_fcbstate loaded them into
-; FAT_FIRSTCLUS / FAT_FILESIZE) into BDOS_WRFIRST / BDOS_WRBYTES before fat_dir_patch, which writes
-; FWR_FIRST / FWR_BYTES: at a close those still hold the last-written file's values. Entered only by
-; `call` (cr_dir).
-; Evidence: evidence/mb_5e10.out, evidence/mbtime_run.out.
-cr_copy1:
-                call    wrblk_set_wrfirst   ; BDOS_WRFIRST := FAT_FIRSTCLUS
-; Evidence: evidence/AE_bfiles_u1.out, evidence/padwatch_4ede.out.
-cr_copy2:                                   ; (cr_copy1's second half, disk/kernel.asm)
-                ld      hl, FAT_FILESIZE
-                call    to_wrbytes
-                jp      fat_dir_patch       ; patch only: close_read writes once (fdu_write)
 ; bb_setrnd -- SETRND from $F37D: the same RR; A = L = $12 there, on all three references
 bb_setrnd:
                 push    de
@@ -128,30 +66,33 @@ bb_setrnd:
                 ld      a, $12              ; A = L = $12
                 ld      l, a
                 ret
-; dout_secread -- FAT_DBUF := the sector at (FWR_CLUS, FWR_SECIDX). Cy = I/O error. The address
-; arithmetic is clus_sec, shared with the random record engine's chain walk (frnd_locate).
-dout_secread:
-                call    fwr_sec             ; DE = the sector
-                jp      rs_dbuf
-; ms_cvs -- H.CVS: ms_cv with C = 4 (disk/kernel-rdblk.asm).
-ms_cvs:
-                ld      c,4
-                jp      ms_cv
-; k402d_body -- the $402D entry MSXDOS.SYS calls: the disk ROM's slot. Out: A = the slot ID (DRVTBL+0) with
+; k402d_body -- the $402D entry MSXDOS.SYS calls: this disk ROM's slot, also as the second one: a DOS 2 kernel's
+; prompt ($F24F) asks for it and comes back to page 1 by it. Out: A = the slot ID, page 1's, with
 ; the flags of `or a`, B = 0, C = $80 + its primary slot, HL = that primary slot's SLTTBL cell ($FCC5 + it);
 ; DE kept. The CF-3300's answers, measured as a black box (it never calls HL).
 ; Evidence: evidence/K402D_run.out.
 k402d_body:
-                ld      a, (HOOK_SLOT)
-                push    af
+                in      a, ($A8)
+                rrca
+                rrca
                 and     3
-                ld      c, a
+                ld      c, a                ; page 1's primary slot
                 ld      b, 0
-                ld      hl, $FCC5           ; SLTTBL
+                ld      hl, EXPTBL
                 add     hl, bc
+                ld      a, (hl)
+                and     $80
+                inc     hl
+                inc     hl
+                inc     hl
+                inc     hl                  ; SLTTBL
+                jr      z, k4d_p
+                ld      a, (hl)
+                and     $0C
+                or      $80
+k4d_p:
+                or      c
                 set     7, c
-                pop     af
-                or      a
                 ret
 ; sdate_body -- BDOS $2B SDATE: HL = year, D = month, E = day; out: A = 0 set / $FF not a date. A date goes to
 ; DATE_DAYS and to the clock chip, whose day of the week stays as it is, as on the references.
@@ -172,6 +113,18 @@ sdate_body:
                 ld      d, e
                 ld      c, CLK_YEAR
                 jp      clk_put             ; A = 0
+; rrnd_sector: recover the absolute logical sector number rrnd_position's seek loop last landed on
+; (FAT_CLUSSEC - 1, FAT_CURCLUS as-is).
+;   out: DE = absolute logical sector number; trashes AF, BC, HL
+rrnd_sector:
+                ld      a, (FAT_CLUSSEC)
+                dec     a                   ; the seek loop's sector: FAT_CLUSSEC - 1
+                ld      hl, (FAT_CURCLUS)
+                jp      clus_sec            ; DE = the absolute sector
+FAR_PART        defl    17
+                include "far.asm"
+jp_iy:
+                jp      (iy)
                 ds      $553C - $, $00      ; pad to the _GDATE entry
 ; --- MSX-DOS-1 kernel _GDATE entry: $553C ($4000 + $153C) ---
 ; The kernel BDOS dispatcher routes _GDATE ($2A) here after paging in the disk ROM via the $F368 hook;
@@ -181,28 +134,39 @@ sdate_body:
 ; Documented default + black-box return contract; no stock bytes. See disk/docs/bdos/GDATE.md.
 gdate_handler:
                 jp      gdate_body          ; the stored date
-; install_f365 -- copies f365_iord_tmpl to $F365. build_resident (init.asm) reaches it by a single 3-byte
-; `call`: an inline copy there overflows that region's canonical-address budget and 3-pass assembly
-; silently emits an empty object file (tier2-m15-spec.md §7.1/§7.2).
-; Evidence: evidence/sdatemem.out.
-install_f365:
-                ld      hl, f365_iord_tmpl
-                ld      de, F365_STUB
-                ld      bc, f365_iord_end - f365_iord_tmpl
-                ldir
-                ret
-; --- MSX-DOS-1 kernel _SDATE entry: $5552 ---
-; Measured (oracle) on our own ROM: the first page-1 PC during SDATE is $5552. The entry must hold the jump: zero padding
-; would NOP-slide into the pinned `jp gtime_body` at $55DB and return A = 0 for every date.
-; at $55DB and return A = 0 for every date.
 ; ff_ix -- fat_find on the 8.3 name at IX+1 (an FCB, or its copy).
 ff_ix:
                 push    ix
                 pop     hl
                 inc     hl
                 jp      fat_find
+; f365_iord_tmpl -- body for the fixed disk-work-area slot-read stub at $F365. Reads the PPI primary-slot-select
+; register (port $A8) and returns; the disk-ROM work area's own per-char output loop CALLs this fixed address
+; (observed black-box: reader PC = $F365 itself, an executed 2-instruction stub; docs/tier2-m15-spec.md §7.2).
+; Installed at the FIXED address $F365 (the kernel calls it by that absolute address, like WA_JMPTAB) by
+; install_f365.
+; CLEAN-ROOM: IN A,(n) reading port $A8 is the documented i8255 PPI primary-slot-
+; select register (MSX2 TH ch.2 / i8255 PPI datasheet, docs/allowed-sources.md class
+; A) -- our own encoding of a public 2-instruction sequence, not read from the ROM.
+;   in: - ; out: A = primary-slot register; other registers preserved
+; install_f365 -- copies f365_iord_tmpl to $F365. build_resident (init.asm) reaches it by a single 3-byte
+; `call`: an inline copy there overflows that region's canonical-address budget and 3-pass assembly
+; silently emits an empty object file (tier2-m15-spec.md §7.1/§7.2).
+; Evidence: evidence/sdatemem.out.
+install_f365:
+                call    put_block
+                dw      f365_iord_end - f365_iord_tmpl, F365_STUB
+f365_iord_tmpl:
+                in      a, ($A8)
+                ret
+f365_iord_end:
+                ret
+; --- MSX-DOS-1 kernel _SDATE entry: $5552 ---
+; Measured (oracle) on our own ROM: the first page-1 PC during SDATE is $5552. The entry must hold the jump: zero padding
+; would NOP-slide into the pinned `jp gtime_body`
+; at $55DB and return A = 0 for every date.
                 ds      $5552 - $, $00
-k_5552:         jp      sdate_body
+k_5552:         jr      sdate_body
 
 ; rnd_tab -- HL = DE + 2*A. Clobbers A.
 rnd_tab:
@@ -212,10 +176,8 @@ rnd_tab:
                 add     hl, de
                 ret
 
-; choice_txt -- CHOICE's menu (disk/driver.asm `choice`): the CF-3300's text, with the $00. The CR LF in
-; front is fmt_dlg's, after the drive echo (choice_txt - 2): the CF-3300 leaves a blank line there.
-; there (evidence/AE_sliceC_fmtrow.out).
-                db      13, 10
+; choice_txt -- CHOICE's menu (disk/driver.asm `choice`): the CF-3300's text, with the $00
+; (evidence/AE_sliceC_fmtrow.out).
 choice_txt:
                 db      13, 10, "1 - 1 side"
                 db      13, 10, "2 - 2 sides"
@@ -246,29 +208,31 @@ dl_here:
                 ld      de, (FAT_DIRSEC)
                 call    dir_index
                 ld      (DIR_LAST), a
-                pop     hl
-                pop     de
-                pop     bc
-                pop     af
-                ret
+                jp      wfk_pops
 dxw_bad:
                 pop     af
                 ld      a, 2
                 scf
                 ret
+fmg_ovf:
+                scf
+                ret
+; NAME's old file not found (hkn_a, disk/kernel-filecmd.asm).
+hkn_nf:
+                xor     a                   ; 0 = old file not found -> ERR 53
+                jp      hkn_done
                 ds      $55DB - $, $00  ; pad to the $55DB GTIME entry
 k_55DB:
-                jp      gtime_body      ; BDOS $2C GTIME entry
-; hl_x128 / hl_x32 -- HL := HL x 128 / x 32.
-hl_x128:
-                add     hl, hl
-                add     hl, hl
-hl_x32:
-                add     hl, hl
-                add     hl, hl
-                add     hl, hl
-                add     hl, hl
-                add     hl, hl
+                                        ; BDOS $2C GTIME entry
+; gtime_body -- BDOS $2C GTIME: BC = HL = hour and minute, D = second, E = 0, A = 0. Without a clock chip
+; 00:00:00 (R-BS-TIME).
+; Evidence: evidence/AE_xclkdos_msx2.out.
+gtime_body:
+                ld      c, CLK_HOUR
+                call    clk_get
+                ld      b, h
+                ld      c, l
+                ld      e, a
                 ret
                 ds      $55E6 - $, $00  ; pad to the $55E6 STIME entry
 k_55E6:                                     ; BDOS $2D STIME entry
@@ -354,12 +318,8 @@ fmg_nib:
                 exx
                 push    de
                 push    hl                  ; x
-                add     hl,hl
-                rl      e
-                rl      d
-                add     hl,hl
-                rl      e
-                rl      d                   ; 4x: no carry, at most 10 digits make x < 10^9 < 2^30 here
+                call    dhl_2
+                call    dhl_2                   ; 4x: no carry, at most 10 digits make x < 10^9 < 2^30 here
                 pop     bc
                 add     hl,bc
                 ex      de,hl
@@ -367,9 +327,7 @@ fmg_nib:
                 adc     hl,bc
                 ex      de,hl               ; 5x
                 jr      c,fmg_ovf
-                add     hl,hl
-                rl      e
-                rl      d                   ; 10x
+                call    dhl_2                   ; 10x
                 jr      c,fmg_ovf
                 ld      c,a
                 ld      b,0
@@ -383,9 +341,6 @@ fmg_next:
                 exx
                 djnz    fmg_dig
                 exx                         ; CF = 0 (both ways in leave it clear)
-                ret
-fmg_ovf:
-                scf
                 ret
 
 ; --- hkc_body: COPY through the kernel, as the CF-3300's Disk BASIC ---------
@@ -408,9 +363,9 @@ fmg_ovf:
 ; The drives: each FCB carries its own (+0), and every call asks for its diskette (fcb_drv), in the CF-3300's
 ; order and number (evidence/AE_copyab2_twodisks.out); on one drive the selects are silent.
 ; No new RAM: a frame on the stack for the statement: +0 the source's FCB (SFIRST's DTA), +37 the
-; destination's, +74 0 until a match, then 1, 3 once the destination is made, +75 a pass's byte count; above it
+; destination's, +74 0 until a match, then 1; above it
 ; the caller's DTA.
-HKC_FRAME       equ     77
+HKC_FRAME       equ     75
 hkc_body:
                 ld      a,(DK_FCB_DRV)
                 ld      (COPY_DSTDRV),a     ; (the calls below move DK_FCB_DRV)
@@ -459,11 +414,10 @@ hkc_df:         ld      a,(de)              ; each '?' takes the source's charac
 hkc_dk:         inc     hl
                 inc     de
                 djnz    hkc_df
-                ld      a,(COPY_SRCDRV)     ; the same name on the other drive is no self-copy (a drive
-                ld      c,a                 ; code's bit 1: 2 = B:, 0 / 1 = A:)
+                ld      a,(COPY_SRCDRV)     ; the same name on another drive is no self-copy (a drive
+                ld      c,a                 ; code: 0 and 1 = A:, 2 = B:, ..)
                 ld      a,(COPY_DSTDRV)
-                xor     c
-                and     2
+                call    same_drv
                 jr      nz,hkc_open
                 ld      b,11                ; compare backwards from where hkc_df left HL / DE
 hkc_same:       dec     hl
@@ -475,19 +429,20 @@ hkc_same:       dec     hl
                 ld      a,3                 ; all 11 equal: a self-copy, refused -> ERR 5
                 jp      hkc_out
 hkc_open:
-                ld      ix,0
-                add     ix,sp               ; IX = the source's FCB
-                push    ix
-                pop     de
-                call    fopen_fill_body
-                or      a
+                call    ix_sp               ; IX = the source's FCB
+                call    msn_fopen           ; opened, record size 1; A = 0
                 jp      nz,hkc_fail
-                call    msn_rs              ; record size 1
-                xor     a
                 call    rr_set              ; from the first byte
+                ld      ix,37
+                add     ix,sp               ; the destination's FCB: made before the source is read, as on the
+                push    ix                  ; CF-3300 (its diskette is asked for first; evidence/copydrive_probe.py)
+                pop     de
+                call    bdos_create_body    ; FMAKE: an old file's chain freed, the entry made or truncated
+                call    msn_rs              ; Z: made, A = 0
+                jp      nz,hkc_fail
+                call    rr_set
 hkc_pass:
-                ld      ix,0
-                add     ix,sp               ; IX = the source's FCB
+                call    ix_sp               ; IX = the source's FCB
                 ld      hl,(STKTOP)
                 ld      de,-536
                 add     hl,de
@@ -496,52 +451,25 @@ hkc_pass:
                 or      a
                 sbc     hl,de
                 call    rd_blk              ; HL = the bytes read
-                ld      a,(DISKOP_ERR)
-                or      a
-                jp      nz,hkc_fail
-                ex      de,hl
-                ld      hl,75
-                add     hl,sp
-                ld      (hl),e
-                inc     hl
-                ld      (hl),d              ; +75 := the bytes read
+                call    derr
+                jr      nz,hkc_fail
                 ld      ix,37
                 add     ix,sp               ; IX = the destination's FCB
-                ld      hl,74
-                add     hl,sp
-                bit     1,(hl)
-                jr      nz,hkc_made
-                set     1,(hl)              ; made on the first pass
-                push    ix
-                pop     de
-                call    bdos_create_body    ; FMAKE: an old file's chain freed, the entry made or truncated
-                or      a
-                jp      nz,hkc_fail
-                call    msn_rs
-                xor     a
-                call    rr_set
-hkc_made:
-                ld      hl,75
-                add     hl,sp
-                ld      a,(hl)
-                inc     hl
-                ld      h,(hl)
-                ld      l,a                 ; HL = the bytes read
+                ld      a,l
                 or      h
                 jr      z,hkc_last          ; nothing more (a chain shorter than the size stamps what arrived)
                 ld      de,(STREND)
                 inc     de
                 call    wr_blk0             ; from the buffer
                 jr      nz,hkc_fail
-                ld      ix,0
-                add     ix,sp               ; the source: read up to its size? (RR - size, 24 bits)
+                call    ix_sp               ; the source: read up to its size? (RR - size, 24 bits)
                 ld      a,(ix+33)
                 sub     (ix+16)
                 ld      a,(ix+34)
                 sbc     a,(ix+17)
                 ld      a,(ix+35)
                 sbc     a,(ix+18)
-                jp      c,hkc_pass
+                jr      c,hkc_pass
 hkc_last:
                 ld      hl,37+20
                 add     hl,sp
@@ -562,8 +490,7 @@ hkc_last:
                 call    snext_body          ; the walk goes on from its cursor
                 jp      hkc_lp
 hkc_done2:
-                ld      a,(DISKOP_ERR)
-                or      a
+                call    derr
                 jr      nz,hkc_fail
                 ld      hl,74
                 add     hl,sp
@@ -580,5 +507,18 @@ hkc_out:
 hkc_fail:       ld      a,2                 ; the code pending in DISKOP_ERR
                 jr      hkc_out
 
+; cart_basic -- NZ: a cartridge has a BASIC program (bit 7, the TEXT word, of a slot's page 2 in SLTATR, the
+; published table the slot scan fills). Clobbers AF, B, DE, HL.
+SLTATR          equ     $FCC9               ; MSX2 TH work area: a byte for each page of each slot
+cart_basic:
+                ld      hl, SLTATR + 2
+                ld      de, 4
+                ld      b, 16
+cb_lp:
+                bit     7, (hl)
+                ret     nz
+                add     hl, de
+                djnz    cb_lp
+                ret
 
 

@@ -13,7 +13,7 @@
 ; Clean-room: $53A7 is a de-facto page-1 kernel-ABI address (class of $4010/$5454), known from
 ; call-target and register observation only; the body is conout_body (tier2-m8-spec.md).
 ; --- calbak: ONE inter-slot call back into main page 1 (MSX2 TH) ------------
-; IX = the main page-1 target (an address from the generated basic-resident-abi.inc). A / HL / DE / BC
+; IX = the main page-1 target, an MS-BASIC published address. A / HL / DE / BC
 ; pass through in both directions (measured on the references); IY is ours and IX is consumed.
 ; It returns with interrupts ON: CALSLT returns DI and the FDC driver keeps the caller's state per
 ; sector, so without the `ei` every disk verb that called back would run masked to its end (TIME
@@ -98,10 +98,13 @@ ms_fiel:
                 jr      nz,mfl_n
                 inc     hl
 mfl_n:
-                ld      ix,$521C            ; GETBYT: A = E = the file number
-                call    CALBAS
+                call    hkd_byt             ; A = E = the file number
+                jr      z,mfl_syn           ; nothing follows: 2, before the file is looked at
                 push    hl
                 call    ms_blk              ; HL = the block; raises 52 / 59
+                push    hl
+                call    mfl_rec             ; HL = the block's record; a device's file has none: 5
+                ex      (sp),hl             ; [the record]
                 ld      a,(hl)
                 cp      4
 ; filo_mode: Bad file mode when NZ; also ms_filo's refusal (disk/kernel-chanout.asm), which jumps here with NZ:
@@ -109,11 +112,8 @@ mfl_n:
 filo_mode:
                 ld      a,61                ; Bad file mode
                 jp      nz,hk_err_exit
-                push    hl
                 call    ms_rlen             ; GP_RECLEN := the record length
                 pop     hl
-                ld      de,9
-                add     hl,de
                 ld      (FLD_CUROFF),hl     ; the record: where the first field starts
                 ld      de,(GP_RECLEN)
                 add     hl,de
@@ -124,8 +124,7 @@ mfl_item:
                 cp      ','
                 jr      nz,fb_stmt_end      ; the end of the list
                 inc     hl
-                ld      ix,$521C            ; GETBYT: E = the width
-                call    CALBAS
+                call    hkd_byt             ; E = the width
                 push    de
                 call    skip_as
                 jr      nz,mfl_syn
@@ -160,11 +159,11 @@ mfl_syn:
 ms_strvar:
                 call    skip_sp
                 ld      ix,$5EA4            ; PTRGET
+                call    hkd_calbas
                 jr      ms_strchk
 ms_strfrm:
-                ld      ix,$4C64            ; FRMEVL
+                call    hkd_frm             ; FRMEVL
 ms_strchk:
-                call    CALBAS
                 ld      a,(FACTYP)
                 cp      3
                 ret
@@ -191,18 +190,10 @@ ms_lset:
                 call    hkd_frestr          ; HL = the source's descriptor, its temporary freed
                 pop     de                  ; DE = the target's descriptor
                 ld      c,(hl)              ; C = the source's length
-                inc     hl
-                ld      a,(hl)
-                inc     hl
-                ld      h,(hl)
-                ld      l,a                 ; HL = the source's bytes
+                call    str_at                 ; HL = the source's bytes
                 ex      de,hl
                 ld      b,(hl)              ; B = the target's length
-                inc     hl
-                ld      a,(hl)
-                inc     hl
-                ld      h,(hl)
-                ld      l,a
+                call    str_at
                 ex      de,hl               ; DE = the target's bytes
                 ld      a,c
                 cp      b
@@ -238,6 +229,10 @@ mbl_lp:
                 ld      (de),a
                 inc     de
                 jr      mbl_lp
+; num_chk -- A = a VALTYP: a string is Type mismatch, else CF = an integer.
+num_chk:
+                cp      3
+                ret     nz
 mls_tm:
                 ld      a,13                ; Type mismatch
 hdg_raise:
@@ -255,47 +250,6 @@ skip_as:
                 ret     nz
                 inc     hl
                 ret
-
-; dsm_p1_pre / dsm_p1_post: SFIRST / SNEXT's 33-byte entry is filled straight into the DTA, unless the DTA
-; is in page 1, where a byte-by-byte or overlapping-LDIR fill (dsm_found) would write into this ROM. Then
-; the fill goes to a scratch and one P1_BLIT carries it. The scratch is the half of FAT_MBUF the matched
-; entry is not in, so only then is the held directory sector given up (DIR_TAG): a DIR or FILES walk
-; reads each root sector once, as the references read it. The real DTA waits in P1_DEST (dskio's bounce
-; word; no dskio runs during the fill). The CF-3300 put the entry at $4200 in that case, zerobas $FF.
-;   pre:  in HL = the matched entry (kept)     post: clobbers A, BC, DE, HL
-dsm_p1_post:
-                ld      hl, (DOS_DTAPTR)    ; the scratch (the DTA itself outside page 1)
-                ld      de, (P1_DEST)       ; the real DTA
-                ld      (DOS_DTAPTR), de
-                call    dsm_rc              ; +15 = the record count
-                ld      a, d
-                and     $C0
-                cp      $40
-                ret     nz                  ; not page 1: filled in place, the FCB form
-                call    dtag_clr            ; the found FCB was built in FAT_MBUF's other half
-                ld      bc, 33              ; (B = 0 below)
-                ; Into page 1 the CF-3300 writes the raw directory entry at DTA+1: +0 untouched, the
-                ; attribute at +12, +13..+22 zero, no record count. From the FCB form: the attribute
-                ; down one byte, +13 and +15 cleared, 32 bytes from +1.
-                ; Evidence: evidence/srchfcb_ref.out.
-                push    hl
-                ld      c, 13               ; (B = 0 from the `ld bc, 33` above)
-                add     hl, bc
-                ld      a, (hl)             ; the attribute (+13)
-                ld      (hl), b
-                dec     hl
-                ld      (hl), a             ; -> +12
-                inc     hl
-                inc     hl
-                inc     hl
-                ld      (hl), b             ; +15: no record count in the raw form
-                pop     hl
-                inc     hl                  ; from +1
-                inc     de                  ; to DTA+1
-                ld      c, 32
-                jp      P1_BLIT
-
-
 
 ; --- MSX-DOS-1 kernel console entries: $543C/$5445/$544E ---------------
 ; The relocated kernel calls these page-1 entries for BDOS CONST ($0B) / CONIN ($01) / INNOE ($08)
@@ -322,6 +276,21 @@ stamp_now:
                 call    date_fat_word
                 pop     hl
                 ret
+; ix_sp -- IX := the caller's SP.
+ix_sp:
+                ld      ix, 2
+                add     ix, sp
+                ret
+hkf_io:
+                ld      a,2
+                ld      (FILES_HIT),a       ; hkn_done raises the pending disk code
+                ret
+FAR_PART        defl    2
+                include "far.asm"
+FAR_PART        defl    16
+                include "far.asm"
+FAR_PART        defl    12
+                include "far.asm"
                 ds      $535D - $, $00  ; entry at $535D
 k_535D:
 ; ctl_echo -- $535D: MSX-DOS's break handler echoes its `^C` here (A = 03): the control character A printed as caret
@@ -335,21 +304,7 @@ ctl_echo:
                 ld      a, e
                 pop     de
                 ret
-dsm_p1_pre:
-                ld      de, (DOS_DTAPTR)
-                ld      (P1_DEST), de       ; the real DTA
-                ld      a, d
-                and     $C0
-                cp      $40
-                ret     nz                  ; not page 1: the fill goes straight there
-                ld      de, FAT_MBUF + 256  ; the directory buffer's other half
-                or      a
-                sbc     hl, de              ; CF: the entry is in the first half
-                add     hl, de              ; HL back (the carry is the sbc's)
-                jr      c, dpp_set
-                dec     d                   ; FAT_MBUF (+256 - 256)
 setdta_cache_body:                          ; $F23D := DE (runtime DTA pointer; the $5058 entry's body)
-dpp_set:
                 ld      (DOS_DTAPTR), de    ; the fill goes to the scratch
                 ret
 ; --- MSX-DOS-1 kernel CONOUT entry: $5454 ($4000 + $1454; a3 §8.38) ---------
@@ -361,50 +316,74 @@ dpp_set:
 ; disk ROMs in the shared ASCII-kernel block ($4768-$576F), the same ABI class as $4010 DSKIO /
 ; $4016 GETDPB, never a byte copy (oracle-artifacts.md "Cross-vendor disk-ROM set";
 ; spec-diskrom-kernel.md §1.3).
-; zb_host_cmp -- Z = zerobas BASIC hosts the disk ROM (ZB_HOST = ZB_HOST_SIG), Cy = 0; HL / DE changed, A kept.
-; Evidence: evidence/AE_msx2host_boottrace.out.
-zb_host_cmp:
-                ld      hl,(ZB_HOST)
-                ld      de,ZB_HOST_SIG
-                jp      hl_cmp_de           ; or a / sbc hl,de / ret
-; clk_wr1 -- the clock chip's register C := A (its low four bits), C - 1. A, B kept. clk_wr_a: register A, the value pushed.
-clk_wr1:
-                push    af
-                ld      a, c
+
+; dta_init -- INIT: the transfer address, DOS_DTAPTR, starts at $0000, as both references' $F23D before any
+; SETDTA. Every transfer takes its running address, BDOS_DTA, from it. DSKRST sets $0080
+; (k_509F, bb_dskrst), as the CF-3300.
+; Evidence: evidence/AE_dskrst_dta.out, evidence/bdosfcb_run1.out.
+dta_init:
+                ld      hl, 0
+dta_set:
+                ld      (DOS_DTAPTR), hl
+                ret
+; g_io -- DSKIO: registers as dio_drv's.
+g_io:
+                call    g_sel
+                jp      dskio
+; dpe_8 -- dp_err's B for a write past the disk: the count as entered. Under the kernel, which tells the program the
+; sector by it, the sectors not done, as the HB-F700P. Evidence: evidence/dos2k_past_end.out.
+dpe_8:
+                call    gate
+                ret     nz
+                ld      b, h
+                ret
+; fmt_rle -- C runs (count, byte; a count of 0 is 256) from HL to DE.
+fmt_rle:
+                ld      b, (hl)
+                inc     hl
+                ld      a, (hl)
+                inc     hl
+fr_put:
+                ld      (de), a
+                inc     de
+                djnz    fr_put
                 dec     c
-clk_wr_a:
-                out     (CLK_REG), a
-                pop     af
-                out     (CLK_DATA), a
+                jr      nz, fmt_rle
                 ret
-; --- fdc_di_save / fdc_io_done: bracket a sector op with a DI..(EI) guard ---
-; The WD2793 data transfer is a tight DRQ poll: a foreign interrupt (the 50 Hz
-; VDP IRQ, live once MSX-DOS / COMMAND.COM run with EI) preempting the loop drops
-; an FDC byte -> LOST DATA, an endless restore-retry livelock. fdc_di_save
-; records the caller's IFF2 then masks; fdc_io_done restores it on every exit,
-; leaving the result (A = error code, Cy, HL) untouched. (`ld a,i` puts IFF2 in
-; P/V; the entry clobbers A, but fdc_read_phys/fdc_write_phys take no A input.)
-; On an NMOS Z80 (and openMSX) an interrupt accepted during `ld a,i` makes P/V
-; read 0 although interrupts were on; recording that would leave the CPU masked
-; for every later sector. A wrong read is only ever a false 0, and by the second
-; read the handler has returned with EI, so a 1 from either is the truth. The
-; last read's flags survive the `di` and the `ld a,0`.
-; Evidence: disk/docs/overview/hardware-and-driver.md.
-fdc_di_save:
-                ld      a, i            ; P/V = IFF2 (interrupts enabled?)
-                jp      pe, fdc_dis_x   ; PE -> IFF2 was set
-                ld      a, i            ; a false 0 is possible: ask again
-fdc_dis_x:
-                di
-                ld      a, 0            ; (no flags touched)
-                jp      po, fdc_dis_st  ; PO -> masked: remember 0
-                inc     a               ; enabled: remember 1
-fdc_dis_st:
-                ld      (FDC_IFF), a
-                ret
+FAR_PART        defl    3
+                include "far.asm"
+; dw_char -- one byte of a device write (dw_con, disk/kernel.asm): E to the screen when the device in
+; P1_DEST + 1 is CON (0), else to the printer. BC, DE, HL kept by both.
+dw_char:
+                ld      a, (P1_DEST + 1)
+                or      a
+                jr      z, conout_body
+                jp      lstout_body
+; ms_cvs -- H.CVS: ms_cv with C = 4 (disk/kernel-rdblk.asm).
+ms_cvs:
+                ld      c,4
+                jp      ms_cv
                 ds      $53A7 - $, $00  ; entry at $53A7
 k_53A7:
-                jp      conout_body     ; $53A7: BDOS $02 CONOUT canonical entry
+                                        ; $53A7: BDOS $02 CONOUT canonical entry
+; TAB expansion and the $F237 logical-column bookkeeping. The per-char emit
+; (conout_emit_e) sits above the FDC window and is reached by absolute call.
+; Contract: char in E, A := E.
+conout_body:
+                push    af                  ; preserve caller AF/flags before any check
+conout_not_dispatch:
+                call    co_ctl              ; a pending ^C / ^S under MSX-DOS (disk/kernel.asm)
+cnd_echo:
+                ld      a, (PRN_ECHO)       ; Ctrl-P's printer echo: the char to the
+                dec     a                   ; printer too. Only when exactly 1: under BASIC the cell keeps
+                call    z, lstout_body      ; the RAM fill $FF. lstout_body keeps BC/DE/HL.
+                ld      a, e                ; char arrives in E ($5454 CONOUT contract)
+                cp      $09                 ; TAB? -> expand to the next 8-column stop
+                jp      z, conout_tab
+                call    conout_emit_e       ; CHPUT the char + $F237 column bookkeeping
+                pop     af                  ; restore caller AF/flags (pushed at entry)
+                ld      a, e                ; return A := E (the emitted char, §5.1)
+                ret
 ; --- console / info functions at $F37D (oracle; MSX2 TH BDOS) ---
 ; Both references answer these from a BASIC program. Most bodies serve the same functions under
 ; MSX-DOS (the k_ entries); the DOS kernel finishes their registers there, so where the measured
@@ -494,25 +473,6 @@ bm_zero:
                 ret                         ; (Z / P set, F $44) as the CF-3300; $31, $40, $5F,
                                             ; $6F (DOS 2's _DOSVER), $7F, $FF all measured
                                             ; Evidence: evidence/AE_f37d_high.out.
-; dp_err -- dskio_phy's F for a failure code A: 2 (past the disk) $41, 8 (a write past it) $11, 12 (a media byte
-; not taken) $89, as both references. A write past the disk also leaves B = the count as entered (H), as the
-; CF-3300 does after writing the sectors before the end (the VG-8020's NMS 1200 leaves the sectors not written).
-; The other codes were not measured: the carry alone. Out: E = F.
-dp_err:
-                ld      e, $41
-                cp      2
-                ret     z
-                ld      e, $11
-                cp      8
-                jr      nz, dpe_12
-                ld      b, h
-                ret
-dpe_12:
-                ld      e, $89
-                cp      12
-                ret     z
-                ld      e, $01
-                ret
                 ds      $543C - $, $00  ; entry at $543C
 k_543C:
                 jp      const_body      ; $543C: BDOS $0B CONST canonical entry
@@ -542,23 +502,26 @@ innoe_body:
 
                 ds      $5454 - $, $00  ; entry at $5454
 conout:
-                jp      dirio54         ; DIRIO: a key for E = $FF, else conout_body (runtime.asm)
+                                        ; DIRIO: a key for E = $FF, else conout_body (runtime.asm)
+dirio54:
+                push    af
+                ld      a, e
+                inc     a
+                jp      z, c54_in
+                push    hl
+                jp      conout_dirio_out    ; (disk/kernel-dskfmt.asm) pops HL, then AF
+bv_done:
+                pop     hl
+bld_end:
+                jp      bin_end
 
 ; --- MSX-DOS-1 kernel DIRIN entry: $5462 (disk/docs/bdos/DIRIN.md, Kernel entry) ---
 ; The relocated kernel calls this page-1 entry for BDOS DIRIN ($07); the entry jumps to innoe_body (§4.6).
-; rrnd_sector: recover the absolute logical sector number rrnd_position's seek loop last landed on
-; (FAT_CLUSSEC - 1, FAT_CURCLUS as-is).
-;   out: DE = absolute logical sector number; trashes AF, BC, HL
-rrnd_sector:
-                ld      a, (FAT_CLUSSEC)
-                dec     a                   ; the seek loop's sector: FAT_CLUSSEC - 1
-                ld      hl, (FAT_CURCLUS)
-                jp      clus_sec            ; DE = the absolute sector
                 ds      $5462 - $, $00  ; entry at $5462
 k_5462:
                 jp      innoe_hold      ; $5462: BDOS $07 DIRIN canonical entry
 k_5465:
-                jp      lstout_body     ; $5465: BDOS $05 LSTOUT canonical entry (k_5462 + 3)
+                jr      lstout_body     ; $5465: BDOS $05 LSTOUT canonical entry (k_5462 + 3)
 
 ; --- lstout_body - the $5465 LSTOUT (BDOS $05) -----
 ; Output the char (in E) to the list device via the main-ROM LPTOUT ($00A5), preserving BC/DE/HL.

@@ -54,6 +54,13 @@
             <filename>cbios_sub_msx2+.rom</filename>
           </rom>
         </ROM>
+        <ROM id="C-BIOS Kanji Driver">
+          <mem base="0x4000" size="0x8000"/>
+          <rom>
+            <!--sha1:cbios_kanji_driver.rom-->
+            <filename>cbios_kanji_driver.rom</filename>
+          </rom>
+        </ROM>
       </secondary>
 
       <secondary slot="1">
@@ -74,6 +81,7 @@
         <MemoryMapper id="Main RAM">
           <mem base="0x0000" size="0x10000"/>
           <size>512</size>
+          <initialContent encoding="hex">00FF</initialContent>
         </MemoryMapper>
       </secondary>
 

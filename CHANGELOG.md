@@ -8,6 +8,39 @@ date.
 
 ## [Unreleased]
 
+### Added
+- BASIC, in every machine: C-BIOS BASIC version 1.0 on MSX1, 2.0 on MSX2, 3.0 on MSX2+ and 4.0 on MSX turbo R, from zerobas. It has every statement and function of the MSX BASIC of that generation, the RAM disk on MSX2 and up, and works with cartridges that need the BASIC ROM. The source is in src/basic
+- Disk BASIC on every machine with a disk drive
+- MSX-DOS 2 with Disk BASIC 2 on the MSX turbo R, in cbios_dos2.rom, and as a cartridge for MSX2 and MSX2+: the C-BIOS_MSX-DOS2 openMSX extension. The files of the MSX-DOS disk are not included; zerobas-dos (https://github.com/andete/zerobas-dos) has free ones
+- FM music in BASIC: CALL MUSIC and the other statements, in every music ROM
+- CALL KANJI with the kanji text screen, PUT KANJI and the kanji string statements on MSX2+ and turbo R, in cbios_kanji_driver.rom; typing kanji by their sound is not there
+- CALL PAUSE, PCMPLAY and PCMREC on the turbo R
+- MSX turbo R machines for Europe and Brazil and an international one, next to the Japanese one
+- Two disk drives, A: and B:, without changing disks: on the MSX2 machines with a disk drive, and in the C-BIOS_Disk_2drives openMSX extension
+- The kanji font on every MSX2+ and turbo R, also outside Japan
+
+### Changed
+- A machine without a cartridge starts BASIC; the "No cartridge found." screen is gone
+- The start-up logo slides in on MSX2+ and turbo R, and the turbo R's says so
+- The disk ROM is zerobas's next one: it works as the second disk ROM beside an MSX-DOS 2 cartridge, drives two disk drives, takes no interrupts between the sectors of a transfer, edits the line of the start-up's date question, and has the entry $4029, which stops the motors
+- The openMSX machines start with the RAM contents of a real machine after power-on, not all $FF: some cartridges crash on that
+
+### Fixed
+- A cartridge starts with the stack, the interrupt mode and the moment in the frame of a real machine; some games stopped or showed nothing
+- An interrupt during a sub-ROM routine used 8 bytes more stack than needed: Gakuen Monogatari, which keeps code right below a small stack, could crash
+- $016B returns on an MSX1, where 1942 calls it
+- Tape: CTRL+STOP ends a load at once, a saved block is on the tape as a real machine writes it, and tapes with gaps between the blocks load
+- The turbo R switches its sound on when it starts
+- The logo left bytes behind in video memory that a game could show
+- CHPUT, PINLIN, INLIN and QINLIN: the cursor's column for the printer, lines of 254 characters and graphic characters as on a real machine
+- A disk error in the sub-ROM's block transfers reaches BASIC's error handler, also from a cartridge
+- GTPAD no longer takes two readings of the pen that are far apart for equal
+- CHGMOD and the INI calls on MSX2 and up return when a line interrupt was left switched on
+- CLS in the sub-ROM keeps FORCLR and BAKCLR in SCREEN 2-4
+- KYKLOK and PUTCHR leave interrupts off on machines that are not Japanese; SDFSCR leaves them on after a change to 80 columns
+- The main ROM's VRAM calls treat ACPAGE in SCREEN 0-4 as MSX2 machines do; EOL clears in the first 16 KB in every mode
+- SCREEN 10: SCANR and SCANL paint with 4 bits of ATRBYT, and the main ROM's SETATR takes colours above 15
+
 ## [0.36] - 2026-12-24
 
 ### Added

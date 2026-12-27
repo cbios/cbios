@@ -125,6 +125,27 @@ wrslt:
                 jr      slt_end
 
         IF MODEL_MSX = MODEL_MSXTR
+; The part of slot0_access that runs while page 0 is another subslot's. It has
+; to be in page 1: BASIC puts it there.
+slot0_page1_code        MACRO
+slot0_page1:
+                ld      a,c
+                xor     d
+                and     $F0
+                xor     d               ; A = the saved SSL, but pages 0 and 1
+                bit     4,d
+                ld      (SSL_REGS),a
+                jr      nz,slot0_write
+                ld      e,(hl)
+slot0_write:
+                jr      z,slot0_done
+                ld      (hl),e
+slot0_done:
+                and     $F0
+                ld      (SSL_REGS),a
+                jp      slot0_end
+                ENDM
+
 ; A turbo R's main ROM is in slot 0-0. Reading or writing page 0 of 0-1, 0-2 or
 ; 0-3 takes this code away, so the access itself is made from page 1.
 ; Input:   D  = slot ID, bit 6 set to write; HL = address; E = value to write

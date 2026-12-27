@@ -52,9 +52,9 @@
 ; table bdos_tab: open, close, create, delete, rename, sequential, random and
 ; block I/O, directory search, date and console functions); the BASIC hook
 ; bodies; and the page-0 environment, RAM templates and bridges the MSX-DOS
-; boot path needs. GETDPB ($4016) is REAL: it builds a Drive Parameter Block from the
-; on-disk BPB for a foreign host (provider direction), field-for-field confirmed
-; against a black-box CF-3300 GETDPB trace (see getdpb / disk/PROVENANCE.md §DPB).
+; boot path needs. GETDPB ($4016) builds a Drive Parameter Block from the media byte
+; alone, without reading the disk, field-for-field as the CF-3300's (see gdp_ext /
+; disk/PROVENANCE.md §DPB).
 ; End-to-end disk I/O is implemented and the read + BDOS paths are differentially
 ; oracle-confirmed (probes/disk/disk_probe_dskio.py / disk_probe_bdos.py).
 ; ===========================================================================
@@ -100,7 +100,7 @@ DISK_BUILD      equ     1   ; D-FATENG Option 2: the shared FAT body
                 ; under main's TXTMAX_NODISK -- program RAM on a diskless machine,
                 ; where no disk ROM runs -- and so under EVERY basic-core cell. It
                 ; overlapped the persistent DRAW cells until then (D-DSCALEDISK).
-    IF DSK_STAMP + 2 > TXTMAX_NODISK
+    IF FAT_FILESIZE + 4 > TXTMAX_NODISK
                 db      DISK_CELL_BLOCK_ABOVE_THE_DISKLESS_CEILING
     ENDIF
     ; D-COPYSLOW step 3 S1 (2026-12-01): the FAT image ends where WBUF begins (3 sectors, the CF-3300's span), and
@@ -132,6 +132,7 @@ DISK_BUILD      equ     1   ; D-FATENG Option 2: the shared FAT body
     ;   formatting (DSKFMT, CALL FORMAT)            kernel-dskfmt, kernel-basent
     ;   shared FAT engine bodies (basic/*.inc)      kernel-hooks
                 include "kernel.asm"
+                include "kernel-append.asm"
                 include "kernel-console.asm"
                 include "kernel-date.asm"
                 include "kernel-chanout.asm"
@@ -151,19 +152,25 @@ DISK_BUILD      equ     1   ; D-FATENG Option 2: the shared FAT body
     IF (RES_PRINT + (res_print_end - res_print_tmpl) > RES_PRINT + 13) or (P1_BLIT < RES_PRINT + 13) or (P1_BLIT + (p1_blit_end - p1_blit_tmpl) > $F22C)  ; $F1D6-$F22B, nothing else's
                 db      DISK_P1_BLIT_OUTSIDE_ITS_FIXED_AREA_RUN
     ENDIF
-    IF XFER + (xb_end - xb_blk) > $F155                 ; the transfer block within its declared $F0C5..$F154
-                db      DISK_XFER_BLOCK_PAST_F154
+    IF (DOS_F340 - (DSK_CURDRV + 1)) or (FAT_IMG - (IMG_ST + 1))
+CELLS_CLEARED_TOGETHER: equ set_ramad_and_img_flush_count_on_these_neighbours
+    ENDIF
+    IF (G_DRV - (DRV_SEL + 3)) or (DRV_TRACK - (DRV_SEL + 1))
+G_DRV_FOLLOWS_DRV_SEL: equ drv_find_clears_the_four_cells_from_DRV_SEL
+    ENDIF
+    IF XFER + (xb_end - xb_blk) > $F119                 ; the transfer block below what two later disk ROMs claim
+                db      DISK_XFER_BLOCK_PAST_F118
     ENDIF
     ; (FAT_B1 - FAT_B0 = 1, fnc_combine's: gone with both cells, D-COPYSLOW step 3 S1.)
     IF (BDOS_WRCLUS - RDBLK_RECSIZE) or (BDOS_WRBYTES + 4 - BDOS_DIRSEC)  ; S6e: the writer block over RDBLK's
                 db      DISK_WRITER_BLOCK_MUST_OVERLAY_THE_RDBLK_BLOCK
     ENDIF
-    IF (BDOS_DIRSEC - RDBLK_DONE) or (BDOS_DIROFF - RDBLK_DST)   ; S6e: never RECSIZE / CNT / BUFPOS (din_fill)
-                db      DISK_DIRSEC_DIROFF_MUST_ALIAS_DONE_DST_ONLY
+    IF (BDOS_DIRSEC - RDBLK_DONE)   ; S6e: never RECSIZE / CNT / BUFPOS (din_fill)
+                db      DISK_DIRSEC_MUST_ALIAS_DONE
     ENDIF
-    IF RDBLK_DST + 2 - WRBLK_REQ
+    IF (BDOS_DIROFF + 2 - WRBLK_RECSEC) or (RDBLK_DST - BDOS_DTA) or (RDBLK_REQ - WRBLK_REQ)
                 db      DISK_S6E_CELLS_OVERRUN_THEIR_NEIGHBOURS
     ENDIF
-    IF BR6_RAM + (br6_end - br6_tmpl) > DOS_RESV_TOP    ; the page-3 bridges' reservation
+    IF INT_H_HIRAM + (int_h_hiram_end - int_h_hiram_tmpl) > DOS_RESV_TOP    ; the page-3 bridges' reservation
                 db      DISK_SLOT_BRIDGES_OVERRUN_DOS_RESV_TOP
     ENDIF

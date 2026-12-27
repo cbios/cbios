@@ -6,6 +6,7 @@
 
     python3 tools/kanji_font.py show CODE [CODE ...]     characters as text (JIS codes in hex, or the characters themselves)
     python3 tools/kanji_font.py import GOTHIC.bdf MINCHO.bdf    write src/kanji16.bin from Shinonome's two BDF files
+    python3 tools/kanji_font.py half HALF.bdf     write src/kanji8.bin, the letters of the kanji text mode, from Shinonome's shnm8x16r.bdf
     python3 tools/kanji_font.py --selftest
 
 src/kanji16.bin is the finished ROM: 256 KB, JIS level 1, then level 2. A build only copies it; this tool is for a change of the font.
@@ -155,14 +156,14 @@ def symbols():
     return {k: v.rows() for k, v in s.items()}
 
 
-def read_bdf(path):
+def read_bdf(path, width=16):
     out, code, rows = {}, None, None
     for ln in open(path, encoding="latin-1"):
         w = ln.split()
         if w[:1] == ["ENCODING"]:
             code = int(w[1])
-        elif w[:1] == ["BBX"] and w[1:] != ["16", "16", "0", "-2"]:
-            sys.exit(f"{path}: {code:04X} is not 16x16")
+        elif w[:1] == ["BBX"] and w[1:] != [str(width), "16", "0", "-2"]:
+            sys.exit(f"{path}: {code:04X} is not {width}x16")
         elif w[:1] == ["BITMAP"]:
             rows = []
         elif w[:1] == ["ENDCHAR"]:
@@ -177,6 +178,20 @@ def imported(gothic, mincho):
     keep = {k: v for k, v in g.items() if k not in FROM_JISKAN}
     keep[WI] = m[WI]
     return keep
+
+
+# The letters of the kanji text mode, 8x16, 16 bytes each: $20-$7F, $80, $A1-$DF, $FD, $FE. The other bytes begin a kanji. Shinonome has all
+# but $80, $FD and $FE (a spade and two pairs of triangles, as the Japanese MSX character set has there): those three are our own.
+HALF = os.path.join(ROOT, "src", "kanji8.bin")
+HALF_CODES = [*range(0x20, 0x81), *range(0xA1, 0xE0), 0xFD, 0xFE]
+HALF_OWN = {0x80: [0, 0, 0x10, 0x10, 0x38, 0x38, 0x7C, 0x7C, 0xFE, 0xFE, 0xFE, 0x54, 0x10, 0x38, 0, 0],
+            0xFD: [0, 0, 0, 0xFE, 0x7C, 0x7C, 0x38, 0x10, 0x10, 0x38, 0x7C, 0x7C, 0xFE, 0, 0, 0],
+            0xFE: [0, 0, 0, 0, 0x82, 0xC6, 0xEE, 0xFE, 0xFE, 0xEE, 0xC6, 0x82, 0, 0, 0, 0]}
+
+
+def half(path):
+    g = {**read_bdf(path, 8), 0x7F: [0] * 16, **HALF_OWN}
+    return bytes(b for c in HALF_CODES for b in g[c])
 
 
 def number(code):
@@ -234,6 +249,8 @@ def selftest():
     lines = set(range(0x2821, 0x2841))
     r = rom(f)
     n = number(0x3021) * 32
+    h = open(HALF, "rb").read()
+    h = {c: h[16 * i:16 * i + 16] for i, c in enumerate(HALF_CODES)}
     checks = {
         "every JIS X 0208 character but the line-drawing ones is there": set(f) == want - lines,
         "the 74 symbols are exactly those left out of the import": set(sym) == set(FROM_JISKAN) - lines - {WI} and len(sym) == 74,
@@ -242,6 +259,8 @@ def selftest():
         "only the space is blank": [k for k in f if not any(f[k])] == [0x2121],
         "no two characters share a place": len({number(k) for k in f}) == len(f),
         "the ROM's cell order": bytes(x for y in range(8) for x in (r[n + y], r[n + 8 + y])) == b"".join(v.to_bytes(2, "big") for v in f[0x3021][:8]),
+        "the letters of 8x16: all there, only the space and $7F blank": [c for c in h if len(h[c]) != 16 or not any(h[c])] == [0x20, 0x7F],
+        "three of them are our drawings": all(list(h[c]) == HALF_OWN[c] for c in HALF_OWN),
         "level 2 starts at 128 KB": number(0x5021) * 32 == 0x20000 + 32 and any(r[0x20020:0x20040]),
     }
     for k, ok in checks.items():
@@ -258,6 +277,9 @@ def main():
     elif a[:1] == ["import"] and len(a) == 3:
         with open(FONT, "wb") as f:
             f.write(rom({**imported(a[1], a[2]), **symbols()}))
+    elif a[:1] == ["half"] and len(a) == 2:
+        with open(HALF, "wb") as f:
+            f.write(half(a[1]))
     else:
         sys.exit(__doc__)
     return 0

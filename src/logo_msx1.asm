@@ -29,6 +29,12 @@
 VDP:            equ     TMS99X8
 MODEL_MSX:      equ     MODEL_MSX1
 
+; The banner's locale lines (logo_info, logo.asm) are those of main_msx1_eu.asm.
+LOCALE_CHSET:   equ     LOCAL_CHSET_US
+LOCALE_CHSET_VAR: equ   LOCAL_CHSET_VAR_NONE
+LOCALE_INT:     equ     LOCAL_INT_50HZ
+LOCALE_KBD:     equ     LOCAL_KBD_US
+
                 org     $8000
                 include "logo.asm"
 

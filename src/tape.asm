@@ -50,21 +50,24 @@ CASBAUD:        equ     WINWID          ; the write rate for this session, set b
 ; high half has 20 T of overhead and a plain low half 92 T:
 ;                 short tone high / low     long tone high / low
 ;   VG-8020         740 / 756                1492 / 1476
-;   this code       748 / 750                1504 / 1498
+;   this code       748 / 750                1490 / 1484
+; and at 2400 baud
+;   VG-8020         372 / 372                740 / 740
+;   this code       370 / 372                734 / 741
+; Evidence: evidence/tapewave_probe.out.
 ; The low half of every cycle also holds the ret and the caller's call
 ; (CAS_DUTY); the last cycle of a bit holds the bit's tail too (CAS_BITCOMP,
 ; CAS_BITCOMP0), that of a byte the byte's tail (CAS_BYTECOMP), the start bit
 ; TAPOUT's way to the first data bit (CAS_STARTCOMP), and the leader's last
 ; cycle the way to the first start bit (CAS_LEADCOMP). Each must
-; stay below the smallest count in use (CAS_HHALF24). 2400 baud was not traced:
-; its long tone is 1200 baud's short tone, by construction.
+; stay below the smallest count in use (CAS_HHALF24).
 ; The leader length and this duty are coupled: with this waveform and a 4000
 ; cycle leader the VG-8020 did not read the header; the reference's leader
 ; length (below) reads.
 CAS_HHALF:      equ     52              ; 1200 baud, high tone (2400 Hz)
-CAS_LHALF:      equ     106             ; 1200 baud, low tone (1200 Hz)
-CAS_HHALF24:    equ     24              ; 2400 baud, high tone (4800 Hz)
-CAS_LHALF24:    equ     CAS_HHALF       ; 2400 baud, low tone: 1200's high tone
+CAS_LHALF:      equ     105             ; 1200 baud, low tone (1200 Hz)
+CAS_HHALF24:    equ     25              ; 2400 baud, high tone (4800 Hz)
+CAS_LHALF24:    equ     51              ; 2400 baud, low tone (2400 Hz)
 CAS_DUTY:       equ     5               ; every low half: ret + the caller's call
 CAS_BITCOMP:    equ     13              ; a 1 bit, and the stop bits
 CAS_BITCOMP0:   equ     14              ; a 0 bit
@@ -73,8 +76,7 @@ CAS_BYTECOMP:   equ     CAS_BITCOMP + 9 ; the byte boundary, with TAPOUT's BREAK
 CAS_STARTCOMP:  equ     12              ; the start bit: TAPOUT's way to bit 0
 CAS_LEADCOMP:   equ     23              ; the leader's end: a byte boundary's tail
                                         ; plus TAPOON's own exit and its caller
-                                        ; (24), held below CAS_HHALF24
-CAS_FLUSHLEN:   equ     32              ; carrier cycles TAPOOF adds at the end
+                                        ; (24)
 
 ;--------------------------------
 ; $00F3 STMOTR
@@ -142,15 +144,13 @@ cas_half_hi:                            ; high: count until a falling edge
                 jr      nc,cas_half_loset
                 inc     b
                 jp      nz,cas_half_hi
-                scf
-                ret
+                ret                     ; the ADD left C set: timeout
 cas_half_hiset:
                 ld      d,$80
                 or      a
                 ret
 cas_half_loset:
-                ld      d,$00
-                or      a
+                ld      d,$00           ; the ADD left C clear
                 ret
 
 ;--------------------------------
@@ -174,9 +174,10 @@ cas_islong:
 ;--------------------------------
 ; Reads one data bit (its first edge already found).
 ; Output   : C = the bit
-; Changes  : AF, B, D (a timeout mid-byte reads as a 1, it never hangs)
+; Changes  : AF, B, D (silence reads as a 0, it never hangs)
 cas_readbit:
                 call    cas_half
+                jr      c,cas_readbit_0 ; silence: a 0, as on the VG-8020
                 call    cas_islong      ; long: a 0
                 jr      c,cas_readbit_0
                 call    cas_half        ; short: a 1, two high cycles, 4 halves
@@ -198,9 +199,9 @@ cas_readbit_0:
 ; Remark   : Silence and the motor's spin-up are waited out: openMSX plays
 ;            about 2 s of silence before a .cas leader and 1 s between blocks,
 ;            and a tape can have any gap. The previous block's last bytes can
-;            also still be playing. So it (1) waits for an edge, testing
-;            CTRL+STOP on each flat timeout (a silent tape is waited on, as on
-;            the VG-8020); (2) skips CAS_SKIP edges; (3) measures CAS_RUNLEN
+;            also still be playing. So it (1) tests CTRL+STOP and waits
+;            for an edge, again on each flat timeout (a silent tape is waited
+;            on, as on the VG-8020); (2) skips CAS_SKIP edges; (3) measures CAS_RUNLEN
 ;            halves into LOWLIM; (4) checks CAS_VERIFY / 2 more full cycles
 ;            against it. A flat or a cycle that is not leader anywhere in (2)
 ;            to (4) starts over at (1). The loops are lean, so that their
@@ -210,12 +211,8 @@ tapion:
                 di
                 call    cas_level
 tapion_wait:
-                call    cas_half        ; C: flat (silence, spin-up)
-                jr      nc,tapion_skip0 ; an edge: carrier
-                call    breakx          ; C: CTRL+STOP (returns at once)
-                ret     c
-                jr      tapion_wait
-tapion_skip0:
+                call    cas_edge        ; through silence and spin-up
+                ret     c               ; CTRL+STOP
                 ld      b,CAS_SKIP & $FF ; 0 = 256
 tapion_skip:
                 push    bc
@@ -288,28 +285,36 @@ tapion_verify:
 ;--------------------------------
 ; $00E4 TAPIN
 ; Function : Reads one byte from the tape (after TAPION)
-; Output   : A = the byte; C set on an error: CTRL+STOP, or no start bit
+; Output   : A = the byte; C set for CTRL+STOP, the only way it fails
 ; Registers: All
-; Remark   : CTRL+STOP is tested before each byte, as on the VG-8020.
+; Remark   : It waits through silence and leaders of any length for a start
+;            bit; a silence behind an edge counts as one long half, so as a
+;            start bit, and bits that are not there are 0
+;            (evidence/tapegap_probe.out). CTRL+STOP is tested before each
+;            byte, on each timeout, and every 256 halves of the hunt for the
+;            start bit, which can go through a whole leader. That last test
+;            reads the STOP key alone, to cost less than one count.
 tapin:
-                call    breakx          ; C: CTRL+STOP
-                ret     c
                 call    cas_level
-                ld      hl,0            ; the start bit hunt: 64K halves, more
-tapin_hunt:                             ; than a whole leader
+                call    cas_edge        ; the rest of the half it is in
+                ret     c               ; CTRL+STOP
+tapin_hunt:
                 call    cas_half
-                ret     c
+                jr      c,tapin_quiet
                 call    cas_islong      ; a long half: the start bit (a 0)
                 jr      c,tapin_start
-                dec     hl
-                ld      a,h
-                or      l
+                dec     l               ; whatever it began with
                 jr      nz,tapin_hunt
-                scf                     ; no start bit
-                ret
+                in      a,(KBD_STAT)    ; row 7, by CAS_BREAK
+                and     $10             ; Z: STOP is down
+                call    z,cas_break
+                ret     c
+                jr      tapin_hunt
+tapin_quiet:                            ; a silence is one long half, so a
+                call    cas_edge        ; start bit, as on the VG-8020
+                ret     c
 tapin_start:
                 call    cas_half        ; the start bit's second half
-                ret     c
                 ld      e,0
                 ld      c,8
 tapin_bit:
@@ -319,6 +324,31 @@ tapin_bit:
                 jr      nz,tapin_bit
                 ld      a,e
                 or      a               ; C clear
+                ret
+
+;--------------------------------
+; C set if CTRL+STOP is down. Clear: keyboard row 7, with the STOP key, is
+; selected (BREAKX leaves row 6 when STOP is down alone).
+; Changes  : AF
+cas_break:
+                call    breakx
+                ret     c
+                in      a,(GIO_REGS)
+                or      1               ; C clear
+                out     (GIO_REGS),a
+                ret
+
+;--------------------------------
+; Waits for the next edge, through any silence, testing CTRL+STOP before it and
+; on each timeout.
+; Input    : D = the current level; PSG register 14 selected
+; Output   : D = the new level; C set if CTRL+STOP is down
+; Changes  : AF, B, D
+cas_edge:
+                call    cas_break
+                ret     c
+                call    cas_half
+                jr      c,cas_edge
                 ret
 
 ;--------------------------------
@@ -393,8 +423,9 @@ cas_cyl_l:      djnz    cas_cyl_l
 ; Input    : A - 0 for a short leader, otherwise a long one
 ; Output   : C clear
 ; Registers: AF, BC, HL (DE kept, as on the VG-8020)
-; Remark   : The motor first runs silent for 0.567 s, as on the VG-8020. The
-;            leader is HEADER x 256 cycles of the high tone (short) or HEADER
+; Remark   : The motor first runs silent for 0.549 s and what the interrupts
+;            take, as on the VG-8020: the timer and the keys go on
+;            (evidence/tapewave_probe.out). The leader is HEADER x 256 cycles of the high tone (short) or HEADER
 ;            x 1024 (long): HEADER is 15 at 1200 baud, 31 at 2400.
 tapoon:
                 push    de
@@ -410,27 +441,17 @@ tapoon:
                 sub     1               ; C if it was 0
                 sbc     a,a             ; $FF: 2400, 0: 1200
                 ld      (CASBAUD),a
+                call    stmotr_on
+                call    cas_quiet       ; with the interrupts as the caller has them
                 di                      ; no jitter in the waveform
                 ; One write to port C, as the VG-8020 leaves it: bits 6-7
                 ; kept, motor on (bit 4 := 0), CAS-out low (bit 5 := 0), and
-                ; keyboard row 7 in the low nibble. Interrupts are off first, so
-                ; the key scan cannot rewrite the row under it.
+                ; keyboard row 7 in the low nibble. Interrupts are off, so the
+                ; key scan cannot rewrite the row under it.
                 in      a,(GIO_REGS)
                 and     $C0
                 or      7
                 out     (GIO_REGS),a
-                ; 0.567 s of silence: 2 x 33827 x 30 T at 3.58 MHz (30 T: the
-                ; MSX adds a wait state to every M1).
-                ld      e,2
-tapoon_dly1:
-                ld      bc,33827
-tapoon_dly2:
-                dec     bc
-                ld      a,b
-                or      c
-                jr      nz,tapoon_dly2
-                dec     e
-                jr      nz,tapoon_dly1
                 call    cas_short       ; C = the leader's half-period; Z: 1200
                 ld      d,15            ; HEADER at 1200 baud
                 jr      z,tapoon_hdr
@@ -515,33 +536,28 @@ tapout_next:
 
 ;--------------------------------
 ; $00F0 TAPOOF
-; Function : Ends writing to the tape: a short carrier, motor off,
-;            interrupts on
+; Function : Ends writing to the tape: 0.549 s of silence, as on the VG-8020,
+;            then motor off, interrupts on
 ; Registers: none (A, F, BC, DE, HL kept, as on the VG-8020); CAS-out is left
 ;            as it was on entry
 tapoof:
                 push    af
                 push    bc
-                push    de
-                in      a,(GIO_REGS)
-                push    af              ; CAS-out as it was
-                call    cas_short
-                ld      de,CAS_FLUSHLEN
-tapoof_lp:
-                call    cas_cycle
-                dec     de
-                ld      a,d
-                or      e
-                jr      nz,tapoof_lp    ; it ends with CAS-out low
-                pop     af
-                and     $20
-                jr      z,tapoof_lo
-                ld      a,CASW_1
-                out     (PPI_REGS),a    ; high again, as it was
-tapoof_lo:
-                pop     de
+                call    cas_quiet
                 pop     bc
                 pop     af
                 jp      tapiof          ; motor off, interrupts on
+
+; 0.549 s with the tone as it is: 65536 x 30 T (the MSX adds a wait state to
+; every M1).
+; Changes  : AF, BC
+cas_quiet:
+                ld      bc,0
+cas_quiet_lp:
+                dec     bc
+                ld      a,b
+                or      c
+                jr      nz,cas_quiet_lp
+                ret
 
 ; vim:ts=8:expandtab:filetype=z8a:syntax=z8a:

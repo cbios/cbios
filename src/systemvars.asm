@@ -1102,6 +1102,7 @@ GYPOS:          equ     $FCB5
 GRPACX:         equ     $FCB7
 GRPACY:         equ     $FCB9
 DRWFLG:         equ     $FCBB
+DRWSCL:         equ     $FCBC
 DRWANG:         equ     $FCBD
 RUNBNF:         equ     $FCBE
 SAVENT:         equ     $FCBF

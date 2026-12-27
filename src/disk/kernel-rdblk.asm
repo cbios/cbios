@@ -16,12 +16,10 @@
 k47b2_body:
                 call    fcb_ix              ; selects the FCB's drive (mnt_if may mount)
                 push    de                  ; save the FCB ptr (RR write-back, IY return)
-                ; RDBLK_REQ and the record size (FCB+14..15, 0 -> 128)
-                call    rdblk_rs
-                ; DTA <- (DOS_DTAPTR) -> RDBLK_DST
-                ; the kernel's SETDTA touches only DOS_DTAPTR, never BDOS_DTA
-                call    dta_from_dos
-                ld      (RDBLK_DST), hl
+                push    hl
+                call    fcb_rs              ; DE = the record size (FCB+14..15, 0 -> 128)
+                pop     hl
+                call    k47b2_init
                 ; position from the FCB
                 ; No re-mount, re-find or per-byte skip: the CF-3300 keeps a running cluster in the FCB (published layout, read
                 ; as data after FOPEN / block 0 / block 5): +26 first cluster, +28 the last cluster accessed, +30 its index in the
@@ -29,13 +27,32 @@ k47b2_body:
                 ; offset O = RR x RS, target cluster index ci = O / (512 x spc); walk the chain from +28/+30 when that is at or
                 ; before ci (else from +26), write ci's cluster back to +28/+30, prime the iterator at O's sector. Geometry is
                 ; mounted only when it has never been read.
-                ld      hl, 0
-                ld      (RDBLK_DONE), hl    ; no records delivered yet
-                                            ; (also the count the EOF exits write back)
                 call    dev_seek            ; Cy = 1 -> nothing to deliver (CON: typed lines)
-                jr      c, k47b2_eof
-k47b2_pos_done:
-                ; transfer loop (zero-pad variant of rdb_recloop_body)
+                ld      a, 1
+                call    nc, k47b2_xfer
+                ld      e, a                ; E = the 0/1 result (A is clobbered by the 24-bit add)
+                ; RR (FCB+33..35, untouched during the call) += the delivered count, 24 bits; a count of 0 leaves RR unchanged (§3.2
+                ; step 9). The entry FCB ptr is popped into IY: the IY-return contract (§5.4/§8.50), and iy+33..35 addressing.
+                pop     iy                  ; IY = entry FCB ptr
+                push    iy
+                pop     ix
+                ld      bc, (RDBLK_DONE)    ; BC = records delivered
+                call    rr_add_bc
+                ld      h, b
+                ld      l, c                ; HL = BC = records delivered
+                ld      ix, (DPBLIST)       ; IX = the drive-A DPB (§8.50), as published at $F355
+                call     clr_f306   ; dispatcher-flag rule
+                ld      a, e                ; A = the 0/1 EOF result
+                ret
+; bsr_have -- the record to the DTA: SEQREAD's and RDRND's, after srd_hl loaded its sector and set RDBLK_BUFPOS: one
+; record of 128 bytes through the loop below. Out: A = 0, Cy = 0.
+bsr_have:
+                ld      hl, 1
+                ld      de, RECSIZE
+                call    k47b2_init
+; k47b2_xfer -- the transfer loop, for k47b2_init's cells and a position (BDOS_BYTESLEFT, RDBLK_BUFPOS, FAT_CURCLUS).
+; Out: A = 0 every record delivered / 1 the end came first; RDBLK_DONE = the count.
+k47b2_xfer:
                 ; A partial record (>= 1 byte already copied) is recovered by comparing RDBLK_CNT (bytes still owed) against
                 ; RDBLK_RECSIZE: CNT < RECSIZE iff a byte already landed, so no flag cell is needed.
 k47b2_xfer_rec:                             ; no `or a`: CF = 0 on both entries
@@ -51,9 +68,18 @@ k47b2_xfer_byteloop:
                 or      l
                 jr      z, k47b2_xfer_recdone       ; whole record copied -> next record
                 call    k47b2_run           ; Cy = 0: a run of buffered bytes went in
-                jr      nc, k47b2_xfer_byteloop     ; (every counter moved); Cy = 1: one byte, below
-                call    k47b2_nextbyte      ; A = next byte / Cy=1 EOF or chain end
-                jr      c, k47b2_xfer_eofcheck
+                jr      nc, k47b2_xfer_byteloop     ; (every counter moved); Cy = 1: none left, or CON's next byte
+                ; nothing left for a run: the end, a file's next sector (dnb goes on in the loop with it), or CON's next byte
+                ld      hl, BDOS_BYTESLEFT
+                ld      a, (hl)
+                inc     hl
+                or      (hl)
+                inc     hl
+                or      (hl)
+                inc     hl
+                or      (hl)
+                jr      z, k47b2_xfer_eofcheck
+                call    dnb                 ; A = the byte
                 call    dta_put_cnt
                                             ; Evidence: evidence/p1dta_run.out.
                 jr      k47b2_xfer_byteloop
@@ -81,70 +107,36 @@ k47b2_xfer_recdone:
                 inc     hl
                 ld      (RDBLK_DONE), hl
                 jr      k47b2_xfer_rec
-                ; one exit: both A values meet here
 k47b2_ok:
                 xor     a                   ; A = $00: all requested records delivered
-                db      $01                 ; ld bc,nn: skips the next load (the tail below sets BC)
+                ret
 k47b2_eof:
                 ld      a, 1                ; A = $01: EOF first
-                ld      e, a                ; E = the 0/1 result (A is clobbered by the 24-bit add)
-                ; RR (FCB+33..35, untouched during the call) += the delivered count, 24 bits; a count of 0 leaves RR unchanged (§3.2
-                ; step 9). The entry FCB ptr is popped into IY: the IY-return contract (§5.4/§8.50), and iy+33..35 addressing.
-                pop     iy                  ; IY = entry FCB ptr
-                push    iy
-                pop     ix
-                ld      bc, (RDBLK_DONE)    ; BC = records delivered
-                call    rr_add_bc
-                ld      h, b
-                ld      l, c                ; HL = BC = records delivered
-                ld      ix, (DPBLIST)       ; IX = the drive-A DPB (§8.50), as published at $F355
-                call     clr_f306   ; dispatcher-flag rule
-                ld      a, e                ; A = the 0/1 EOF result
                 ret
 
-; rr_add_bc -- the FCB's random record (IX +33..35, 24 bits) += BC. Out HL = its low word, A = +35. BC, DE kept.
-rr_add_bc:
-                call    get_rr
-                add     hl, bc
-                call    set_rr
-                ld      a, (ix+35)
-                adc     a, 0
-                ld      (ix+35), a
-                ret
-; k47b2_nextbyte: the transfer loop's byte fetch.
-;   out: Cy = 0, A = the next file byte (BDOS_BYTESLEFT > 0; rdblk_getbyte advances BDOS_BYTESLEFT and the sector buffer)
-;        Cy = 1  BDOS_BYTESLEFT == 0 (clean EOF) or rdblk_getbyte's chain end; the caller treats both alike
-;        (§3.2 step 7/8)
-k47b2_nextbyte:
-                ld      hl, BDOS_BYTESLEFT
-                ld      a, (hl)
-                inc     hl
-                or      (hl)
-                inc     hl
-                or      (hl)
-                inc     hl
-                or      (hl)
-                jp      nz, dnb             ; BYTESLEFT != 0: fetch (a file's sector, or CON)
-                scf                                 ; BYTESLEFT == 0: Cy = 1, clean EOF
-                ret
 
-; k47b2_run: the transfer loop's run copy. The byte path costs ~750 T a byte, ~110 ms of CPU a sector, so every next
+; k47b2_run: the transfer loop's run copy. A byte at a time would cost ~750 T a byte, ~110 ms of CPU a sector, so every next
 ; sector's slot is missed and waits a revolution; COMMAND.COM loads a .COM with one $27 at RS = 1 (count = the size,
 ; DTA $0100), so the run path is what matters. It copies n = min(255, BDOS_BYTESLEFT, the bytes still in SECTOR_BUF,
 ; the bytes owed) in one LDIR, owed being this record's RDBLK_CNT or, at RS = 1, the records still asked for (REQ -
 ; DONE), each one byte. It moves every counter the byte path moves: BYTESLEFT (bl_sub_a), CNT and DONE (at RS = 1:
 ; DONE += n - 1 and CNT := 0, so k47b2_xfer_recdone counts the last), RDBLK_BUFPOS and RDBLK_DST. n = 0 leaves
-; everything to the byte path: the buffer used up (the refill is rdblk_getbyte's), BYTESLEFT = 0 (the EOF and zero-pad
-; tail), or the DTA in the last 256 bytes of a 16 KB page (no run crosses a page). A page-1 DTA goes through P1_BLIT
+; it to the loop: the buffer used up (dnb reads the next sector), or BYTESLEFT = 0 (the EOF and zero-pad tail).
+; No run crosses a 16 KB page. A page-1 DTA goes through P1_BLIT
 ; (dta_put's rule); any other is a plain LDIR.
 ;   in  (the byte loop, RDBLK_CNT <> 0)   out  Cy = 0 a run went in / Cy = 1 nothing moved
 ;   Trashes A, BC, DE, HL.
 k47b2_run:
-                ld      a, (RDBLK_DST + 1)
-                or      $C0
-                add     a, 1
-                ret     c                   ; the DTA in a page's last 256 bytes: the byte path
+                ld      hl, (RDBLK_DST)
                 ld      b, $FF              ; B = n, at most 255
+                ld      a, h
+                or      $C0
+                inc     a
+                jr      nz, kr_lim
+                sub     l                   ; the DTA in a page's last 256 bytes: up to the page's end
+                jr      z, kr_lim
+                ld      b, a
+kr_lim:
                 call    kr_avail            ; n <= BYTESLEFT, n <= 512 - RDBLK_BUFPOS
                 ld      hl, (RDBLK_RECSIZE)
                 dec     hl
@@ -162,17 +154,14 @@ kr_rec:
                 call    kr_clip
                 ld      a, b
                 cp      1
-                ret     c                   ; n = 0: the byte path
+                ret     c                   ; n = 0
                 call    bl_sub_a            ; BYTESLEFT -= n; BC = n, Cy = 0
                 ld      hl, (RDBLK_CNT)
                 sbc     hl, bc
                 jr      nc, kr_cnt          ; within the record: CNT -= n
                 ld      hl, (RDBLK_DONE)    ; RS = 1, n > 1: DONE += n - 1,
                 add     hl, bc
-                dec     hl
-                ld      (RDBLK_DONE), hl
-                ld      h, b                ; CNT := 0 (B = 0): xfer_recdone counts the n-th
-                ld      l, b
+                call    kw_done             ; CNT := 0: xfer_recdone counts the n-th
 kr_cnt:
                 ld      (RDBLK_CNT), hl
                 ld      hl, (RDBLK_BUFPOS)
@@ -198,7 +187,7 @@ kr_copy:
 ; DSKIO per sector loses a revolution per sector to the work between the calls; one call takes each next sector as
 ; it passes. DSKIO routes each sector by its page. The buffer stays used up. A held WRSEQ sector is written first:
 ; it may be one of these. Out Cy = 0: n sectors went in (DONE += 512 n - 1 and CNT := 0, so xfer_recdone counts the
-; last); Cy = 1: not taken, or the read failed -- the byte path's refill reads it again and reports.
+; last); Cy = 1: not taken, or the read failed -- the refill reads it again and reports.
 ; Evidence: evidence/AE_copymotor.out.
 kr_whole:
                 ld      a, h
@@ -273,6 +262,8 @@ kw_adv:
                 ld      (RDBLK_DONE), hl    ; DONE += 512
                 pop     bc
                 djnz    kw_adv
+; kw_done: DONE := HL - 1, CNT := HL := 0 (B = 0). Out Cy = 0.
+kw_done:
                 dec     hl
                 ld      (RDBLK_DONE), hl    ; DONE -= 1: xfer_recdone counts the last
                 ld      h, b
@@ -304,28 +295,33 @@ wrrnd_extend:
                 ld      h, a
                 inc     hl                  ; HL = r0+1 (<= 256, safe before the x128 shift)
                 call    hl_x128            ; HL = (r0+1)*RECSIZE = newsize (<= 32768)
-                jp      dwr_szcmp           ; dout_write's own size := max(size, HL), then `xor a / ret`: A = 0, Cy = 0 on both exits
+                                            ; dout_write's own size := max(size, HL), then `xor a / ret`: A = 0, Cy = 0 on both exits
                 ; The directory entry is not written here: the CF-3300 leaves it alone until FCLOSE (measured: FSIZE of an open file it
                 ; grew by random writes answers the entry's old size), and FCLOSE writes the size from the FCB.
+                ld      c, a                ; C:HL = the random record
+                ld      e, (ix+16)
+                ld      d, (ix+17)
+                ex      de, hl
+                or      a
+                sbc     hl, de
+                ld      a, (ix+18)
+                sbc     a, c                ; size - random record, 24 bits
+                jr      nc, dwr_lof         ; the size already reaches it
+                ld      (ix+16), e
+                ld      (ix+17), d
+                ld      (ix+18), c          ; size := the random record
+dwr_lof:
+                xor     a                   ; A = 0, CF = 0
+                ret
 
 ; --- the disk ROM's banner line (docs/disk-rom-layout.md) -------------------
 ; Own text, own code: nothing here is derived from any reference ROM. The only external facts are documented
 ; BIOS/cartridge interface points: CHPUT ($00A2) and the disk-ROM entry table, MSX2 Technical Handbook (see
-; disk/PROVENANCE.md). The CF-3300 prints `Disk BASIC version 1.0` from its disk ROM under the main banner. No version
-; number: the main banner already carries one, and a second would have to be kept in step with it.
+; disk/PROVENANCE.md). The CF-3300 prints `Disk BASIC version 1.0` from its disk ROM under the main banner; so does ours.
 ; CHPUT direct: during the boot scan page 0 is still the main ROM, so conout_emit_e's page-0 swap is not needed.
-; Every register is preserved because `init` falls through into boot_disk.
 ; Evidence: probes/disk/dosl/d6rand.asm, evidence/dosl_d6_3.out.
-disk_show_banner:
-                push    af
-                push    bc
-                push    de
-                push    hl
-                ld      hl, disk_banner
-                call    hke_pr              ; CHPUT, 0-terminated
-                jp      wfk_pops            ; pop hl / de / bc / af, ret
 disk_banner:
-                db      "ZB Disk BASIC 1.0"  ; both hosts print it; disk_crlf below ends it
+                db      13,10,"Disk BASIC version 1.0"  ; as the references; both hosts print it; disk_crlf below ends it
 disk_crlf:      db      13,10,0             ; (also the hand-over's CR LF, hrunc_tail): keep it right after the banner
 ; u32_dbl -- DAC := DE:HL, unsigned, as a double (DE x 65536 + HL), through the NMS 1200's entries: $46FF (an unsigned
 ; word to a single, through CALBAS), $325C (DAC x the single BC:DE, a double), $3042 (to a double), $269A (DAC += ARG).
@@ -346,12 +342,27 @@ u32_dbl:
                 call    $3042
                 jp      $269A               ; DAC += ARG
 
+; mk_sng -- DAC as a single. For an integer FRCSNG goes on in page 1, where this ROM is, so that one goes there itself.
+mk_sng:
+                ld      a,(FACTYP)
+                call    num_chk
+                jp      nc,$2FB2            ; FRCSNG
+                ld      hl,(FAC+2)
+                or      h                   ; (A = 2)
+                jp      p,udb_sng           ; (an unsigned word)
+                ex      de,hl
+                ld      hl,0
+                sbc     hl,de               ; CF = 0 from the or
+                call    udb_sng
+                ld      hl,FAC
+                set     7,(hl)              ; the sign
+                ret
 ; ms_mks / ms_mkd -- H.MKS / H.MKD: the argument as a single through the Math-Pack's FRCSNG ($2FB2), then the
 ; string of its packed bytes. A double is the single with four zero mantissa bytes appended, exact in this BCD
 ; form, so MKD$ widens here instead of calling FRCDBL, whose published address does not hold on every MSX1.
 ; Evidence: evidence/AE_fbmkd_acc.out (row mks).
 ms_mks:
-                call    $2FB2               ; FRCSNG
+                call    mk_sng
                 ld      c,4
                 jr      ms_mkstr
 ms_mkd:
@@ -359,7 +370,7 @@ ms_mkd:
                 cp      8
                 ld      c,a                 ; 8: already a double
                 jr      z,ms_mkstr
-                call    $2FB2               ; FRCSNG
+                call    mk_sng
                 ld      hl,0
                 ld      (FAC+4),hl
                 ld      (FAC+6),hl
@@ -397,12 +408,24 @@ ms_mkstr:
 ; bound, stores it and reports whether a comma followed, so the crossings scale with the item count (1 + N), unlike
 ; LSET/RSET's fixed three.
 ;
-;   in   FN_RESUME = the statement cursor, just past the FIELD token
-;   out  the statement is done; FN_RESUME = the resume cursor
+;   in   TEMP2 = the statement cursor, just past the FIELD token
+;   out  the statement is done; TEMP2 = the resume cursor
 ;        CF = 1 (claimed), which is what chan_gate tests
 ;
 ; No FIELD layout is known here: the layout is the variable descriptor's, which is main's, so nothing is
 ; hand-mirrored in this ROM.
+
+; mfl_rec -- FIELD (disk/kernel-console.asm): HL = a block -> HL = its record.
+mfl_rec:
+                ld      de,4
+                add     hl,de
+                ld      a,(hl)
+                cp      9                   ; a drive is 0 to 8
+                ccf
+                jr      c,fc_if_cy          ; a device's file has no record: Illegal function call
+                inc     de                  ; 9 - 4
+                add     hl,de
+                ret
 
 ; ms_cvi / ms_cvs / ms_cvd -- H.CVI / H.CVS / H.CVD. Contract: disk/docs/hooks/H.CVI.md, H.CVS.md, H.CVD.md.
 ; As the NMS 1200's, $2F08 moves the bytes into DAC by VALTYP (an integer to DAC+2).
@@ -419,11 +442,7 @@ fc_if_cy:                                   ; (also bsv_chk's, with CF = 1)
                 jp      c,hk_err_exit
                 ld      a,c
                 ld      (FACTYP),a          ; VALTYP = the width: $2F08 moves that many bytes
-                inc     hl
-                ld      a,(hl)
-                inc     hl
-                ld      h,(hl)
-                ld      l,a                 ; HL = the bytes
+                call    str_at                 ; HL = the bytes
                 call    $2F08               ; into DAC by VALTYP
                 ld      a,c
                 jp      dskf_fac
@@ -439,7 +458,7 @@ fc_if_cy:                                   ; (also bsv_chk's, with CF = 1)
 ; MS-BASIC's convention on any BASIC: the code in E; after the hook BASIC prints the E-th 0-terminated string from HL
 ; (measured). A code printed here returns E := 0, HL := $FB23 (the second interface's drive
 ; count: 0 with one), an empty string; any other code returns with E / HL as they came
-; (BASIC prints its own). zerobas (sub/errmsg.asm) reads E. It hosts 60..71.
+; (BASIC prints its own). zerobas (basic/errtext.asm) reads E. It hosts 60..71.
 
 ; --- fdc_wp_chkrdy: the write path's NOT READY test ---------------------------
 ; WD2793 data sheet via MSX2 Technical Handbook (type-I status bit 7 = NOT READY); the read command reports it on its
@@ -466,7 +485,22 @@ bdd_hand:
                 dec     a
                 jp      z, bdd_retry        ; 1 Retry
                 jp      p, $0000            ; 2 Abort: the warm boot
-                call    bdd_nr              ; Ignore on a NOT-READY read into the directory buffer is a
+                ; Ignore on a NOT-READY read into the directory buffer is a
+; bdd_nr -- Z when an Ignore must go round again -- the code in C is not ready on a READ
+; (2: the write bit clear) and the read's destination (bdos_dskio's saved HL, SP + 8 here) is
+; FAT_MBUF ($EB95): the directory and mount sectors, the CF-3300's own directory buffer. On an
+; emptied drive the CF-3300 re-asks SFIRST / FOPEN for ever, while RDABS (into the DTA; also past
+; the last cylinder, code 2 too) and RDSEQ (into $ED95) take the Ignore. A = $FF ("ignored") either way.
+; Evidence: evidence/AE_edr_scen2.out.
+                ld      a, c
+                cp      2
+                jr      nz, bnr_out
+                ld      hl, 7
+                add     hl, sp
+                ld      a, (hl)             ; the saved HL's high byte
+                cp      high FAT_MBUF
+bnr_out:
+                ld      a, $FF
                 jp      z, bdd_retry        ; Retry, as the CF-3300 (it asks again, for ever); A = $FF either way
                 pop     hl                  ; 0 Ignore: A = $FF already
                 pop     hl
@@ -474,21 +508,6 @@ bdd_hand:
                 pop     hl
                 or      a                   ; Cy = 0, A = $FF: "ignored"
                 ret
-; seldsk_set: BDOS $0E SELDSK: E = the drive (0 A:, 1 B:) -> A = the logical-drive count (DRVCNT, $F347). The drive is stored in
-; $F247 (CURDRV_CELL) as on the CF-3300 (measured), so CURDRV answers it. An E past the count leaves $F247
-; alone (not measured on the reference). Every register but A / F kept.
-; Evidence: evidence/XB_stock.out.
-seldsk_set:
-                ld      a, (DRVCNT)
-                cp      e
-                ret     c
-                ret     z               ; E >= the count: not a drive
-                push    af
-                ld      a, e
-                ld      (CURDRV_CELL), a
-                pop     af
-                ret
-
 ; dsel_bdos -- the single drive's A: / B: swap, the one routine for BASIC, MSX-DOS, FORMAT and the
 ; DSKIO / DSKCHG entries. One physical drive, two logical ones. Addressing the one the drive does not hold prints,
 ; after a CR LF even at a line's start, "Insert diskette for drive B:" / "and strike a key when ready", waits for a
@@ -508,7 +527,11 @@ dsel_bdos:
 dsb_named:
                 dec     a
                 cp      2
+                jr      c, dsb_ok
+                ld      hl, DRVCNT
+                cp      (hl)
                 ret     nc
+dsb_ok:
                 ld      hl, DSK_CURDRV
                 cp      (hl)
                 ret     z                   ; held already: silent, Cy = 0
@@ -517,7 +540,43 @@ dsb_named:
                 and     3                   ; page 0's primary slot: 0 = the BIOS (BASIC)
                 call    z, dsl_bcheck
                 ld      a, e
-                call    cur_set             ; the old diskette's writes first; keeps A
+                ; the old diskette's writes first; keeps A
+; cur_set -- a swap's first act: the held sector and a dirty FAT image written while the old diskette is still
+; the drive's (img_inval), the image dropped (the other disk's FAT is not the image's), then DSK_CURDRV := A.
+; The CF-3300 writes the cell after its writes: a two-disk COPY whose pass ends mid-sector keeps that sector
+; on the destination's diskette (evidence/AE_copyab2_twodisks.out). In: HL = DSK_CURDRV. Keeps A, HL.
+                push    af
+                call    img_inval           ; (A, F only)
+                pop     af
+                ld      e, a
+                or      (hl)                ; C: or D: selected, now or before: they and B: share one image
+                ld      (hl), e
+                and     2
+                jr      z, dsb_own
+                ld      a, $FF
+                ld      (DIR_LAST), a       ; so the next use mounts (mnt_if)
+dsb_own:
+                ld      a, e
+                call    own_drv
+                ccf
+                ret     c                   ; a later ROM's drive: that one asks for its diskettes itself
+                ld      hl, (DRV_NUM)       ; L
+                bit     1, l
+                ld      hl, DRV_SEL         ; the drive the controller has,
+                jr      nz, dsb_was
+                ld      l, low G_DRV        ; or the letter whose diskette the one drive holds
+dsb_was:
+                cp      (hl)
+                scf
+                ret     z                   ; that one still (C: was between)
+                push    hl
+                call    drv_sw
+                pop     hl
+                scf
+                ret     nz                  ; two drives: no prompt
+                ld      (hl), a
+                add     a, 'A'
+dsl_ask:
                 call    dsl_say
                 call    key_fresh
 ; dsb_nl -- CR LF. Out: Cy = 1.
@@ -569,7 +628,7 @@ hook_tab:
                 hookrow H_FORM, hk_format_gate ; CALL FORMAT's menu and dispatch
                 hookrow H_DGET, ms_dget      ; GET / PUT's record I/O
                 hookrow H_NOFO, ms_nofo
-                hookrow HPHYD, DSKIO_ENTRY   ; a foreign MSX-BASIC or MSX-DOS host reaches DSKIO here
+                hookrow HPHYD, phyd_ent      ; a foreign MSX-BASIC or MSX-DOS host reaches DSKIO here
                 hookrow H_RUNC, hrunc_h      ; phase 2 and the DOS boot
                 hookrow H_GETP, ms_getp      ; MS-BASIC's channel hooks (disk/docs/overview/file-channels.md)
                 hookrow H_PARD, ms_pard

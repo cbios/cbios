@@ -2,8 +2,8 @@ C-BIOS 0.36
 ===========
 
 This software is a substitute BIOS which is can be used for running MSX
-emulators. It runs cartridge images ("ROMs"), and on the machines with a disk
-drive it boots MSX-DOS 1 from disk.
+emulators. It has BASIC, runs cartridge images ("ROMs"), and on the machines
+with a disk drive it has Disk BASIC and boots MSX-DOS from disk.
 Before you use it, you should read and accept the license (see below).
 
 On the C-BIOS web site, you can download newer versions, download the source
