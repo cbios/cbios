@@ -8,8 +8,11 @@ date.
 
 ## [Unreleased]
 
+## [0.38] - 2026-12-28
+
 ### Fixed
 - Disk BASIC: a program could open disk files with number 7 and higher. That could make the machine restart and damage the disk in drive B:. It is Bad file number now, as on a real machine
+- make.bat builds the MSX-DOS 2 ROM
 
 ## [0.37] - 2026-12-27
 
@@ -338,7 +341,8 @@ date.
 
 Older releases are described in `doc/cbios.txt` and `doc/changelog-old.txt`.
 
-[Unreleased]: https://github.com/cbios/cbios/compare/v0.37...master
+[Unreleased]: https://github.com/cbios/cbios/compare/v0.38...master
+[0.38]: https://github.com/cbios/cbios/compare/v0.37...v0.38
 [0.37]: https://github.com/cbios/cbios/compare/v0.36...v0.37
 [0.36]: https://github.com/cbios/cbios/compare/v0.35...v0.36
 [0.35]: https://github.com/cbios/cbios/compare/v0.34...v0.35

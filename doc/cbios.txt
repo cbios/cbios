@@ -1,4 +1,4 @@
-C-BIOS 0.37
+C-BIOS 0.38
 ===========
 
 This software is a substitute BIOS which is can be used for running MSX
@@ -295,6 +295,10 @@ ver 0.37  2026-12-27(CET) "Ok"
           * Two disk drives in the MSX2 machines and in the
             C-BIOS_Disk_2drives openMSX extension
           * More BIOS fixes; see CHANGELOG.md for the full list
+ver 0.38  2026-12-28(CET) "#7"
+          * Disk BASIC refuses disk files above number 6. In 0.37 they
+            could damage the disk in drive B:
+          * make.bat builds the MSX-DOS 2 ROM
 
 Special Thanks
 --------------
