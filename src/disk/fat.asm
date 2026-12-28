@@ -43,30 +43,30 @@ wrseq_body:                                 ; $477D: BDOS $15 SEQWRITE
                 or      a
                 call    z, wrseq_wr_writeback   ; advance FCB position on a written record
                 ret
-; dout_row -- dout_row_b's body (disk/kernel.asm): A = channel 1..6 -> HL = its FCB slot.
-; Clobbers A, DE. With CTRL held at boot (one drive, DRVCNT 1) slot 6 lives at SLOT6_CTRL
+; dout_row -- A = file number -> HL = its FCB slot. There are six, as on the CF-3300: a disk file above #6 is
+; Bad file number, and a seventh slot would lie in drive B's FAT image. OPEN is the only caller that can come
+; with a higher number; its block (PTRFIL) is closed again before the error.
+; Clobbers A, B, DE. With CTRL held at boot (one drive, DRVCNT 1) slot 6 lives at SLOT6_CTRL
 ; (docs/ram-atlas.md) instead of the CF-3300's slot, which would overlap the FAT image;
 ; slots 1-5 stay the CF's.
 ; Evidence: disk/docs/overview/work-area.md.
 dout_row:
-                cp      6
+                ld      b, a
+                cp      7
+                ld      a, 52               ; Bad file number
+                jp      nc, msn_fail
+                call    dout_slot0          ; HL = slot 0 (37 below slot 1); Z: one drive -- CTRL held at power-on
                 jr      nz, drb_n
-                ld      e, a
-                ld      a, (DRVCNT)
-                dec     a                   ; Z: one drive -- CTRL held at power-on
-                ld      a, e
+                ld      a, b
+                cp      6
                 jr      nz, drb_n
                 ld      hl, SLOT6_CTRL
                 ret
 drb_n:
-                push    af
-                call    dout_slot0          ; HL = slot 0 (37 below slot 1)
-                pop     af
                 ld      de, 37
 drb_lp:
                 add     hl, de
-                dec     a
-                jr      nz, drb_lp
+                djnz    drb_lp
                 ret
 ; dc_unk -- dskchg_body's reading answer (disk/docs/bios/DSKCHG.md): the DPB at HL
 ; brought up to date (getdpb reads the boot sector; DE = the entry HL + 19, getdpb's ldir),

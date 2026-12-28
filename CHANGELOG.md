@@ -8,6 +8,9 @@ date.
 
 ## [Unreleased]
 
+### Fixed
+- Disk BASIC: a program could open disk files with number 7 and higher. That could make the machine restart and damage the disk in drive B:. It is Bad file number now, as on a real machine
+
 ## [0.37] - 2026-12-27
 
 ### Added
