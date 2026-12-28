@@ -18,12 +18,20 @@ echo usage make.bat [pasmo or tniasm]
 GOTO QUIT
 :ASM
 FOR %%i IN (main_msx1;main_msx2;main_msx2+;main_msxtr) DO call ..\build %%i %1
-FOR %%i IN (basic;sub_msx2;sub_msx2+;sub_msxtr;music;music_cart;music_msxtr;kanji_driver;logo_msx1;logo_msx2;logo_msx2+) DO call ..\build %%i %1
+FOR %%i IN (sub_msx2;sub_msx2+;sub_msxtr;music;music_cart;music_msxtr;kanji_driver;logo_msx1;logo_msx2;logo_msx2+) DO call ..\build %%i %1
 FOR %%i IN (main_msx1_eu;main_msx2_eu;main_msx2+_eu;main_msxtr_eu) DO call ..\build %%i %1
 FOR %%i IN (main_msx1_jp;main_msx2_jp;main_msx2+_jp;main_msxtr_jp) DO call ..\build %%i %1
 FOR %%i IN (main_msx1_br;main_msx2_br;main_msx2+_br;main_msxtr_br) DO call ..\build %%i %1
-IF %1.==pasmo. pasmo -I disk disk\disk.asm ..\derived\bin\cbios_disk.rom
 copy /b kanji16.bin ..\derived\bin\cbios_kanji.rom > NUL
+IF NOT %1.==pasmo. GOTO END
+pasmo -I disk disk\disk.asm ..\derived\bin\cbios_disk.rom
+rem The MSX-DOS 2 ROM: four banks, each filled up to 16 KB. See the Makefile.
+mkdir ..\derived\disk2 2> NUL
+FOR %%i IN (resident;slots;rom;kernel;basic;dos1sys) DO pasmo -I disk2\places -I disk2 -I ..\derived\disk2 disk2\%%i.asm ..\derived\disk2\%%i.bin
+cd ..\derived\disk2
+FOR %%i IN (rom;kernel;basic;dos1sys) DO > bank.asm echo  incbin "%%i.bin"&>> bank.asm echo  ds 16384-$, 255&pasmo bank.asm %%i.rom
+copy /b rom.rom+kernel.rom+basic.rom+dos1sys.rom ..\bin\cbios_dos2.rom > NUL
+cd ..\..\src
 :END
 cd ..
 rem The turbo R's one ROM chip: see the Makefile.
