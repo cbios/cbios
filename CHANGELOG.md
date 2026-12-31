@@ -8,6 +8,8 @@ date.
 
 ## [Unreleased]
 
+## [0.39] - 2026-12-31
+
 ### Added
 - Japanese keyboard: KANA, with its lamp, and GRAPH; kana typed in Latin letters on MSX2 and up. International keyboard: GRAPH, CODE and the accent key
 - The CAPS key works, with its lamp, and a key clicks when it is pressed
@@ -21,6 +23,7 @@ date.
 - CLEAR gives a program the memory up to &HF37F on a machine with a disk drive. A program that takes the disk's own part gets Disk offline from disk statements
 - MSX-DOS 2: files are copied up to three times as fast
 - COPY of a picture from or to a disk file is three times as fast on MSX2 and up
+- openMSX: the MSX2+ and turbo R machines have the AY8910 sound chip type
 
 ### Fixed
 - **Tapes written by C-BIOS did not load on other MSX machines**
@@ -383,7 +386,8 @@ date.
 
 Older releases are described in `doc/cbios.txt` and `doc/changelog-old.txt`.
 
-[Unreleased]: https://github.com/cbios/cbios/compare/v0.38...master
+[Unreleased]: https://github.com/cbios/cbios/compare/v0.39...master
+[0.39]: https://github.com/cbios/cbios/compare/v0.38...v0.39
 [0.38]: https://github.com/cbios/cbios/compare/v0.37...v0.38
 [0.37]: https://github.com/cbios/cbios/compare/v0.36...v0.37
 [0.36]: https://github.com/cbios/cbios/compare/v0.35...v0.36
