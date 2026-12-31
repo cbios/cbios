@@ -9,8 +9,21 @@
                 include "basic/lineseg.asm"
     ENDIF
 ; DRAW and PLAY's parts here
-MCL_PART        defl    46
+    IF NOT DEFINED MSX2_BASIC
+SCREEN_PART     defl    4
+                include "basic/screenmsx1.asm"
+MCL_PART        defl    36
                 include "basic/mcl.asm"
+MCL_PART        defl    29
+                include "basic/mcl.asm"
+    ELSE
+MCL_PART        defl    14
+                include "basic/mcl.asm"
+MCL_PART        defl    3
+                include "basic/mcl.asm"
+MCL_PART        defl    35
+                include "basic/mcl.asm"
+    ENDIF
     IF NOT DEFINED MSX2_BASIC
 MCL_PART        defl    24
                 include "basic/mcl.asm"
@@ -43,6 +56,15 @@ tk_drop:
 tk_next:
                 jp      tk_loop
 
+; --- str_get_key: BC = key -> HL = descriptor [len][ptr] ---------------------
+; Read-only: op=4 (SCALAR_FIND) never inserts, so a read never creates an unset
+; variable. Returns HL -> STR_EMPTY (a len-0 descriptor) on a miss, so the
+; caller always has a printable/copyable value. Clobbers A, B, C, D, E, H, L.
+str_get_key:
+                call    var_find_typed      ; CF and HL = the descriptor, or unset
+                ret     c
+                ld      hl,STR_EMPTY        ; len-0 descriptor (uninitialised = "")
+                ret
                 ds      $0B18 - $          ; the island's start: the addresses the layout was measured on
 
 ; C-BIOS src/main.asm pads `ds $0D01 - $` from the code before it up to its
@@ -57,12 +79,10 @@ tk_next:
                 include "basic/varfind.asm"
 ; DRAW and PLAY's parts here
     IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    31
-                include "basic/mcl.asm"
-MCL_PART        defl    39
+MCL_PART        defl    17
                 include "basic/mcl.asm"
     ELSE
-MCL_PART        defl    45
+MCL_PART        defl    48
                 include "basic/mcl.asm"
     ENDIF
                 ds      $0C00 - $           ; a page of its own
@@ -75,6 +95,6 @@ MCL_PART        defl    45
 MCL_PART        defl    32
                 include "basic/mcl.asm"
     ELSE
-MCL_PART        defl    39
+MCL_PART        defl    32
                 include "basic/mcl.asm"
     ENDIF

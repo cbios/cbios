@@ -7,7 +7,7 @@
 ; type + 3 bytes long. The formals of a running FN call have the same layout in PARM1.
 ; CLEAN-ROOM: own-design; the layout is measured by PEEKing a variable table (evidence/vartab_run.out).
 
-; vt_find: HL = the first entry, DE = the end, BC = the name (B first letter), (VARTYPE) = the type.
+; vt_find: HL = the first entry, DE = the end, BC = the name (B first letter), (FACTYP) = the type.
 ; Callers fall into it. out: CF and HL = its value, or no carry and HL = the end. Keeps BC, DE. Clobbers A.
 vt_find:
                 ld      a,l
@@ -17,7 +17,7 @@ vt_find:
                 cp      d
                 ret     z                   ; the end: not found (carry clear)
 vt_try:
-                ld      a,(VARTYPE)
+                ld      a,(FACTYP)
                 cp      (hl)
                 jr      nz,vt_step
                 inc     hl

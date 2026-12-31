@@ -12,9 +12,11 @@
 ; VG-8020 and the NMS 8250 (evidence/tapeskip_probe.out, tapecells2_probe.out, tapeload_probe.out, fileflow_probe.out).
 
 cfd_skip:
-                pop     de
                 ld      hl,cas_s_skip
+                push    bc
                 call    cas_say
+                pop     bc
+                pop     de
 ; cas_find -- the next file of the type in C with the name in FILNAM, a blank for any. The first ten bytes behind a tone must be the
 ; type; at the first that is not, the search goes on at the next tone, so a file's data needs no look. Out: the tape is behind the
 ; header, its name in FILNM2. Keeps DE.
@@ -45,20 +47,24 @@ cfd_name:
                 inc     de
                 djnz    cfd_name
 cfd_found:
-                pop     de
                 ld      hl,cas_s_found
-                jp      cas_say             ; basic/print.asm
+                call    cas_say             ; basic/print.asm
+                pop     de
+                ret
 cas_s_found:    db      "Found:",0
 cas_s_skip:     db      "Skip :",0
 
 ; ex_cload -- CLOAD[?] [name]. What stands behind the name is not looked at, and the run is over in any case. The program in
 ; memory goes when the file is found, not before. The file's end is ten zeros in a row; the program's end is then found by its lines.
 ; CLOAD? compares instead: Verify error at the first byte that differs.
-; Evidence: evidence/tapeload_probe.out, evidence/tapecells2_probe.out.
+; Evidence: evidence/tapeload_probe.out, evidence/tapecells2_probe.out, evidence/statesweep_ref.out.
 ex_cload:
                 sub     PRINT_TOKEN         ; the ?
+                sub     1
+                sbc     a,a                 ; $FF with CF for CLOAD?, 0 for CLOAD, as on the references
+                ld      (FRCNEW),a
                 push    af
-                jr      z,cld_verb
+                jr      c,cld_verb
                 dec     hl
 cld_verb:
                 rst     $10
@@ -72,20 +78,19 @@ cld_find:
                 ld      c,BASIC_ID
                 call    cas_find
                 pop     af
-                jr      z,cld_verify
+                jr      c,cld_verify
                 call    new_prog
                 call    tap_read
 cld_store:                                  ; (tests/test_loadbase.py enters here)
+                ld      hl,(STKTOP)
+                ld      de,2-STK_STORE_RESERVE ; the room a typed line has too (basic/linestore.asm)
+                add     hl,de
+                ex      de,hl               ; DE = where the memory ends for it
                 ld      hl,(TXTTAB)
 cld_text:
                 ld      b,10
 cld_byte:
-                push    hl
-                ld      de,STK_STORE_RESERVE-2 ; the room a typed line has too (basic/linestore.asm)
-                add     hl,de
-                ld      de,(STKTOP)
                 rst     $20
-                pop     hl
                 jr      nc,cld_full
                 call    tap_in
                 ld      (hl),a
@@ -100,11 +105,9 @@ cld_byte:
                 ld      (VARTAB),hl
 cld_end:
                 call    TAPIOF
-                call    hrunc
-                call    run_reset
+                call    runc_reset
                 jp      repl_tape
 cld_full:
-                call    TAPIOF
                 call    new_prog
                 ld      a,7                 ; Out of memory, and no program is left
                 jr      cld_raise
@@ -123,7 +126,7 @@ cvf_byte:
                 jr      nz,cvf_byte
                 jr      cld_end
 cvf_bad:
-                call    TAPIOF
                 ld      a,20                ; Verify error
 cld_raise:
+                call    TAPIOF              ; it keeps A
                 jp      raise_error

@@ -50,13 +50,6 @@ math_domain:
                 ld      a,5
                 jp      raise_now8          ; VALTYP 8, as the references have it
 
-; zb_chget -- waits for a key without a cursor of CHGET's own, and takes it (it sits here for room). CHSNS keeps the key line as SHIFT is.
-zb_chget:
-                call    CHSNS
-                jp      nz,CHGET            ; a key is waiting: CHGET takes it
-                halt                        ; (CHSNS enabled interrupts)
-                jr      zb_chget
-
 ; the end of parse_lineno, here for room: a blank behind the number, not behind line 0
 pl_blank:
                 ld      a,(hl)

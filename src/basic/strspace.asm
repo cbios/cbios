@@ -8,161 +8,127 @@
 ; it is on the VG-8020, and takes no memory. Evidence: evidence/gcwalk_probe.out.
 ; A descriptor counts when its bytes lie above STKTOP: a literal, a DATA item and a FIELDed variable have theirs elsewhere.
 ;
-; CLEAN-ROOM: own code; the times are measured, and the cells are published (TEMP9 is MS-BASIC's own for this).
+; CLEAN-ROOM: own code; the times are measured, and the cells are published: ARYTA2, where a walk ends, and TEMP9, the FN call it is at.
 
-; --- str_gc: FRETOP as high as it can be. Clobbers everything but IY. Runs with interrupts on, in page 0.
-; BC = the lowest string that has been moved, where it was; DE = the highest one found below that, IX = its descriptor's end.
-str_gc:
-                ld      hl,(MEMSIZ)
-                ld      (FRETOP),hl
-                inc     hl
-sgc_next:
-                ld      b,h
-                ld      c,l
-                ld      hl,(TEMPPT)
-                ld      (TEMP9),hl
-                ; The word at $39AE is PLAY's address in the reference's table of statements. Color Tochika and
-                ; Color Midway fetch it and jump there. Here it is the operand of a load without effect.
-    IF $ > $39AD
-                db      PLAY_WORD_39AE_OVERRUN__MOVE_CODE_FROM_BEFORE_SGC_NEXT
+; --- stmt_table: statement token -> handler, indexed ---
+; One `dw <handler>` per keyword statement token, IN TOKEN ORDER, $81 (END) to
+; $D8 (LOCATE). The range is dense (88 tokens, no holes), so exec_stmt computes the
+; row from the token: es_idx forms the row's address as H = the table's page,
+; L = low byte + 2 x row. The three non-keyword statement bytes -- ':' (COLON),
+; '_' (the CALL abbreviation, a literal character) and PEEK_PREFIX ($FF, the prefix
+; of a two-byte function token that can START a statement: MID$/STRIG) -- sit far
+; outside the range and are tested in code.
+; Row order is the dispatch: a row at the wrong index silently runs the wrong
+; handler. tests/test_stmt_dispatch.py resolves every row by name and executes it,
+; and the count assert below refuses a table that is not exactly STMT_TABLE_ROWS
+; words (on `$`, not an end label: a 0 B label that no code names reads as an orphan
+; span to tools/check_dead_code.py). A switched-off feature KEEPS its slot
+; (`dw err_syntax`), so no later row moves with a switch.
+; It stands where the reference has its table: programs fetch a statement's address from it, for the token they want, and call it
+; through CALBAS (PLAY at $39AE, CALL at $39C0). The rows are in one page, which es_idx counts on.
+; Evidence: docs/game-internal-addresses.md.
+                ds      $392E - $, $00
+stmt_table:
+                dw      ex_end            ; $81 END_TOKEN
+                dw      ex_for            ; $82 FOR_TOKEN
+                dw      ex_next           ; $83 NEXT_TOKEN
+                dw      ex_data           ; $84 DATA_TOKEN
+                dw      ex_input          ; $85 INPUT_TOKEN
+                dw      ex_dim            ; $86 DIM_TOKEN
+                dw      ex_read           ; $87 READ_TOKEN
+                dw      ex_let
+                dw      ex_goto           ; $89 GOTO_TOKEN
+                dw      ex_run            ; $8A RUN_TOKEN
+                dw      ex_if             ; $8B IF_TOKEN
+                dw      ex_restore        ; $8C RESTORE_TOKEN
+                dw      ex_gosub          ; $8D GOSUB_TOKEN
+                dw      ex_return         ; $8E RETURN_TOKEN
+                dw      ex_rem            ; $8F REM_TOKEN
+                dw      ex_stop           ; $90 STOP_TOKEN
+                dw      ex_print          ; $91 PRINT_TOKEN
+                dw      ex_clear          ; $92 CLEAR_TOKEN
+                dw      ex_list           ; $93 LIST_TOKEN
+                dw      ex_new            ; $94 NEW_TOKEN
+                dw      ex_on             ; $95 ON_TOKEN
+                dw      ms_wait           ; $96 WAIT_TOKEN
+                dw      ex_def            ; $97 DEF_TOKEN
+                dw      ex_poke           ; $98 POKE_TOKEN
+                dw      ex_cont           ; $99 CONT_TOKEN
+    IF DEFINED TURBOR_BASIC                     ; no cassette port: these words have no statement
+                dw      err_syntax        ; $9A CSAVE_TOKEN
+                dw      err_syntax        ; $9B CLOAD_TOKEN
+    ELSE
+                dw      ex_csave          ; $9A CSAVE_TOKEN
+                dw      ex_cload          ; $9B CLOAD_TOKEN
     ENDIF
-                ds      $39AD - $, $00              ; run through
-                ld      de,$73E5
-                ld      de,(STKTOP)
-                ld      hl,TEMPPOOL
-                call    sgc_run
-                ld      hl,(ARYTAB)
-                ld      (TEMP9),hl
-                ld      hl,(VARTAB)
-                call    sgc_vars
-                ; the arguments of the FN calls that run
-                ld      hl,PRMSTK
-sgc_fn:                                     ; HL = a call's block: [the next one:2][its length:2][the formals]
-                push    hl
-                inc     hl
-                inc     hl
-                ld      a,(hl)
-                inc     hl
-                inc     hl
-                push    hl
-                add     a,l
-                ld      l,a
-                jr      nc,sgc_fnend
-                inc     h
-sgc_fnend:
-                ld      (TEMP9),hl
-                pop     hl
-                call    sgc_vars
-                pop     hl
-                ld      a,(hl)
-                inc     hl
-                ld      h,(hl)
-                ld      l,a
-                or      h
-                jr      nz,sgc_fn
-                ld      hl,(ARYTAB)
-sgc_array:
-                push    de
-                ld      de,(STREND)
-                rst     $20
-                jr      nc,sgc_move
-                ld      a,(hl)
-                inc     hl
-                inc     hl
-                inc     hl
-                ld      e,(hl)
-                inc     hl
-                ld      d,(hl)
-                inc     hl
-                push    hl
-                add     hl,de
-                ld      (TEMP9),hl          ; the next array
-                pop     hl
-                ld      e,(hl)              ; the number of dimensions, 2 bytes each
-                ld      d,0
-                inc     hl
-                add     hl,de
-                add     hl,de
-                pop     de
-                cp      3
-                call    z,sgc_run
-                ld      hl,(TEMP9)
-                jr      sgc_array
-sgc_move:
-                pop     de
-                ld      hl,(STKTOP)
-                rst     $20
-                ret     z                   ; none was found: done
-                push    de                  ; [the string]
-                ld      c,(ix-2)
-                ld      b,0
-                ex      de,hl
-                add     hl,bc
-                dec     hl
-                ld      de,(FRETOP)
-                lddr
-                ld      (FRETOP),de
-                inc     de
-                ld      (ix-1),e
-                ld      (ix+0),d
-                pop     hl
-                jp      sgc_next
-
-; --- sgc_vars: the strings of the variables from HL up to (TEMP9). --- sgc_run: of the descriptors from HL up to there.
-sgcv_other:
-                add     a,l
-                ld      l,a
-                jr      nc,sgc_vars
-                inc     h
-sgc_vars:
-                ld      a,(TEMP9)
-                cp      l
-                jr      nz,sgcv_one
-                ld      a,(TEMP9+1)
-                cp      h
-                ret     z
-sgcv_one:
-                ld      a,(hl)              ; the type, which is the value's size
-                inc     hl
-                inc     hl
-                inc     hl
-                cp      3
-                jr      nz,sgcv_other
-                call    sgc_see
-                jr      sgc_vars
-sgc_run:
-                ld      a,(TEMP9)
-                cp      l
-                jr      nz,sgcr_one
-                ld      a,(TEMP9+1)
-                cp      h
-                ret     z
-sgcr_one:
-                call    sgc_see
-                jr      sgc_run
-; HL = a descriptor: if its bytes lie between DE and BC it is the best so far. HL ends behind it.
-sgc_see:
-                ld      a,(hl)
-                inc     hl
-                or      a
-                ld      a,(hl)
-                inc     hl
-                jr      z,sgcs_next          ; an empty one has no bytes
-                push    hl
-                ld      h,(hl)
-                ld      l,a
-                rst     $20
-                jr      c,sgcs_no
-                push    hl
-                or      a
-                sbc     hl,bc
-                pop     hl
-                jr      nc,sgcs_no
-                ex      de,hl
-                pop     ix
-                push    ix
-sgcs_no:
-                pop     hl
-sgcs_next:
-                inc     hl
-                ret
+                dw      ex_out            ; $9C OUT_TOKEN
+                dw      ex_lprint         ; $9D LPRINT_TOKEN
+                dw      ex_llist          ; $9E LLIST_TOKEN
+                dw      ex_cls            ; $9F CLS_TOKEN
+                dw      ex_width          ; $A0 WIDTH_TOKEN
+                dw      ex_else           ; $A1 ELSE_TOKEN
+                dw      ex_tron           ; $A2 TRON_TOKEN
+                dw      ex_troff          ; $A3 TROFF_TOKEN
+                dw      ex_swap           ; $A4 SWAP_TOKEN
+                dw      ex_erase          ; $A5 ERASE_TOKEN
+                dw      ex_error          ; $A6 ERROR_TOKEN
+                dw      ex_resume         ; $A7 RESUME_TOKEN
+                dw      ex_delete         ; $A8 DELETE_TOKEN
+                dw      ex_auto           ; $A9 AUTO_TOKEN
+                dw      ex_renum          ; $AA RENUM_TOKEN
+                dw      ex_deftype        ; $AB DEFSTR_TOKEN
+                dw      ex_deftype        ; $AC DEFINT_TOKEN
+                dw      ex_deftype        ; $AD DEFSNG_TOKEN
+                dw      ex_deftype        ; $AE DEFDBL_TOKEN
+                dw      ex_line           ; $AF LINE_TOKEN
+                dw      ex_open           ; $B0 OPEN_TOKEN
+                dw      ex_field          ; $B1 FIELD_TOKEN
+                dw      ex_get            ; $B2 GET_TOKEN
+                dw      ex_put            ; $B3 PUT_TOKEN
+                dw      ex_close          ; $B4 CLOSE_TOKEN
+                dw      ex_load           ; $B5 LOAD_TOKEN
+                dw      ex_merge          ; $B6 MERGE_TOKEN
+                dw      ex_files          ; $B7 FILES_TOKEN
+                dw      ex_lset           ; $B8 LSET_TOKEN
+                dw      ex_rset           ; $B9 RSET_TOKEN
+                dw      ex_save           ; $BA SAVE_TOKEN
+                dw      ex_lfiles         ; $BB LFILES_TOKEN
+                dw      ex_circle         ; $BC CIRCLE_TOKEN
+                dw      ex_color          ; $BD COLOR_TOKEN
+                dw      ex_draw           ; $BE DRAW_TOKEN
+                dw      ex_paint          ; $BF PAINT_TOKEN
+                dw      ex_beep           ; $C0 BEEP_TOKEN
+                dw      basicint_73e5     ; $C1 PLAY_TOKEN: programs fetch this word and call it through CALBAS, so it must be in page 1
+                dw      ex_pset           ; $C2 PSET_TOKEN
+                dw      ex_preset         ; $C3 PRESET_TOKEN
+                dw      ex_sound          ; $C4 SOUND_TOKEN
+                dw      ex_screen         ; $C5 SCREEN_TOKEN
+                dw      ex_vpoke          ; $C6 VPOKE_TOKEN
+                dw      ex_sprite         ; $C7 SPRITE_TOKEN
+                dw      ex_vdp_assign     ; $C8 VDP_TOKEN
+                dw      ex_base_assign    ; $C9 BASE_TOKEN
+                dw      ex_call           ; $CA CALL_TOKEN
+                dw      ex_time_assign    ; $CB TIME_TOKEN
+                dw      ex_key            ; $CC KEY_TOKEN
+                dw      ex_maxfiles       ; $CD MAX_TOKEN
+    IF DEFINED TURBOR_BASIC
+                dw      err_syntax        ; $CE MOTOR_TOKEN
+    ELSE
+                dw      ex_motor          ; $CE MOTOR_TOKEN
+    ENDIF
+                dw      ex_bload          ; $CF BLOAD_TOKEN
+                dw      ex_bsave          ; $D0 BSAVE_TOKEN
+                dw      ex_dsko           ; $D1 DSKO_TOKEN
+                dw      ex_set            ; $D2 SET_TOKEN
+                dw      ex_name           ; $D3 NAME_TOKEN
+                dw      ex_kill           ; $D4 KILL_TOKEN
+                dw      ex_ipl            ; $D5 IPL_TOKEN
+                dw      ex_copy           ; $D6 COPY_TOKEN
+                dw      ex_cmd            ; $D7 CMD_TOKEN
+                dw      ex_locate         ; $D8 LOCATE_TOKEN
+    IF ($ - stmt_table) != 2 * STMT_TABLE_ROWS
+                db      STMT_TABLE_IS_NOT_ONE_ROW_PER_TOKEN_81_TO_D8__A_ROW_IS_MISSING_OR_DOUBLED
+    ENDIF
+    IF $2E + 2 * STMT_TABLE_ROWS - 2 > 255     ; from $392E
+                db      STMT_TABLE_ROWS_CROSS_A_PAGE__ES_IDX_WOULD_CARRY
+    ENDIF

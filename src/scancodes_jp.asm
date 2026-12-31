@@ -24,21 +24,15 @@
 ;
 ; -------------------------------------
 ; scan code tableS
+; Rows 0-2; the letters behind them stand in order.
 scode_tbl:
-; Japanese
                 db      "01234567"                      ;00
                 db      "89-^",$5C,"@[;"                ;01 ($5C = yen)
-                db      ":],./",$00,"ab"                ;02 ($00: _ needs SHIFT)
-                db      "cdefghij"                      ;03
-                db      "klmnopqr"                      ;04
-                db      "stuvwxyz"                      ;05
+                db      ":],./",$00                     ;02 ($00: _ needs SHIFT)
 
 scode_tbl_shift:
                 db      $00,"!",$22,"#$%&'"             ;00 ($00: no SHIFT+0)
                 db      "()=~|`{+"                      ;01
-                db      "*}<>?_AB"                      ;02
-                db      "CDEFGHIJ"                      ;03
-                db      "KLMNOPQR"                      ;04
-                db      "STUVWXYZ"                      ;05
+                db      "*}<>?_"                        ;02
 
 ; vim:ts=8:expandtab:filetype=z8a:syntax=z8a:

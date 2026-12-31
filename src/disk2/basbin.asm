@@ -17,6 +17,8 @@ h_pard: push af
 pa_1:   ld a,(hl)
         cp ':'
         jr z,pa_2
+        cp ' '
+        jr z,pa_ours            ; what is behind a blank is no device
         inc hl
         inc c
         djnz pa_1
@@ -78,11 +80,28 @@ pa_x:   pop de
         jr nz,pa_3
         ld a,(hl)
         and 0DFh
-        sub 'A' - 1
-        cp 9
-        jr nc,pa_8              ; the kernel will say that there is no such drive
+        sub 'A'
+        cp 26
+        jp nc,nameerr
+        inc a
         ld c,a
-pa_8:
+        cp 9
+        ld a,X_DRIVE            ; a drive that is not there is refused here, before the statement's other mistakes
+        jp nc,raise
+        push hl
+        push de
+        push bc
+        ld c,18h                ; L = a bit for each drive, A: the lowest
+        call SYSTEM
+        pop bc
+        ld b,c
+        ld a,l
+pa_8:   rrca
+        djnz pa_8
+        ld a,X_DRIVE
+        jp nc,raise
+        pop de
+        pop hl
         inc hl
         inc hl
         dec e
@@ -90,6 +109,12 @@ pa_8:
 pa_3:   push hl
         ld b,e
         inc b
+        ld a,e
+        or a
+        jr z,pa_5
+        ld a,(hl)
+        cp '.'                  ; . and .. too
+        jr z,pa_6
         jr pa_5
 pa_4:   ld a,(hl)
         inc hl
@@ -184,13 +209,8 @@ bs_6:   inc hl
         ex de,hl
         push hl
         push de                 ; [the length] [the start] [the head]
-        call openchk
-        ld de,(SECBUF)
-        ld bc,0044h
-        xor a
-        call dos
-        ld de,CV_H1
-        call keephandle
+        ld e,2
+        call bopen
         ld hl,4
         add hl,sp
         ex de,hl
@@ -206,13 +226,13 @@ bs_6:   inc hl
         call handle
         ld c,49h
         call dos
-bs_7:   ld de,CV_H1
-        call closehandle
+bs_7:   call bclose
         ld hl,7
         add hl,sp
         ld sp,hl
         pop hl
-        jp stmtend
+        call finprt
+        jp binend
 bs_vram:
         ld a,h                  ; 256 bytes at a time, through the buffer of file 0
         or l
@@ -265,12 +285,14 @@ bload:  ld a,b
         pop de
 bl_1:   push hl                 ; [the text]
         push de                 ; [the offset]
-        ld de,(SECBUF)
-        ld a,1
-        ld c,43h
-        call dos
-        ld de,CV_H1
-        call keephandle
+        ld e,1
+        call bopen
+        xor a                   ; back to the start: the first bytes are in the buffer already
+        ld h,a
+        ld l,a
+        ld d,a
+        ld e,a
+        call seek
         ld hl,-8
         add hl,sp
         ld sp,hl
@@ -280,11 +302,14 @@ bl_1:   push hl                 ; [the text]
         ld c,48h
         call dos
         pop ix
+        ld a,(ix+0)
+        cp 0FEh
         ld a,X_MODE
-        ld c,(ix+0)
-        inc c
-        inc c
         jp nz,raise
+        ld a,l
+        cp 7                    ; the header must be whole
+        ld a,E_EOF
+        jp c,raise1
         ld l,(ix+8)
         ld h,(ix+9)
         push hl
@@ -313,31 +338,53 @@ bl_1:   push hl                 ; [the text]
         call handle
         ld c,48h
         call dosq
-        jr z,bl_end
-        cp E_EOF
-        jp nz,raise1
-bl_end: ld de,CV_H1
-        call closehandle
+        jp nz,raise1            ; also when there is not one byte behind the header
+bl_end: call finprt
+        call bclose
         ld hl,10
         add hl,sp
         ld sp,hl
         pop hl
         ld iy,(SECBUF)
         bit 0,(iy-NV_FL)
-        jp z,stmtend
-        ld (iy-NV_STUB),0E1h    ; R: the program runs with BASIC in page 1; then POP HL, RET go on with the next statement
+        jp z,binend
+        ld (iy-NV_STUB),0E1h    ; R: the program runs with BASIC in page 1; then POP HL, RET go back to the statement's caller
         ld (iy-NV_STUB1),0C9h
-        ld sp,(SAVSTK)
-        ld de,B_NEWSTT
-        push de
         push hl
+        pop ix                  ; the text
+        push hl                 ; room for two words above the inter-slot call's own
+        push hl
+        ei
+        call frame
+        sub 2
+        ld c,a
+        ld b,0
+        ld hl,4
+        add hl,sp
+        ld d,h
+        ld e,l
+        dec de
+        dec de
+        dec de
+        dec de
+        ldir
+        ex de,hl
+        ld de,(SAVENT)          ; the call returns to the program,
+        call bl_word
+        ex de,hl
         ld hl,(SECBUF)
-        ld de,CV_STUB
-        add hl,de
-        push hl
-        ld hl,(SAVENT)
-        push hl
-        jp tobasic
+        ld bc,CV_STUB
+        add hl,bc
+        ex de,hl
+        call bl_word            ; the program to POP HL, RET,
+        push ix
+        pop de                  ; with the text for HL
+bl_word:
+        ld (hl),e
+        inc hl
+        ld (hl),d
+        inc hl
+        ret
 bl_vram:
         ld a,h
         or l
@@ -367,11 +414,16 @@ bl_v1:  pop de
         pop de
         cp E_EOF
         jp nz,raise1
-        jr bl_end
+        jp bl_end
 
-; The file at (SECBUF) must not be one that BASIC has open. Keeps IX.
+; The file at (SECBUF) must not be one that BASIC has open. With * or ? in the name the first file that it finds counts. Keeps IX.
 openchk:
         push ix
+        call newfib
+        ld de,(SECBUF)
+        ld bc,0640h             ; hidden and system files too
+        call dosq
+        jr nz,oc_x
         ld a,(MAXFIL)
         ld b,a
         inc b
@@ -391,7 +443,9 @@ oc_1:   ld e,(hl)
         push bc
         push hl
         ld b,(ix+1)
-        ld de,(SECBUF)
+        ld hl,4                 ; the FIB, below the two words
+        add hl,sp
+        ex de,hl
         ld c,4Ch
         call SYSTEM
         or a
@@ -403,5 +457,8 @@ oc_1:   ld e,(hl)
         ld a,X_OPEN
         jp nz,raise
 oc_2:   djnz oc_1
+oc_x:   ld hl,FIBLEN
+        add hl,sp
+        ld sp,hl
         pop ix
         ret

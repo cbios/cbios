@@ -56,44 +56,29 @@ loc_row:
 loc_cur:
                 call    loc_next            ; the cursor argument
                 jp      c,err_syntax        ; `LOCATE 1,1,,1`: nothing is applied
-                cp      1                   ; 0 = off; anything else = on, folded to 1:
-                sbc     a,a                 ; 0 -> $FF -> 0
-                inc     a                   ; n -> 0 -> 1
-                ld      (CSRSW),a
+                cp      1
+                ld      a,'y'               ; ESC y 5: the cursor on
+                sbc     a,0                 ; ESC x 5: off, for a 0
+                push    af
+                ld      a,27
+                rst     $18
+                pop     af
+                rst     $18
+                ld      a,'5'
+                rst     $18
                 jr      loc_apply
 loc_end:                                    ; `LOCATE 5,3X` moves nothing, but text after the
                 call    stmt_must_end       ; third argument is met after the move, as on the VG-8020
 loc_apply:
-                ex      (sp),hl             ; H = the column, L = the row
-                inc     h
-                inc     l
-                call    $00C6               ; POSIT: past an edge is on the edge
-                ld      a,(CSRX)
-                dec     a
-                ld      (TTYPOS),a
-                pop     hl
-                ret
-
-
-; loc_next: parse ONE argument position.
-;   out: CF=0 -> A = the argument's byte value (0..255)
-;        CF=1 -> the argument was omitted and its comma has been consumed
-;   Aborts directly on `Missing operand`, `Type mismatch` and either domain error.
-;   HL advances.
-;
-; It is an ordinary call/ret: every abort resets SP from SAVSTK (raise_error_hl's
-; trap arm and fre_abort_low both do), so an error raised from inside a helper
-; cannot land back in the caller and error a second time (docs/spec-basic-abort-depth.md
-; §4, docs/spec-basic-locarg.md §3.1). `make locarg-acceptance`
-; runs every abort class untrapped and reads the whole screen tail to catch that.
-loc_next:
-                call    req_operand         ; A = (HL); ERR 24 if the argument position is
-                                            ; empty (`LOCATE :`, `LOCATE 5,3,:`)
-                cp      ','
-                ; An argument position is a byte argument (docs/spec-basic-locarg.md §4).
-                jp      nz,eval_byte_arg ; A = E = 0..255 and CF = 0, or raises:
-                                            ; ERR 13 string, ERR 6 past int16,
-                                            ; ERR 5 outside 0..255
-                inc     hl                  ; consume the comma
-                scf                         ; CF = 1: omitted
+                ld      a,27                ; as on the references it is printed, so H.OUTD sees it: ESC Y, the row, the column
+                rst     $18
+                ld      a,'Y'
+                rst     $18
+                pop     de                  ; D = the column, E = the row; past an edge is on the edge
+                ld      a,e
+                add     a,' '
+                rst     $18
+                ld      a,d
+                add     a,' '
+                rst     $18
                 ret

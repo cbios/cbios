@@ -65,9 +65,6 @@
 ; dependent (ds-anchored canonical kernel addresses + the 16 KB page pad), so the
 ; include order reproduces the exact byte sequence. Do not reorder.
 ; ===========================================================================
-DISK_BUILD      equ     1   ; D-FATENG Option 2: the shared FAT body
-                            ; binds its sector primitives to our LOCAL
-                            ; dskio in this ROM.
                 include "equates.inc"
                 ; The main ROM's addresses this ROM calls into (D-DISKABI).
                 ; GENERATED per build from build/basic-reloc.sym, so a low-region
@@ -100,7 +97,7 @@ DISK_BUILD      equ     1   ; D-FATENG Option 2: the shared FAT body
                 ; under main's TXTMAX_NODISK -- program RAM on a diskless machine,
                 ; where no disk ROM runs -- and so under EVERY basic-core cell. It
                 ; overlapped the persistent DRAW cells until then (D-DSCALEDISK).
-    IF FAT_FILESIZE + 4 > TXTMAX_NODISK
+    IF FAT_CLUSSEC + 1 > TXTMAX_NODISK
                 db      DISK_CELL_BLOCK_ABOVE_THE_DISKLESS_CEILING
     ENDIF
     ; D-COPYSLOW step 3 S1 (2026-12-01): the FAT image ends where WBUF begins (3 sectors, the CF-3300's span), and
@@ -162,15 +159,9 @@ G_DRV_FOLLOWS_DRV_SEL: equ drv_find_clears_the_four_cells_from_DRV_SEL
                 db      DISK_XFER_BLOCK_PAST_F118
     ENDIF
     ; (FAT_B1 - FAT_B0 = 1, fnc_combine's: gone with both cells, D-COPYSLOW step 3 S1.)
-    IF (BDOS_WRCLUS - RDBLK_RECSIZE) or (BDOS_WRBYTES + 4 - BDOS_DIRSEC)  ; S6e: the writer block over RDBLK's
-                db      DISK_WRITER_BLOCK_MUST_OVERLAY_THE_RDBLK_BLOCK
+    IF INT_H_HIRAM + (br_low_end - int_h_hiram_tmpl) > DISK_HIMEM + 25     ; the part BASIC's start leaves alone, below FCB #0
+                db      DISK_SLOT_BRIDGES_OVERRUN_FCB_0
     ENDIF
-    IF (BDOS_DIRSEC - RDBLK_DONE)   ; S6e: never RECSIZE / CNT / BUFPOS (din_fill)
-                db      DISK_DIRSEC_MUST_ALIAS_DONE
-    ENDIF
-    IF (BDOS_DIROFF + 2 - WRBLK_RECSEC) or (RDBLK_DST - BDOS_DTA) or (RDBLK_REQ - WRBLK_REQ)
-                db      DISK_S6E_CELLS_OVERRUN_THEIR_NEIGHBOURS
-    ENDIF
-    IF INT_H_HIRAM + (int_h_hiram_end - int_h_hiram_tmpl) > DOS_RESV_TOP    ; the page-3 bridges' reservation
+    IF BC_TMP + 2 > DOS_RESV_TOP    ; the page-3 bridges' reservation
                 db      DISK_SLOT_BRIDGES_OVERRUN_DOS_RESV_TOP
     ENDIF

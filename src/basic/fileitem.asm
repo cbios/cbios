@@ -7,89 +7,78 @@
 
 ; --- file_item: an item of INPUT # or LINE INPUT # into BUF, a 0 behind it, whatever the device -----------------
 ; in: C = 0 a line, `,` a string, ` ` a number: what ends the item besides a CR (and the LF behind it).
-; A zero byte is no data. Item 255 bytes long: the rest is the next item. The file at its end and not one byte read: Input past end.
-; A string: leading blanks and LFs are shed, and an LF inside it. A `"` as the first byte opens a quoted one, inside which every byte
-; is data, CR and LF too, until the closing `"`; after it come the blanks and ONE comma, or ONE CR with its LF. Any other byte
-; (`"AB"CD`) belongs to the next item.
-; A number: leading blanks, CRs and LFs are skipped, but behind an LF a blank ends an empty item, and stays. It ends at a blank too;
-; then what may follow it goes, as behind a quote.
-; A line keeps a lone LF (`A<LF>B` is 3 characters).
-; Evidence: evidence/inputbuf_probe.out, evidence/AE_casnum.out, evidence/inpquote_cas_run.out, evidence/inpquote_run.out,
+; A zero byte is no data, but a file that ends behind one still gives an item, an empty one. Item 255 bytes long: the rest is the next
+; item. The file at its end and nothing read but blanks: Input past end.
+; A string and a number: leading blanks are shed, and an LF anywhere; behind the first LF nothing is shed any more. A `"` as a string's
+; first byte opens a quoted one, inside which every byte is data, CR and LF too, until the closing `"`; after it come the blanks and ONE
+; comma, or ONE CR with its LF. Any other byte (`"AB"CD`) belongs to the next item. A number ends at a blank too, then what may follow
+; it goes, as behind a quote. A CR behind an LF ends nothing: it goes with the LF.
+; A line keeps a lone LF (`A<LF>B` is 3 characters), and the CR behind one.
+; Evidence: evidence/inplf_probe.out, evidence/inputbuf_probe.out, evidence/AE_casnum.out, evidence/inpquote_cas_run.out, evidence/inpquote_run.out,
 ; evidence/inplf_grid2.out, evidence/tapecells_probe.out.
 file_item:
                 ld      hl,BUF
                 call    fit_first
                 ld      (hl),0
                 ret     nc
-                ld      a,l
-                cp      low BUF
-                ret     nz
                 jp      gp_past_eof
 fit_first:
-                ld      a,c
-                or      a
+                inc     c
+                dec     c
                 jr      z,fit_body
+fit_skip:
                 call    ni_take
                 ret     c
-                bit     2,c                 ; `,` has it, ` ` has not
-                jr      nz,fit_string
-fit_number:
                 cp      ' '
-                jr      z,fnu_skip
-                cp      $0D
-                jr      z,fnu_skip
-                cp      $0A
-                jr      nz,fit_got
-fnu_lf:                                     ; an LF: from here on no blank is skipped
-                call    ni_take
-                jr      c,fit_ok
-                cp      ' '
-                jr      z,fit_back
-                cp      $0D
-                jr      z,fnu_lf
-                cp      $0A
-                jr      z,fnu_lf
-                jr      fit_got
-fnu_skip:
-                call    ni_take
-                jr      nc,fit_number
-                jr      fit_ok              ; the end after skipping: an empty item
-fst_skip:
-                call    ni_take
-                ret     c
-fit_string:
-                cp      ' '
-                jr      z,fst_skip
-                cp      $0A
-                jr      z,fst_skip
+                jr      z,fit_skip
                 cp      '"'
                 jr      nz,fit_got
-fst_quoted:
+                bit     2,c                 ; `,` has it, ` ` has not
+                jr      z,fit_data
+fit_quoted:
                 call    ni_take
-                ret     c                   ; an unclosed quote: to the end, line ends included
+                jr      c,fit_ok            ; an unclosed quote: to the end, line ends included
                 cp      '"'
                 jr      z,fit_tail
                 call    fit_put
-                jr      nz,fst_quoted
+                jr      nz,fit_quoted
                 ret
+fit_lf:
+                inc     c
+                dec     c
+                jr      nz,flf_behind
+                call    fit_put             ; a line keeps it
+                ret     z
+flf_behind:
+                call    ni_take
+                jr      c,fit_ok
+                cp      $0D
+                jr      nz,fit_got
+                inc     c
+                dec     c
+                jr      z,fit_data
+fit_more:
+                call    ni_take
+                jr      nc,fit_got
+                jr      fit_ok
 fit_body:
                 call    ni_take
                 ret     c
 fit_got:
                 cp      $0D
                 jr      z,fit_cr
+                cp      $0A
+                jr      z,fit_lf
                 inc     c
                 dec     c
                 jr      z,fit_data
-                cp      $0A
-                jr      z,fit_body
                 cp      ','
                 ret     z                   ; (CF clear)
                 cp      c
                 jr      z,fit_tail
 fit_data:
                 call    fit_put
-                jr      nz,fit_body
+                jr      nz,fit_more
                 ret
 fit_put:                                    ; A into the item; Z, CF clear: it is full
                 or      a

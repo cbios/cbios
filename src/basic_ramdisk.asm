@@ -16,7 +16,8 @@
 ;   from page 3  the files
 ; This code is in page 0 too, so every byte goes through the main ROM's RDSLT and WRSLT.
 ;
-; A file's block: +0 the mode, +1 the address of the file's 16 bytes, +5 the position, high byte first, +7 the page in the buffer - 2
+; A file's block: +0 the mode, +1 the address of the file's 16 bytes, +5 the position, high byte first (its bit 7 = 1: a byte was given
+; back, and the position is the first one of the page in the buffer), +7 the page in the buffer - 2
 ; (0 = none yet), +9 the buffer.
 
 MEM_SLOT:       equ     $FD09           ; the RAM's slot + $40, 0 = no RAM disk: the published SLTWRK entry of the BIOS's own slot
@@ -24,7 +25,7 @@ MEM_FILES:      equ     $0100
 MEM_FIRST:      equ     3               ; the first page for files
 BAS_OUTDO:      equ     $0018           ; A to the screen, or where PRINT's output goes
 BAS_CRDONZ:     equ     $7323           ; a new line, unless at the start of one
-BAS_CRDO:       equ     $7328           ; a new line
+BAS_NAMFIL:     equ     $6A0E           ; the file's name at HL, a string expression, into FILNAM
 
 mem_statements:
                 db      "MEMINI",0
@@ -78,9 +79,13 @@ mem_memini:
                 ld      de,32767
                 jr      z,mem_memini_size
                 call    bas_index
-                jp      nz,bas_syntax
                 bit     7,d
                 jp      nz,bas_illegal
+                ld      a,(hl)
+                cp      ':'
+                jr      z,mem_memini_size
+                or      a                       ; more text: nothing is done, and BASIC meets that text next
+                ret     nz
 mem_memini_size:
                 push    hl
                 inc     de
@@ -137,6 +142,8 @@ mem_memini_say:
                 pop     de
 mem_memini_text:
                 call    mem_text
+                ld      a,3                     ; a string has been printed
+                ld      (VALTYP),a
                 pop     hl
                 or      a
                 ret
@@ -286,60 +293,31 @@ mem_name:
                 call    mem_exists
                 call    bas_next
 mem_name_text:
-                call    bas_string
+                ld      ix,BAS_NAMFIL           ; D = the device
+                call    bas_main
                 push    hl
-                ld      a,b
-                or      a
-                jp      z,mem_bad_name
-                cp      4                       ; "MEM:" may be in front, no other device
-                jr      c,mem_name_plain
-                push    bc
-                push    de
-                ld      hl,mem_device_name
-                ld      b,3
-mem_name_device:
-                ld      a,(de)
-                and     $DF
-                cp      (hl)
-                jr      nz,mem_name_none
-                inc     de
-                inc     hl
-                djnz    mem_name_device
-                ld      a,(de)
-                cp      ':'
-                jr      nz,mem_name_none
-                inc     de
-                pop     bc
-                pop     bc
-                ld      a,b
-                sub     4
-                ld      b,a
-                jr      mem_name_plain
-mem_name_none:
-                pop     de
-                pop     bc
-mem_name_plain:
-                ld      hl,FILNAM
-                ld      c,11                    ; the room left
-mem_name_char:
-                ld      a,b
-                or      a
-                ld      a,' '
-                jr      z,mem_name_put          ; the rest is blank
-                dec     b
-                ld      a,(de)
-                inc     de
-                cp      ' '
+                ld      a,d
+                sub     9
+                cp      $FC - 9
+                jr      nc,mem_name_drive
+                ld      a,$FF                   ; a cartridge's or ours
+                call    mem_device
                 jp      c,mem_bad_name
+                jr      mem_name_ok
+mem_name_drive:                                 ; that is also what a name without a device has: no colon in it
+                ld      hl,(DAC + 2)
+                ld      b,(hl)
+                inc     hl
+                ld      e,(hl)
+                inc     hl
+                ld      d,(hl)
+mem_name_char:
+                ld      a,(de)
+                inc     de
                 cp      ':'
                 jp      z,mem_bad_name
-                cp      '.'
-                jr      z,mem_name_point
-mem_name_put:
-                ld      (hl),a
-                inc     hl
-                dec     c
-                jr      nz,mem_name_char
+                djnz    mem_name_char
+mem_name_ok:
                 pop     hl
 mem_upcase:                                     ; the name in FILNAM in capitals; HL is kept
                 push    hl
@@ -358,20 +336,9 @@ mem_upcase_next:
                 djnz    mem_upcase_char
                 pop     hl
                 ret
-mem_name_point:                                 ; blanks up to the extension; a second point is skipped at its start, wrong further on
-                ld      a,c
-                cp      11
-                jp      z,mem_bad_name          ; nothing in front of it
-                cp      3
-                jp      c,mem_bad_name
-                jr      z,mem_name_char
-                ld      (hl),' '
-                inc     hl
-                dec     c
-                jr      mem_name_point
 
-; The text of error E is printed when it is one of the RAM disk's: CF = 1. A disk ROM has its own texts, and comes first.
-; HL and DE are kept. Evidence: evidence/ramdiskplace_probe.out.
+; HL = the text of error E when it is one of the RAM disk's: CF = 1. It is a copy in the end of BUF, for the main ROM to print, as a
+; disk ROM has its own there, which come first. Otherwise HL and DE are kept. Evidence: evidence/ramdiskplace_probe.out.
 mem_error_text:
                 push    hl
                 push    de
@@ -390,13 +357,19 @@ mem_error_skip:
                 jr      nz,mem_error_skip
                 jr      mem_error_try
 mem_error_char:
+                ld      de,BUF + $A6
+mem_error_copy:
                 ld      a,(hl)
+                ld      (de),a
                 inc     hl
+                inc     de
                 or      a
+                jr      nz,mem_error_copy
+                pop     de
+                pop     hl
+                ld      hl,BUF + $A6
                 scf
-                jr      z,mem_error_end
-                call    mem_out
-                jr      mem_error_char
+                ret
 mem_error_end:
                 pop     de
                 pop     hl
@@ -622,11 +595,14 @@ mem_text:
                 call    mem_out
                 jr      mem_text
 mem_text_end:
-                ld      ix,BAS_CRDO
-                jp      bas_main
+                ld      a,13
+                call    mem_out
+                ld      a,10
+                jr      mem_out
 
-; HL in decimal
+; HL in decimal, as a string: H.FRET is called, as for a number that PRINT has
 mem_number:
+                ld      ix,FBUFFR
                 ld      de,mem_powers
                 ld      c,0                     ; no digit yet
 mem_number_digit:
@@ -652,14 +628,32 @@ mem_number_count:
                 dec     c
                 jr      z,mem_number_next
 mem_number_print:
-                call    mem_out
-                ld      c,1
+                ld      (ix+0),a
+                inc     ix
+                inc     c
 mem_number_next:
                 ld      a,e
                 pop     de
                 inc     de
                 dec     a                       ; the power was 1
                 jr      nz,mem_number_digit
+                ld      de,FBUFFR
+                push    de                      ; the string: its length and its place
+                ld      b,c
+                push    bc
+                ld      hl,1
+                add     hl,sp
+                ld      (DAC + 2),hl
+                ld      a,3
+                ld      (VALTYP),a
+                call    bas_frestr
+                pop     bc
+                pop     de
+mem_number_char:
+                ld      a,(de)
+                inc     de
+                call    mem_out
+                djnz    mem_number_char
                 ret
 mem_powers:
                 db      high 10000,low 10000,high 1000,low 1000,0,100,0,10,0,1
@@ -973,6 +967,9 @@ mem_read:
                 ld      a,(iy+6)
                 or      a
                 jr      nz,mem_read_byte
+                bit     7,(iy+5)
+                res     7,(iy+5)
+                jr      nz,mem_read_byte        ; a byte given back: its page is here already
                 call    mem_next_page
                 sub     2
                 ld      (iy+7),a
@@ -999,6 +996,8 @@ mem_unread:
                 dec     (iy+5)
 mem_unread_low:
                 dec     (iy+6)
+                ret     nz
+                set     7,(iy+5)                ; the page's first byte: mem_read must not go on to the next page
                 ret
 
 mem_close:
@@ -1066,6 +1065,7 @@ mem_lof:                                        ; while it is written, that is t
                 jr      mem_value
 mem_loc:
                 ld      h,(iy+5)
+                res     7,h
                 ld      l,(iy+6)
 mem_value:
                 ld      (DAC + 2),hl

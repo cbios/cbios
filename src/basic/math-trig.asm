@@ -52,18 +52,6 @@ fsn_poly:
                 xor     a
                 ld      (DAC),a
                 ret
-; dac_below: CF := |DAC| < .nn, A = nn packed
-dac_below:
-                ld      hl,(DAC)            ; L = the lead byte, H = two digits
-                ld      b,a
-                ld      a,l
-                and     $7F
-                cp      64
-                ret     nz                  ; another scale tells
-                ld      a,h
-                cp      b
-                ret
-
 ; --- fat_zero: FAC := ATN or SQR of a zero x, the double the VG-8020 returns -
 ; for it. DAC and FACTYP still hold the argument as evaluated. A single whose exponent
 ; byte is 0 keeps its three digit bytes; with the sign bit (exponent byte $80)

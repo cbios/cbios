@@ -125,8 +125,8 @@ text:   ld a,(hl)
         db 028h                 ; WRZER
 
 ; HL = the kernel's cell for A: after a break the reason, until the next call. Changes DE and the flags.
-reason: ld hl,(DOSLOW)          ; it moves with the page-3 part
-        ld de,r_a - SLOTS
+reason: ld hl,(ROMPAGE1 + 1)    ; it moves with the page-3 part
+        ld de,r_a - rompage1
         add hl,de
         ret
 ; $543C, the console status. MSXDOS.SYS asks it between a break and $535D, and as on 2.20 that keeps the reason. Keeps BC and DE.

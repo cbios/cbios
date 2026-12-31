@@ -28,29 +28,66 @@
 ; language reference; tokens from Table 2.20; USRTAB from C-BIOS sysvars. No
 ; disassembly.
 
-; --- ex_def: DEF USR[n] = <addr> -------------------------------------------
-; HL -> the DEF token. `DEF USR` (USR is its own token, $DD) stores a machine-code
-; vector; the DEF<type> verbs have their own tokens ($AB..$AE) and dispatch to
-; ex_deftype. Anything after DEF that is not FN or USR is a syntax error. On success
-; continues the line.
-ex_def:
-                cp      FN_TOKEN            ; DEF FN -> basic/deffn.asm
-                jp      z,ex_deffn
-                rst     $08                 ; DEF USR -> machine-code vector
-                db      USR_TOKEN
-                call    usr_index           ; A = vector index 0..9 (HL advanced)
-                push    af
-                dec     hl
-                rst     $10
-                rst     $08
-                db      EQ_TOKEN
-                call    eval_addr           ; POKE's address reader: Overflow outside
-                                            ; -32768..65535, raised before the store
-                pop     af                  ; A = index
-                push    hl                  ; guard cursor across the store
-                call    usr_setslot         ; USRTAB[index] = DE
+; --- ev_f_con: the number CHRGTR ($4666) has read, for an evaluator that starts at $46E6; the text goes on at CONTXT.
+ev_f_con:
+                ld      hl,CONTYP
+                ld      a,(hl)
+                inc     hl
+                call    vlf_value
+                ld      hl,(CONTXT)
+                ret
+
+rp_break:
+                ; CTRL-STOP. In: HL = where CONT goes on, 0 for nowhere (CKCNTC). The press is used up: INTFLG 0, and the keyboard buffer empty,
+                ; the press's own ^C and what was typed before it. With a STOP trap the program goes on: the trap's event is noted, for
+                ; the next look at the traps, HL is kept and Z is reset. Otherwise the break, which does not return.
+                ; A press under STOP STOP, or in the trap's handler, cannot fire then; the next STOP ON, or RETURN, counts it in TRAPPEND.
+                ; Evidence: evidence/intflg_left_run.out, evidence/breakbuf_probe.out, evidence/ctrlstop_probe.py, evidence/brkcont_probe.out.
+                push    hl
+                xor     a
+                ld      (INTFLG),a
+                call    KILBUF
+                call    stop_trap
+                jr      z,rp_real_break
+                call    trap_event          ; the event waits, and counts for the run loop
                 pop     hl
-                ret                         ; continue the line
+                inc     a                   ; 1 or 5: NZ
+                ret
+rp_real_break:
+                pop     hl
+
+; --- do_break: record a CONT resume point and report "Break in <line>" -------
+; in: HL = where CONT goes on, a `:` or a line's end byte; CURLIN = the line.
+; Prints the break message and ends the run, from any depth.
+do_break:
+                ld      sp,(SAVSTK)
+                call    cont_record         ; the shared record (below); a DIRECT-mode
+                                            ; break records and invalidates nothing
+                call    scr_plain
+                call    ms_crdonz
+                ld      hl,brk_msg
+                ld      de,(CURLIN)
+                jp      say_in_line
+
+; --- cont_record: record a CONT resume point ---------------------------------
+; in: HL = where CONT goes on, a `:` or a line's end byte; CURLIN = the line. Clobbers A, DE.
+; OLDTXT and OLDLIN are the published cells for it, used as MS-BASIC uses them: OLDTXT = 0 is "Can't
+; CONTINUE" (evidence/runcells_probe.out). Every run stop records: STOP and CTRL-STOP, END, an error (the
+; failing statement), the program's end. A typed line records nothing and leaves an older point alone; CONT
+; does not use it up. RUN, NEW, CLEAR, MAXFILES and a program edit clear it.
+                                            ; (cont_record lives in basic/fat.asm in
+                                            ; the shipping build)
+
+; DRAW and PLAY's parts here
+    IF NOT DEFINED MSX2_BASIC
+CIRCLE_PART     defl    6
+                include "basic/circle.asm"
+    ELSE
+MCL_PART        defl    30
+                include "basic/mcl.asm"
+MCL_PART        defl    4
+                include "basic/mcl.asm"
+    ENDIF
 ; --- usr_index: read an optional USR number 0..9 from (HL) ------------------
 ; out: A = index (0 if none present); HL advanced past a digit token if taken.
 ; The number crunches to a digit token ($11..$1A).
@@ -68,42 +105,11 @@ usi_dflt:
                 xor     a                   ; default USR0
                 ret
 
-; usr_ret (the USR routine's return, ev_usr's continuation) sits here to fill the pad in front of the FRMQNT pin.
-; ATTR$ is an extension's: HL = the text, on the word, A = the word's token. The extension drops the word under H.ATTR and returns with its
-; value in DAC, the type in VALTYP and HL behind what it read. Evidence: evidence/hookadd_probe.out.
-attr_hook:
-                ld      a,ATTR_TOKEN
-                call    H_ATTR
-                jp      err_illegal
-; ev_hook: H.EVAL, for an operand that is neither a number nor a variable: A = its first byte, HL on it. An extension that takes it drops
-; the word under the hook and returns as one for H.ATTR does.
-ev_hook:
-                ld      bc,evh_done
-                push    bc
-                call    H_EVAL
-                pop     bc
-                ret
-evh_done:
-                pop     bc                  ; the operand is done: back to who asked for it
-                jr      eva_value
-ev_f_attr:
-                call    attr_hook
-eva_value:
-                push    hl
-usr_ret:
-                call    usr_value
-                pop     hl                  ; the text
-                ret
-; usr_value: the operand in hand := the value in DAC, of the type VALTYP. Clobbers A, DE, HL.
+; usr_value: the operand in hand := the value in DAC, of the type VALTYP. Clobbers A, DE.
 usr_value:
                 rst     $28
-                jr      z,ur_str
-                ret     p                   ; a float result is where it belongs already
-                ld      de,(DAC+2)          ; an integer result
-                ret
-ur_str:                                     ; a string result: DAC+2 = its descriptor
-                ld      hl,(DAC+2)
-                ld      (STRPTR),hl
+                ret     p                   ; a float or a string is where it belongs already
+                ld      de,(DAC+2)          ; an integer
                 ret
 
                 include "basic/data.asm"
@@ -111,19 +117,16 @@ ur_str:                                     ; a string result: DAC+2 = its descr
 ; FRMQNT ($542F), MS-BASIC's "evaluate an address" (MSX2 Technical Handbook, App. 2), for code outside BASIC:
 ; HL = the text; out: DE = the value as an address, -32768..65535 (65535 and -1 alike), HL past the expression.
 ; A string is Type mismatch, a value outside the range Overflow, both raised at once.
-; DRAW and PLAY's parts here
-    IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    4
-                include "basic/mcl.asm"
-    ELSE
-MCL_PART        defl    29
-                include "basic/mcl.asm"
-MCL_PART        defl    37
-                include "basic/mcl.asm"
-    ENDIF
                 ds      $542F - $, $00
 zb_frmqnt:
                 jp      eval_addr
+; $5432, FRMQNT behind its FRMEVL: DE = the value in DAC, of type VALTYP, as an address. HL is kept. A disk ROM calls it for the
+; record's number of GET and PUT. Evidence: evidence/dbldiv_probe.py.
+                push    hl
+                call    $5439
+                ex      de,hl
+                pop     hl
+                ret
 ; $5439: the value in DAC, of type VALTYP; out: HL = it as an address. Errors as FRMQNT's. The MSX2's sub-ROM calls it.
 ; Evidence: evidence/mainentry_probe.out (the same on MSX1).
                 ds      $5439 - $, $00
@@ -142,14 +145,9 @@ ev_usr:
                 rst     $10
                 call    ev_f_paren          ; the argument, of either type; `USR` or `USR1` alone: Syntax error
                 ; The argument's type travels to the routine; usr_ret decides the result's
-                ; type from VALTYP. A string goes as DAC+2 = its [len][ptr] descriptor (for a
+                ; type from VALTYP. A string has the address of its descriptor in DAC+2 (for a
                 ; variable its own one), as on the VG-8020.
                 ; Evidence: evidence/usrstr_measure.out.
-                rst     $28
-                jr      nz,evu_go
-                ld      de,(STRPTR)
-                ld      (DAC+2),de
-evu_go:
                 pop     af                  ; A = index
 
 ; --- call USRTAB[A] with the argument in DAC; the result is DAC ---
@@ -170,6 +168,11 @@ evu_go:
     IF VALTYP_PUB != FACTYP
                 db      VALTYP_PUB_IS_NOT_FACTYP__USR_CALL_MUST_STORE_IT
     ENDIF
+                ; A constant or a worked-out string is let go of before the call, so the next string can take its place.
+                ; Evidence: evidence/KVA_run1.out.
+                rst     $28
+                ld      hl,(DAC+2)
+                call    z,str_drop
                 ld      a,(FACTYP)
                 cp      2
                 call    z,zf_int            ; an integer: into DAC; A = VALTYP ($F663) for the routine

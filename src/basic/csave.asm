@@ -12,14 +12,11 @@ ex_csave:
                 dec     hl
                 rst     $10
                 jr      z,csv_go
-                rst     $08
-                db      ','
-                call    eval_byte_arg       ; the speed
+                call    vdp_comma_byte      ; the speed
                 dec     a
                 cp      2
                 jp      nc,err_illegal
-                call    cas_sel
-                call    stmt_must_end
+                call    cas_sel             ; what stands behind it is an error after the program is on the tape
 csv_go:
                 push    hl
                 call    lines_to_numbers

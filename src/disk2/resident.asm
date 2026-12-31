@@ -424,6 +424,20 @@ p_wr6:  ld (SSL),a
         out (PSL),a
         pop af
         ret
+; The caller's slots, as sv_psl and sv_ssl have them: the slot of page 3 in page 2 as well. Changes AF, C, HL.
+slot2:  ld hl,sv_psl
+        call slot2_1
+        inc hl                  ; sv_ssl
+slot2_1: ld a,(hl)
+        and 0C0h
+        rrca
+        rrca
+        ld c,a
+        ld a,(hl)
+        and 0CFh
+        or c
+        ld (hl),a
+        ret
 ; RAM in page 1. Changes AF.
 rampg1: ld a,(SSL)
         cpl

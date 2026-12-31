@@ -43,40 +43,24 @@ CASBAUD:        equ     WINWID          ; the write rate for this session, set b
                                         ; TAPOON: 0 = 1200, $FF = 2400 (WINWID is
                                         ; a read cell, idle while writing)
 
-; The half-period counts of the written tones, in djnz iterations. They are
-; solved from the VG-8020's own waveform: a watchpoint on the PPI control
-; register logged both edges of every cycle of a CSAVE, in T-states, on the
-; VG-8020 and on this code. A djnz iteration costs 14 T (with the M1 wait), a
-; high half has 20 T of overhead and a plain low half 92 T:
-;                 short tone high / low     long tone high / low
-;   VG-8020         740 / 756                1492 / 1476
-;   this code       748 / 750                1490 / 1484
-; and at 2400 baud
-;   VG-8020         372 / 372                740 / 740
-;   this code       370 / 372                734 / 741
-; Evidence: evidence/tapewave_probe.out.
-; The low half of every cycle also holds the ret and the caller's call
-; (CAS_DUTY); the last cycle of a bit holds the bit's tail too (CAS_BITCOMP,
-; CAS_BITCOMP0), that of a byte the byte's tail (CAS_BYTECOMP), the start bit
-; TAPOUT's way to the first data bit (CAS_STARTCOMP), and the leader's last
-; cycle the way to the first start bit (CAS_LEADCOMP). Each must
-; stay below the smallest count in use (CAS_HHALF24).
-; The leader length and this duty are coupled: with this waveform and a 4000
-; cycle leader the VG-8020 did not read the header; the reference's leader
-; length (below) reads.
+; The half-period counts of the written tones, in djnz iterations of 14 T (with
+; the M1 wait), solved from the originals' own waveform: every write to the PPI
+; with its time, on four originals and on this code.
+;   A cycle is low first, then high, and ends with the line going low again. So
+; whatever runs between two cycles is part of the next one's low half, and what
+; the caller of TAPOUT does between two bytes is part of the start bit's: a
+; long half, which may be longer still. The originals do the same; with the
+; halves the other way round they cannot read the tape.
+;   The counts below are what has gone by when a low half's own wait begins.
+; Evidence: evidence/tapecycle_probe.out, evidence/tapewave_probe.out.
 CAS_HHALF:      equ     52              ; 1200 baud, high tone (2400 Hz)
 CAS_LHALF:      equ     105             ; 1200 baud, low tone (1200 Hz)
 CAS_HHALF24:    equ     25              ; 2400 baud, high tone (4800 Hz)
 CAS_LHALF24:    equ     51              ; 2400 baud, low tone (2400 Hz)
-CAS_DUTY:       equ     5               ; every low half: ret + the caller's call
-CAS_BITCOMP:    equ     13              ; a 1 bit, and the stop bits
-CAS_BITCOMP0:   equ     14              ; a 0 bit
-CAS_BYTECOMP:   equ     CAS_BITCOMP + 9 ; the byte boundary, with TAPOUT's BREAKX
-                                        ; test (123 T: nine iterations)
-CAS_STARTCOMP:  equ     12              ; the start bit: TAPOUT's way to bit 0
-CAS_LEADCOMP:   equ     23              ; the leader's end: a byte boundary's tail
-                                        ; plus TAPOON's own exit and its caller
-                                        ; (24)
+CAS_LEADT:      equ     5               ; from one cycle of the leader to the next
+CAS_CYCT:       equ     3               ; to the next cycle of the same bit
+CAS_BITT:       equ     11              ; to a data bit or the stop bits
+CAS_BYTET:      equ     33              ; to a start bit, for a quick caller
 
 ;--------------------------------
 ; $00F3 STMOTR
@@ -87,6 +71,15 @@ CAS_LEADCOMP:   equ     23              ; the leader's end: a byte boundary's ta
 ;            F - $54 when it ends stopped, $10 when a toggle starts it, else
 ;                the flags AND A gives on the input
 ; Registers: AF (BC, DE, HL kept)
+        IF VDP != TMS99X8
+stmotr_off:
+                ld      a,MOTOR_OFF
+                jr      stmotr_out
+; $289F DECDIV, the math pack's: DAC := DAC / ARG, both doubles. A disk ROM calls it. Evidence: evidence/dbldiv_probe.py.
+                ds      $289F - $
+                call    dac_dbl
+                jp      fp_div
+        ENDIF
 stmotr:
                 and     a               ; Z for 0; the flags of a start
                 jr      z,stmotr_off
@@ -99,9 +92,11 @@ stmotr_on:                              ; the toggle falls through to here
 stmotr_out:
                 out     (PPI_REGS),a
                 ret
+        IF VDP = TMS99X8
 stmotr_off:
                 ld      a,MOTOR_OFF
                 jr      stmotr_out
+        ENDIF
 
 ;--------------------------------
 ; Selects PSG register 14, so that IN (PSG_STAT) gives the CAS-in byte, and
@@ -177,18 +172,14 @@ cas_islong:
 ; Changes  : AF, B, D (silence reads as a 0, it never hangs)
 cas_readbit:
                 call    cas_half
-                jr      c,cas_readbit_0 ; silence: a 0, as on the VG-8020
+                jp      c,cas_readbit_0 ; silence: a 0, as on the VG-8020
                 call    cas_islong      ; long: a 0
-                jr      c,cas_readbit_0
+                jp      c,cas_readbit_0
                 call    cas_half        ; short: a 1, two high cycles, 4 halves
                 call    cas_half
                 call    cas_half
                 scf
-                ret
-cas_readbit_0:
-                call    cas_half        ; a 0: one low cycle, 2 halves
-                or      a
-                ret
+                ret                     ; (cas_readbit_0 is in inlin.asm, in front of $269A)
 
 ;--------------------------------
 ; $00E1 TAPION
@@ -245,6 +236,13 @@ tapion_nocy:
                 or      a
                 sbc     hl,bc           ; 7 x
                 ld      b,4
+        IF VDP = TMS99X8
+                jr      tapion_avg
+; $289F DECDIV, the math pack's: DAC := DAC / ARG, both doubles. A disk ROM calls it. Evidence: evidence/dbldiv_probe.py.
+                ds      $289F - $
+                call    dac_dbl
+                jp      fp_div
+        ENDIF
 tapion_avg:
                 srl     h
                 rr      l
@@ -383,38 +381,20 @@ cas_long:
                 ret
 
 ;--------------------------------
-; Writes one square-wave cycle on CAS-out.
-; Input    : C = the half-period count
+; Writes one cycle on CAS-out, which is low, and leaves it low.
+; Input    : C = the half-period count, E = what has gone by of the low half
 ; Changes  : AF, B
 cas_cycle:
+                ld      a,c
+                sub     e
+                ld      b,a
+cas_cycle_l:    djnz    cas_cycle_l
                 ld      a,CASW_1
                 out     (PPI_REGS),a
                 ld      b,c
 cas_cycle_h:    djnz    cas_cycle_h
                 ld      a,CASW_0
                 out     (PPI_REGS),a
-                ld      a,c
-                sub     CAS_DUTY        ; the ret / call land in every low half
-                ld      b,a
-cas_cycle_l:    djnz    cas_cycle_l
-                ret
-
-;--------------------------------
-; Writes the last cycle of a bit: its low half is shorter by E, the tail that
-; runs after the line goes low and before the next cycle raises it.
-; Input    : C = the half-period count, E = the tail
-; Changes  : AF, B
-cas_cycle_last:
-                ld      a,CASW_1
-                out     (PPI_REGS),a
-                ld      b,c
-cas_cyl_h:      djnz    cas_cyl_h
-                ld      a,CASW_0
-                out     (PPI_REGS),a
-                ld      a,c
-                sub     e
-                ld      b,a
-cas_cyl_l:      djnz    cas_cyl_l
                 ret
 
 ;--------------------------------
@@ -453,29 +433,23 @@ tapoon:
                 or      7
                 out     (GIO_REGS),a
                 call    cas_short       ; C = the leader's half-period; Z: 1200
-                ld      d,15            ; HEADER at 1200 baud
+                ld      h,15            ; HEADER at 1200 baud
                 jr      z,tapoon_hdr
-                ld      d,31            ; HEADER at 2400 baud
+                ld      h,31            ; HEADER at 2400 baud
 tapoon_hdr:
-                ld      e,0             ; DE = HEADER x 256: short
+                ld      l,0             ; HL = HEADER x 256: short
                 pop     af
                 or      a
-                jr      z,tapoon_last
-                sla     d
-                sla     d               ; DE = HEADER x 1024: long
-tapoon_last:
-                dec     de              ; the last cycle comes after the loop
+                jr      z,tapoon_emit
+                add     hl,hl
+                add     hl,hl           ; HL = HEADER x 1024: long
 tapoon_emit:
+                ld      e,CAS_LEADT
                 call    cas_cycle
-                dec     de
-                ld      a,d
-                or      e
+                dec     hl
+                ld      a,h
+                or      l
                 jr      nz,tapoon_emit
-                ; The last leader cycle carries the gap to the first start bit:
-                ; this routine's end, the caller, and TAPOUT's start up to its
-                ; first cycle.
-                ld      e,CAS_LEADCOMP
-                call    cas_cycle_last
                 or      a               ; C clear
                 pop     de
                 ret
@@ -485,7 +459,7 @@ tapoon_emit:
 ; Function : Writes one byte to the tape (after TAPOON)
 ; Input    : A - the byte
 ; Output   : C set if CTRL+STOP is down: then the byte is not written
-; Registers: All
+; Registers: AF, B, HL
 ; Remark   : A start bit (0), 8 data bits LSB first and 2 stop bits (1); a 0
 ;            is one cycle of the low tone, a 1 two cycles of the high tone.
 ;            CTRL+STOP is tested before each byte, as on the VG-8020; STOP
@@ -495,41 +469,40 @@ tapout:
                 ld      l,a             ; the byte
                 call    breakx          ; C: CTRL+STOP
                 ret     c
+                push    bc
+                push    de
                 ld      a,i             ; P/V: interrupts on; C clear (BREAKX)
                 di
                 push    af
                 call    cas_long        ; the start bit: a 0
-                ld      e,CAS_STARTCOMP
-                call    cas_cycle_last
-                ld      a,l
-                ld      b,8
+                ld      e,CAS_BYTET
+                call    cas_cycle
+                ld      d,8
 tapout_bit:
-                rra                     ; the next bit -> C
-                push    af
-                push    bc
+                rrc     l               ; the next bit -> C; all 8: L as it was
                 jr      c,tapout_one
                 call    cas_long        ; a 0: one cycle of the low tone
-                ld      e,CAS_BITCOMP0
-                call    cas_cycle_last
+                ld      e,CAS_BITT
                 jr      tapout_next
 tapout_one:
                 call    cas_short       ; a 1: two cycles of the high tone
+                ld      e,CAS_BITT
                 call    cas_cycle
-                ld      e,CAS_BITCOMP
-                call    cas_cycle_last
+                ld      e,CAS_CYCT
 tapout_next:
-                pop     bc
-                pop     af
-                djnz    tapout_bit
+                call    cas_cycle
+                dec     d
+                jr      nz,tapout_bit
                 call    cas_short       ; 2 stop bits: four high cycles
+                ld      e,CAS_BITT
+                call    cas_cycle
+                ld      e,CAS_CYCT
                 call    cas_cycle
                 call    cas_cycle
                 call    cas_cycle
-                ; The last cycle carries the byte boundary: this routine's
-                ; end and the next TAPOUT's start up to its first cycle.
-                ld      e,CAS_BYTECOMP
-                call    cas_cycle_last
                 pop     af              ; C clear
+                pop     de
+                pop     bc
                 ret     po
                 ei
                 ret

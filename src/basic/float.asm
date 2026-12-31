@@ -9,21 +9,63 @@
                 include "basic/numtext.asm"
 ; $325C, a math-pack entry a disk ROM calls directly (the NMS 1200's LOF / LOC): DAC (a single) times
 ; BC:DE (a single), a double. The body is basic/pubent-math.inc's.
-    IF NOT DEFINED MSX2_BASIC
-SCREEN_PART     defl    1
-                include "basic/screenmsx1.asm"
-    ENDIF
+; et_put: the packed text at HL, written out at DE. A byte below a space is a word of et_words, a keyword's token the keyword.
+et_put:
+                ld      a,(hl)
+                inc     hl
+                or      a
+                ret     z
+                jp      m,et_kw
+                cp      ' '
+                jr      c,et_word
+                ld      (de),a
+                inc     de
+                jr      et_put
+et_kw:
+                call    kw_text
+                jr      et_put
+et_word:
+                push    hl
+                ld      hl,et_words
+                call    et_find
+                call    et_put
+                pop     hl
+                jr      et_put
+
+; ms_clsall: MS-BASIC's close-all ($6C1C jumps here): every open file written and closed, then PTRFIL := 0,
+; HL kept. A disk ROM calls it through CALBAS: the NMS 1200's BINL, our CALL SYSTEM before MSX-DOS takes over.
+; Evidence: evidence/AE_clsall.out (both references: the file closed, its data on the disk).
+ms_clsall:
+                call    cls_all
+                jp      out_nofile          ; PTRFIL := 0, without H.FINP, as on the references
+
+clear_1:                                    ; what goes before the layout can change: the files are closed where they are
+                call    H_CLEA
+                call    clear_2
+; what clears the variables closes the files too, and then NLONLY is 0 again, unless a load is going on
+fch_clear:
+                call    fch_close_all
+                ld      hl,NLONLY
+                ld      a,(hl)
+                and     1
+                ret     nz
+                ld      (hl),a
+                ret
+
+; IMOD, the math pack's published entry: HL := the remainder of DE divided by HL, two integers, FACTYP 2, with DE's sign; DE = twice the
+; remainder, without a sign. HL = 0 is Division by zero. Page 0 alone, as IDIV. Evidence: evidence/idiv_probe.py --mod.
+                ds      $323A - $, $00
+                call    signed_mod
+                ex      de,hl
+                ret
+
 ; DRAW and PLAY's parts here
     IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    45
+MCL_PART        defl    6
                 include "basic/mcl.asm"
     ELSE
-MCL_PART        defl    17
-                include "basic/mcl.asm"
-MCL_PART        defl    42
-                include "basic/mcl.asm"
-MCL_PART        defl    52
-                include "basic/mcl.asm"
+CIRCLE_PART     defl    5
+                include "basic/circle.asm"
     ENDIF
                 ds      $325C - $, $00
 ms_smul_ent:                                ; $325C
@@ -66,14 +108,13 @@ nf_sign:                                        ; A = '-', '+' if the format wan
 ; $3297 must hold `pop hl / ret` (Punch & Judy and Harry Fox call it, docs/
 ; game-internal-addresses.md): a fixed address (tools/pin_plan.py), placed after an
 ; unconditional `ret`; the `ds` pads up to it.
-; DRAW and PLAY's parts here
-    IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    16
-                include "basic/mcl.asm"
-    ELSE
-MCL_PART        defl    32
-                include "basic/mcl.asm"
-    ENDIF
+fpw_half:                                   ; y := y / 2, CF = its lowest bit
+                ld      hl,MATH_N+1
+                srl     (hl)
+                dec     hl
+                rr      (hl)
+                ret
+
                 ds      $3297 - $, $00
 basicint_3297:
                 pop     hl
@@ -100,14 +141,17 @@ vars_reset:
                 ; clear_vars. It is not an invalidation of a stale link address:
                 ; the reference disarms on an append that moves nothing. Placed at
                 ; the head so DIM/string traffic cannot reach it on its own.
-                ld      hl,0
+                call    oneflg_0            ; a handler that runs ends here too. Evidence: probes/basic/answers/clearinhandler.out
+                ld      h,a                 ; 0
+                ld      l,a
                 ld      (ONELIN),hl
                 ; The DATA position obeys the same rule: CLEAR and a program edit put it in
                 ; front of the first line, as RESTORE does.
-                ; Evidence: evidence/kwt3_datareset.py.
+                ; Evidence: evidence/kwt3_datareset.py@75c35e018.
                 ld      hl,(TXTTAB)
                 dec     hl
                 ld      (DATPTR),hl
+                ld      (TEMP),hl           ; as on the references. Evidence: evidence/target_probe.out
                 call    heap_reset
 ; vars_empty: no variables and no arrays, from the program's end on.
 vars_empty:
@@ -116,15 +160,6 @@ vars_empty:
                 ld      (STREND),hl
                 ret
 
-; --- neg_de: DE = -DE (two's complement). Clobbers A. ----------------------
-neg_de:
-                xor     a
-                sub     e
-                ld      e,a
-                sbc     a,a                 ; the borrow
-                sub     d
-                ld      d,a
-                ret
 
 ; =============================================================================
 ; flt_to_int16 (spec §9.4, §10.3)

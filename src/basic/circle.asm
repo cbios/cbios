@@ -14,22 +14,22 @@
 ; right, counterclockwise: 8 * CNPNTS go round. CSTCNT and CENCNT are the counts of the start and the end, $FFFF without an end; when
 ; the end comes first they change places and CPLOTF says so. A dot is set if its count is between them, or, with CPLOTF, if it is
 ; not; the two themselves always are. CLINEF: bit 0 and bit 7, a line from the centre at CSTCNT and CENCNT. ASPECT: the
-; shorter axis in 256ths, x's if CSCLXY is not 0. CRCSUM: the error of the midpoint method. The centre is the last point.
+; shorter axis in 256ths, x's if CSCLXY is not 0. CRCSUM: the error of the midpoint method, which goes by half dots. The centre
+; is the last point.
 ; ===========================================================================
 ex_circle:
                 call    coord_first
                 rst     $08
                 db      ','
                 call    eval_int16_checked
-                res     7,d
-                ld      (GXPOS),de          ; r
+gr_c_radius:
                 push    hl
-                ld      hl,DAC
-                call    dbl_int
+                push    de
+                ld      (GXPOS),de              ; r, with its sign
                 ld      hl,gr_c_eighth
-                call    ld_arg
-                call    fp_mul
-                call    flt_to_int16
+                call    ld_dac
+                pop     de
+                call    gr_c_times
                 ld      (CNPNTS),de
                 ld      hl,0
                 ld      (CSTCNT),hl
@@ -42,8 +42,7 @@ ex_circle:
                 ld      a,h
                 or      a
                 jr      z,gr_c_asp
-                ld      hl,(ASPCT1)
-                ld      a,1
+                ld      hl,(ASPCT1)         ; (A = 1)
 gr_c_asp:
                 call    gr_c_setasp
                 pop     hl
@@ -95,9 +94,8 @@ gr_c_less:
     IF CIRCLE_PART = 3
 gr_c_go:
                 push    hl
-                ld      hl,(CSTCNT)
-                ld      de,(CENCNT)
-                ex      de,hl
+                ld      hl,(CENCNT)
+                ld      de,(CSTCNT)
                 or      a
                 sbc     hl,de
                 jr      nc,gr_c_draw
@@ -113,22 +111,26 @@ gr_c_go:
                 ld      a,$FF
                 ld      (CPLOTF),a
 gr_c_draw:
-                ld      bc,(GXPOS)          ; y = r
-                ld      hl,1
-                or      a
-                sbc     hl,bc
+                ld      hl,(GXPOS)
+                add     hl,hl
+                ld      b,h
+                ld      c,l                 ; BC = 2 * y, y = r at first, without its sign
+                ld      hl,0
                 ld      (CRCSUM),hl
-                ld      de,0                ; x = 0
+                ex      de,hl               ; DE = 2 * x, x = 0 at first
                 jp      gr_c_step
     ENDIF
 
     IF CIRCLE_PART = 4
 gr_c_step:
-                ld      h,b
-                ld      l,c
-                or      a
-                sbc     hl,de
-                jp      m,pop_exec       ; past the eighth
+                push    bc
+                push    de
+                srl     d
+                rr      e                   ; x
+                jr      c,gr_c_half         ; half a dot: nothing to draw, C-flag: go on
+                inc     bc
+                srl     b
+                rr      c                   ; y, a half rounded up
                 push    bc
                 push    de
                 ; x dots along from each of the four axes: (y,-x), counted x
@@ -147,18 +149,24 @@ gr_c_step:
                 or      a
                 sbc     hl,bc
                 call    gr_c_four
+                pop     hl
+                pop     de
+                or      a
+                sbc     hl,de               ; NC: the next x is past the eighth. The last x can be y + 1, and then a radius
+gr_c_half:                                  ; at its count is drawn a second time, a dot beside the first
                 pop     de
                 pop     bc
-                ld      hl,(CRCSUM)
-                ld      a,h
-                inc     de                  ; the next x
+                jp      nc,pop_exec
+                ld      hl,(CRCSUM)         ; the sum has 16 bits as on the references, and runs over from a radius of 8192 up
                 add     hl,de
                 add     hl,de
                 inc     hl
-                rla
-                jr      c,gr_c_x            ; the error was below 0: y stays
-                dec     bc
+                inc     de
+                bit     7,h
+                jr      nz,gr_c_x           ; below 0: y stays
+                or      a
                 sbc     hl,bc
+                dec     bc
                 or      a
                 sbc     hl,bc
 gr_c_x:
@@ -227,23 +235,24 @@ gr_c_to:
     IF CIRCLE_PART = 7
 gr_c_place:                                 ; A = 1: a line from the centre
                 push    af
+                ld      a,(ASPECT+1)
+                or      a
+                jr      nz,gr_c_offset      ; 256: neither is made shorter
                 ld      a,(CSCLXY)
                 or      a
-                call    z,gr_c_scale
+                jr      z,gr_c_flat
                 push    de
                 ld      d,b
                 ld      e,c
-                ld      a,(CSCLXY)
-                or      a
-                call    nz,gr_c_scale
-                ld      hl,(GRPACX)
-                add     hl,de
-                ld      b,h
-                ld      c,l
+                call    gr_c_scale
+                ld      b,d
+                ld      c,e
                 pop     de
-                ld      hl,(GRPACY)
-                add     hl,de
-                ex      de,hl
+                jr      gr_c_offset
+gr_c_flat:
+                call    gr_c_scale
+gr_c_offset:
+                call    gr_from_last
                 pop     af
                 jr      nz,gr_c_line
                 call    GR_SCALXY
@@ -275,15 +284,12 @@ gr_c_pixels:
                 ex      de,hl
 gr_cl_low:
                 call    gr_pos              ; GXPOS, GYPOS: the lower end, at equal height the dot (evidence/circgrp1_probe.out)
-                jp      gr_seg
+                jp      gr_s_down           ; at equal height from the centre, or DRAW's last point
     ENDIF
 
     IF CIRCLE_PART = 8
-; DE := DE * ASPECT / 256, rounded, with its sign. Keeps BC. Clobbers AF, HL.
+; DE := DE * ASPECT / 256, ASPECT under 256, rounded, with its sign. Keeps BC. Clobbers AF, HL.
 gr_c_scale:
-                ld      a,(ASPECT+1)
-                or      a
-                ret     nz                  ; 256
                 bit     7,d
                 jr      z,gr_c_mag
                 call    neg_de
@@ -386,5 +392,5 @@ gr_c_times:
                 ld      hl,ARG
                 call    dbl_int
                 call    fp_mul
-                jp      flt_to_int16
+                jp      fac_to_int_strict
     ENDIF

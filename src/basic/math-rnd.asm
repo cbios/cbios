@@ -79,6 +79,7 @@ rnd_seed_fac:
                 ld      a,64
                 ld      (de),a
                 inc     de
+move_7:
                 ld      bc,7
                 ldir
                 ret

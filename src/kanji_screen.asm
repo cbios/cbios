@@ -48,7 +48,6 @@ KB_CW:          equ     0               ; a cell's dots: 8 or 6
 KB_ROW:         equ     1               ; a row's lines in a page: 16, or 8 with interlace
 KB_LEAD:        equ     2               ; the first byte of a kanji, waiting for the second
 KB_SHOWN:       equ     3               ; the cursor is on the screen, at KB_CUR
-KB_DEL:         equ     4               ; cells to delete
 KB_DIRTY:       equ     5               ; the first row to draw again, or 0; the last one; the first cell in the first
 KB_BYTES:       equ     8
 KB_MARGIN:      equ     KB_COLOURS + 2  ; the free cells left of the text
@@ -82,7 +81,6 @@ B_CLS:          equ     $00C3
 B_CHGMOD:       equ     $005F
 B_CHGET:        equ     $009F
 B_BEEP:         equ     $00C0
-B_POSIT:        equ     $00C6
 
 ;--------------------------------
 ; CALL KANJI, KANJI0 to KANJI3. As CALL MUSIC does (fmbasic.asm), it has a CLEAR done first: that takes the work area off
@@ -779,7 +777,6 @@ kt_do_eraf:                             ; the function key line off
 chget:          equ     kt_chget
 cls:            equ     kt_clear
 beep:           equ     B_BEEP
-posit:          equ     B_POSIT
 
 ; CHGET for the line editor: the rows it has changed are drawn first.
 kt_chget:
@@ -854,10 +851,7 @@ kt_width:
                 ld      a,b
                 cp      c
                 ret     c
-                ld      a,(LINLEN)
-                cp      c
-                ret     z
-                ld      a,c
+                ld      a,c             ; also when it is the width already: that clears the screen
 kt_mode_set:
                 ld      (LINLEN),a
                 push    af
@@ -1455,17 +1449,307 @@ kt_kind_done:
                 pop     hl
                 ret
 
-; For DEL: onto a kanji's first cell, and KB_DEL = the cells to delete.
-kt_del_cells:
+; The cursor from a kanji's second cell onto its first.
+kt_onto:
                 call    kt_kind
-                ld      (ix + KB_DEL),1
-                or      a
-                ret     z
-                ld      (ix + KB_DEL),2
-                dec     a
-                ret     z
+                cp      2
+                ret     nz
                 ld      hl,CSRX
                 dec     (hl)
+                ret
+
+;--------------------------------
+; The line editor's part. After INS and DEL the logical line is laid out again from the cursor on, a character at a time:
+; a kanji that does not fit at a row's end goes to the next row and the cell stays free, and a free cell that is not
+; needed any more goes. Evidence: evidence/kanjitext_probe.py.
+; Characters that are read but not yet written wait in a ring of 64 bytes. It is in BUF, which gets its line only at Enter.
+KT_RING:        equ     $F580
+KT_SRC:         equ     $F5C0           ; the row and column of the next cell to read; row 0: all are read
+KT_AT:          equ     $F5C2           ; the cursor
+
+; A = a key. With the first byte of a kanji waiting, a control key ends that; BS and DEL are then only a step to the left.
+kt_key:
+                cp      $7F
+                jr      z,kt_key_control
+                cp      ' '
+                ret     nc
+kt_key_control:
+                push    af
+                ld      a,(ix + KB_LEAD)
+                ld      (ix + KB_LEAD),0
+                or      a
+                jr      z,kt_key_done
+                pop     af
+                cp      8
+                jr      z,kt_key_left
+                cp      $7F
+                ret     nz
+kt_key_left:
+                ld      a,$1D
+                ret
+kt_key_done:
+                pop     af
+                ret
+
+; Before A is typed over what is there: of a kanji that loses one half the other half goes too.
+kt_over:
+                call    kt_item
+                ret     c
+                ld      a,d
+                or      a
+                jp      z,kt_split
+                ld      hl,(CSRY)
+                push    hl
+                ld      a,(LINLEN)
+                cp      h
+                jr      nz,kt_over_two
+                call    kt_split        ; the kanji goes to the next row
+                call    text_bottom
+                ld      hl,(CSRY)
+                cp      l
+                jr      z,kt_over_done
+                inc     l
+                ld      h,1
+                ld      (CSRY),hl
+kt_over_two:
+                ld      hl,CSRX
+                inc     (hl)
+                call    kt_kind
+                dec     a
+                call    z,kt_split_first
+                ld      hl,CSRX
+                dec     (hl)
+                call    kt_kind
+                cp      2
+                call    z,kt_split_kind
+kt_over_done:
+                pop     hl
+                ld      (CSRY),hl
+                ret
+
+; A = a character. C: the first byte of a kanji, which only waits. D = the first byte that waited for this one, or 0.
+kt_item:
+                ld      d,(ix + KB_LEAD)
+                inc     d
+                dec     d
+                jp      z,kt_is_first
+                or      a
+                ret
+
+; Room at the cursor for the character A, which is printed over it afterwards.
+kt_insert:
+                call    kt_item
+                ret     c
+                push    af
+                call    kt_onto
+                ld      hl,(CSRY)
+                ld      (KT_AT),hl
+                call    inlin_lastrow_cur ; E := the line's last row
+                ld      bc,low KT_RING
+                ld      a,d
+                or      a
+                call    nz,kt_ring_in
+                pop     af
+                call    kt_ring_in
+                ld      hl,(KT_AT)
+                ld      a,l
+                cp      e
+                jr      nz,kt_insert_last
+                ld      a,h             ; up to the line's end: a new row
+                add     a,b
+                dec     a
+                ld      hl,LINLEN
+                cp      (hl)
+                jr      nc,kt_insert_row
+kt_insert_last:
+                ld      l,e
+                call    inlin_lastcol
+                call    rd_curs
+                cp      ' '
+                jr      z,kt_insert_lay
+kt_insert_row:
+                call    kt_row
+kt_insert_lay:
+                ld      hl,(KT_AT)
+                jr      kt_lay_from
+
+; DEL: the character at the cursor goes, or the one behind a free cell.
+kt_del:
+                call    kt_onto
+                ld      hl,(CSRY)
+                ld      (KT_AT),hl
+                call    inlin_lastrow_cur
+                ld      bc,low KT_RING
+kt_del_free:
+                call    rd_curs
+                or      a
+                jr      nz,kt_del_char
+                call    inlin_next
+                jr      nz,kt_del_free
+kt_del_char:
+                call    kt_kind
+                dec     a
+                call    z,inlin_next
+                call    inlin_next
+                ld      hl,(CSRY)
+                jr      nz,kt_lay_from
+                ld      l,0
+kt_lay_from:
+                ld      (KT_SRC),hl
+                ld      hl,(KT_AT)
+                ld      (CSRY),hl
+                ld      d,0
+                call    kt_lay
+                ld      hl,(KT_AT)
+                ld      (CSRY),hl
+                ret
+
+; Lays out the line from the cursor to its last row E. B, C = the ring's characters and where the first one is;
+; D = 1: it is the second byte of a kanji whose first one is written.
+kt_lay:
+                ld      hl,(KT_SRC)
+                ld      a,l
+                or      a
+                jr      z,kt_lay_write
+                ld      a,b
+                or      a
+                jr      z,kt_lay_read
+                dec     a
+                or      d
+                jr      nz,kt_lay_ahead
+                call    kt_ring_first   ; one alone: it may need its second byte
+                jr      c,kt_lay_read
+kt_lay_ahead:
+                ld      hl,(KT_SRC)     ; a cell is read before it is written
+                ld      a,(CSRY)
+                cp      l
+                jr      nz,kt_lay_write
+                ld      a,(CSRX)
+                cp      h
+                jr      nz,kt_lay_write
+kt_lay_read:
+                ld      hl,(CSRY)
+                push    hl
+                ld      hl,(KT_SRC)
+                ld      (CSRY),hl
+                call    rd_curs
+                or      a
+                call    nz,kt_ring_in
+                call    inlin_next
+                ld      hl,(CSRY)
+                jr      nz,kt_lay_more
+                ld      l,0
+kt_lay_more:
+                ld      (KT_SRC),hl
+                pop     hl
+                ld      (CSRY),hl
+                jr      kt_lay
+kt_lay_write:
+                ld      a,b
+                or      a
+                ld      a,' '
+                jr      z,kt_lay_cell   ; no more: spaces
+                dec     d
+                jr      z,kt_lay_take   ; a kanji's second byte
+                inc     d
+                ld      a,b
+                dec     a
+                jr      z,kt_lay_take
+                call    kt_ring_first
+                jr      nc,kt_lay_take
+                ld      hl,LINLEN
+                ld      a,(CSRX)
+                cp      (hl)
+                ld      a,0
+                jr      z,kt_lay_cell   ; it does not fit
+                inc     d
+kt_lay_take:
+                ld      l,c
+                inc     c
+                res     6,c
+                dec     b
+                ld      h,high KT_RING
+                ld      a,(hl)
+kt_lay_cell:
+                call    curs2hl
+                call    wrtvrm
+                call    inlin_next
+                jr      nz,kt_lay
+                push    bc              ; the line is full: is what is left only spaces?
+                inc     b
+kt_lay_rest:
+                dec     b
+                jr      z,kt_lay_done
+                ld      l,c
+                inc     c
+                res     6,c
+                ld      h,high KT_RING
+                ld      a,(hl)
+                cp      ' '
+                jr      z,kt_lay_rest
+                pop     bc
+                call    kt_row
+                jp      kt_lay
+kt_lay_done:
+                pop     bc
+                ret
+
+; A = the ring's first character; C: a kanji's first byte. Changes HL.
+kt_ring_first:
+                ld      h,high KT_RING
+                ld      l,c
+                ld      a,(hl)
+                jp      kt_is_first
+
+; A goes into the ring. Changes HL.
+kt_ring_in:
+                push    af
+                ld      a,c
+                add     a,b
+                and     $BF
+                ld      l,a
+                ld      h,high KT_RING
+                inc     b
+                pop     af
+                ld      (hl),a
+                ret
+
+; A new last row for the line that ends on row E: below it, or on the bottom row the screen scrolls up and KT_AT with it.
+; The cursor goes to its first cell. Changes AF, HL.
+kt_row:
+                call    kt_flush        ; what is written so far moves with the picture
+                call    text_bottom
+                dec     a
+                cp      e
+                jr      c,kt_row_scroll
+                inc     e
+                push    de
+                push    bc
+                ld      l,e
+                ld      h,1
+                ld      (CSRY),hl
+                call    chput_esc_ll
+                jr      kt_row_link
+kt_row_scroll:
+                push    de
+                push    bc
+                ld      hl,KT_AT
+                dec     (hl)
+                jr      nz,kt_row_up
+                inc     (hl)            ; not above the first row
+kt_row_up:
+                call    chput_ctrl_home
+                call    chput_esc_m
+kt_row_link:
+                pop     bc
+                pop     de
+                ld      a,e
+                dec     a
+                call    inlin_linttb
+                ld      (hl),0
+                ld      l,e
+                ld      h,1
+                ld      (CSRY),hl
                 ret
 
 ;--------------------------------
@@ -1497,17 +1781,6 @@ kt_second:
                 ld      hl,(CSRY)
                 call    chput_continue_line
 kt_second_fits:
-                call    kt_kind         ; what these two cells break
-                cp      1
-                jr      z,kt_second_whole ; nothing: another kanji
-                call    kt_split_kind
-                ld      hl,CSRX
-                inc     (hl)
-                push    hl
-                call    kt_split
-                pop     hl
-                dec     (hl)
-kt_second_whole:
                 pop     de
                 call    curs2hl
                 ld      a,d
@@ -1545,12 +1818,9 @@ kt_first_wait:
                 cp      a
                 ret
 
-; The character A in the cursor's cell.
+; The character A in the cursor's cell. Half a kanji beside it stays: only the line editor takes that away.
 kt_cell:
-                push    af
-                call    kt_split
                 call    curs2hl
-                pop     af
                 call    kt_poke
                 ld      e,a
                 ld      a,(CSRX)
@@ -1570,6 +1840,7 @@ kt_split_kind:
                 inc     (hl)
                 ret
 kt_split_first:
+                ld      hl,CSRX
                 inc     (hl)
                 call    kt_split_space
                 dec     (hl)
@@ -1697,12 +1968,15 @@ kt_scroll:
                 dec     (hl)            ; INLIN's start row moves up too
                 call    text_bottom
                 push    af
+                ld      de,LINTTB
+                sub     2
+                jr      c,kt_scroll_one ; one row or none: no row below it
                 ld      c,a
                 ld      b,0
-                dec     c
+                inc     c
                 ld      hl,LINTTB + 1
-                ld      de,LINTTB
                 ldir
+kt_scroll_one:
                 ld      a,$AF
                 ld      (de),a
                 ; below the picture, what comes into sight
@@ -1795,7 +2069,7 @@ kt_scroll_last:
                 ld      a,VDP_FILL
                 call    kt_op
                 pop     bc
-                ret
+                jp      kt_op_wait      ; the next letter goes into this line; openMSX can put a blank over it otherwise
 
 ; Command: one line of page 0, as wide as the text's bytes.
 kt_text_line:

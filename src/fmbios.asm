@@ -81,6 +81,10 @@ MP_LEGATO:      equ     7               ; not 0: notes run into each other
                 jp      mstop
                 jp      rddata
                 jp      opldrv
+                jp      tstbgm
+; A game that wants a table inside the FM BIOS looks at $4128: under $80, the next two bytes are its address. Ours has no such
+; table to offer.
+                ds      $412B - $, $FF
 
 ;--------------------------------
 ; $4122 TSTBGM

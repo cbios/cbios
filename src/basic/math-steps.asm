@@ -104,21 +104,6 @@ ms_done:
                 pop     hl
                 jr      ms_next
 
-; math_const: HL := the address of number A; 0..2 are the passing doubles. Clobbers DE.
-math_const:
-                ld      l,a
-                ld      h,0
-                add     hl,hl
-                add     hl,hl
-                add     hl,hl
-                ld      de,MATH_T
-                cp      M_X+1
-                jr      c,mc_add
-                ld      de,MATH_K - 8*(M_X+1)
-mc_add:
-                add     hl,de
-                ret
-
 ; --- SQR: Illegal function call below 0. Five steps y := y + (x/y - y)/2 from (x + 1)/2, on x brought to .1..10; the last step adds a small part to y,
 ; so a square's root is exact ---------------------------------------------------------
 fn_sqr:

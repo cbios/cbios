@@ -5,21 +5,24 @@
 ; CLEAN-ROOM: original code, placed in C-BIOS's padding (cbios/src/main.asm places it).
 
 ; --- LEFT$(a$,n), RIGHT$(a$,n), MID$(a$,p[,n]), entered with HL on the token -------------
-; str_arg_open: `(a$,n`: A = E = n, 0..255, BC = the word that keeps a$ (str_hold) while the numbers are evaluated.
-str_arg_open:
+; str_args: A = the row. `(a$,n`, and then the function: E = n, 0..255, [the word that keeps a$ (str_hold) while the numbers are evaluated].
+str_args:
+                push    af                  ; [the row]
                 rst     $10
                 rst     $08
                 db      '('
                 call    ev_logic
+                rst     $08
+                db      ','                 ; before the look at the type
                 call    str_only
                 push    hl
                 call    str_hold
                 ex      (sp),hl
-                rst     $08
-                db      ','
                 call    ev_byte
                 pop     bc
-                ret
+                pop     af
+                push    bc                  ; [a$]
+                jp      ev_disp
 ; str_fitted: the `)`; HL = the descriptor of BC's a$, A = its length, E = n or the length if that is less.
 ; The text behind the `)` is on the stack, for the caller to take off.
 str_fitted:
@@ -36,12 +39,12 @@ str_fitted:
                 ld      e,a
                 ret
 str_fn_left:
-                call    str_arg_open
+                pop     bc
                 call    str_fitted
                 xor     a
                 jr      str_cut
 str_fn_right:
-                call    str_arg_open
+                pop     bc
                 call    str_fitted
                 sub     e                   ; the start = the length - the count
 str_cut:                                    ; A = the start, E = the count
@@ -49,11 +52,10 @@ str_cut:                                    ; A = the start, E = the count
                 call    str_piece
                 jp      sfi_done
 ; a p past the end gives ""; without n, all the rest.
-str_fn_mid:
-                call    str_arg_open        ; E = p, from 1
+str_fn_mid:                                 ; E = p, from 1; [a$]
+                ld      a,e
                 or      a
                 jr      z,err_illegal
-                push    bc                  ; [a$]
                 push    de                  ; [a$][p]
                 call    sfm_count
                 rst     $08
@@ -104,6 +106,17 @@ fn_none:
                 ld      (PRMLEN),hl
                 ret
 
+; list_next: behind an item of a statement's list. Z: a comma, and HL behind it. NZ: the statement ends here. Anything else
+; is a Syntax error in the statement itself, so that RESUME runs it again. Evidence: probes/basic/answers/listend.bas.
+list_next:
+                call    skip_comma
+                ret     z
+                dec     hl
+                rst     $10
+                jr      nz,err_syntax
+                inc     a                   ; 0 or `:`: NZ
+                ret
+
 ; --- raise_now: A = an ERR number -> raise it. Errors are raised where they are found, so of two faults in a statement the
 ; first is the one reported (docs/spec-basic-penderr.md).
 ; VALTYP ($F663) is what machine code in H.ERRO reads at the error: the type of
@@ -113,6 +126,9 @@ fn_none:
 ;
 ; The errors that many places raise, by name. Behind each number stands the first byte of an `ld hl,nn`, which takes the
 ; next `ld a,n` as its operand, so A keeps the number it came in with.
+err_ill_0:                                  ; back when A is not 0
+                or      a
+                ret     nz
 err_illegal:
                 ld      a,5                 ; Illegal function call
                 db      $21
@@ -143,10 +159,10 @@ raise_now:                                  ; MKS$ of the disk ROM has that ROM 
                 dw      raise_error
 
 ; --- heap_reset: the string space empty, no temporaries ----------------------
-; Also publishes the cells that follow from MEMSIZ (heap_cells, basic/main.asm). Called by
-; clear_vars and vars_reset. Clobbers A, B, C, H, L.
+; Called by mem_boot and vars_reset. Clobbers HL.
 heap_reset:
-                call    heap_cells
+                ld      hl,(MEMSIZ)
+                ld      (FRETOP),hl
                 ld      hl,TEMPPOOL         ; empty pool: TEMPPT at its base
                 ld      (TEMPPT),hl
                 ret
@@ -183,8 +199,17 @@ brk_msg:        db      "Break",0
                 db      ISLAND_BEFORE_FONT_OVERRAN_1BBF__IT_WOULD_OVERWRITE_THE_FONT
     ENDIF
 ; DRAW and PLAY's parts here
-MCL_PART        defl    43
+    IF NOT DEFINED MSX2_BASIC
+CIRCLE_PART     defl    8
+                include "basic/circle.asm"
+MCL_PART        defl    1
                 include "basic/mcl.asm"
+    ELSE
+MCL_PART        defl    22
+                include "basic/mcl.asm"
+MCL_PART        defl    26
+                include "basic/mcl.asm"
+    ENDIF
     IF NOT DEFINED MSX2_BASIC
 MCL_PART        defl    20
                 include "basic/mcl.asm"

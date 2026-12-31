@@ -9,11 +9,14 @@ f_ffirst:                       ; 40h: DE = a path or a file info block, HL = th
         call where
         jr c,fibbad
         jr nz,devfib
-        call savepath
         ld a,(c_attr)
         call findfirst
 ff_end: ld a,E_NOFIL
-        jr c,fibnone
+        jr nc,ff_fib
+        ld hl,(d_idx)           ; the next "find next" comes to the end again
+        dec hl
+        ld (d_idx),hl
+        jr fibnone
 ff_fib: call putfib
         xor a
         ret
@@ -107,6 +110,7 @@ where:  ld (u_new),hl
         ret c
         ld hl,(pathbuf + 19)
         ld (d_dir),hl
+        call w_in               ; whatever the path was, and never an error: as on 2.20
         ld hl,(u_new)
         call getstr
         ld hl,pathbuf
@@ -118,7 +122,10 @@ where:  ld (u_new),hl
         scf
         ret nz
         ld a,c
-        jr wh_1
+        call wh_1
+        call savepath
+        xor a
+        ret
 wh_str: call walk
         ret c
         ld a,(p_dev)
@@ -129,18 +136,23 @@ wh_str: call walk
 wh_0:   call rootdots
         ret c
         ld a,(p_flags)
+        call wh_1
+wh_sav: call savepath
+        ret c
+        xor a
+        ret
 wh_1:   and 0F8h
-        ld a,0
-        jr nz,wh_3
+        ret nz
         ld hl,pat
         ld b,11
 wh_2:   ld (hl),'?'
         inc hl
         djnz wh_2
-wh_3:   or a
         ret
 wh_vol: ld hl,0                 ; the volume name: in the root directory; only the drive and the name count, as they are
         ld (d_dir),hl
+        ld a,l
+        ld (w_text),a
         ld a,(pathbuf)
         inc a
         ld a,(pathbuf + FIB_DRV)
@@ -155,8 +167,7 @@ wh_v1:  ld (p_drive),a
         call seldrv
         ret c
         call volname
-        ret c
-        xor a
+        jr nc,wh_sav
         ret
 ; pat = the volume name in pathbuf, behind the drive. Carry, and A = the error.
 volname:
@@ -185,15 +196,103 @@ wh_v4:  ld (de),a
         xor a
         ret
 
-; What "get whole path string" is about: d_dir and pat.
+; What "get whole path string" gives: the directory in w_text and the name pat. Carry, and A = the error: together they are too long.
 savepath:
-        ld a,(iy+D_NUM)
-        ld (w_drv),a
-        ld hl,(d_dir)
-        ld (w_dir),hl
         ld a,(c_attr)
         and 8
         ld (w_vol),a
+        ld a,(pat)
+        cp '.'
+        jr z,w_dots
+        call savename
+; w_text and w_pat as one string in BOUNCE. Out: HL = the last item in it, DE = its 0. Carry, and A = the error: more than 63 characters.
+wholepath:
+        ld hl,w_text
+        ld de,BOUNCE
+        push de                 ; the last item's place
+        ld c,0
+wp_1:   ld a,(hl)
+        ld (de),a
+        or a
+        jr z,wp_name
+        inc hl
+        inc de
+        call dbl
+        jr nz,wp_1
+        cp '\'
+        jr nz,wp_1
+        pop af
+        push de
+        jr wp_1
+wp_name:
+        ld hl,w_pat
+        ld a,(hl)
+        cp ' '                  ; only directories
+        jr z,wp_3
+        ld a,(BOUNCE)
+        or a
+        jr z,wp_4
+        ld a,'\'
+        ld (de),a
+        inc de
+wp_4:   pop af
+        push de
+        ld a,(w_vol)
+        or a
+        jr z,wp_2
+        ld bc,11                ; a volume name with its spaces
+        ldir
+        xor a
+        ld (de),a
+        jr wp_3
+wp_2:   call namestr
+wp_3:   ld hl,BOUNCE + 63
+        or a
+        sbc hl,de
+        pop hl
+        ld a,E_PLONG
+        ret
+; The directory pat goes behind w_text. Carry, and A = the error: too long.
+w_down: ld a,(pat)
+        cp '.'
+        jr z,w_dots
+        call savename
+w_in:   call wholepath          ; the name in w_pat goes behind w_text
+        ret c
+        ld hl,BOUNCE
+        call w_set
+w_none: ld a,' '
+        ld (w_pat),a
+        ret
+w_dots: ld a,(pat + 1)          ; ".." takes the last item away, "." changes nothing
+        cp '.'
+        scf
+        ccf
+        ret nz
+        call wholepath
+        ld de,BOUNCE
+        or a
+        sbc hl,de
+        ld a,l
+        or a
+        jr z,wt_1
+        dec l                   ; the \ before it
+wt_1:   ld de,w_text
+        add hl,de
+        ld (hl),0
+        or a
+        ret
+w_cwd:  call cwdadr             ; w_text = drive IY's current directory
+w_set: ld de,w_text
+; The string at HL to DE. DE = its 0. A = 0, NC.
+copystr:
+        ld a,(hl)
+        ld (de),a
+        or a
+        ret z
+        inc hl
+        inc de
+        jr copystr
 savename:
         ld hl,pat
         ld de,w_pat
@@ -236,8 +335,7 @@ f_fnew:                         ; 42h: as 40h, but creates it. A ? is filled in 
         ld a,E_IDEV
         ret nz
         jp devfib
-fn_1:   call savepath
-        ld a,(c_attr)
+fn_1:   ld a,(c_attr)
         bit 3,a
         jr nz,fn_2
         call getfib
@@ -247,9 +345,7 @@ fn_1:   call savepath
         ld hl,name2
         call blend
 fn_2:
-        ld hl,0
-        ld (u_own),hl
-        call create
+        call creatfree
         jr c,fn_err
         call putfib
         jp dl_end
@@ -387,18 +483,9 @@ f_getcd:                        ; 59h: B = the drive, DE = the buffer
         ld a,b
         call seldrv
         ret c
-        ld l,(iy+D_CWD)
-        ld h,(iy+D_CWD + 1)
-        call mkpath
-        jr nc,gc_1
-        ld (iy+D_CWD),0         ; it is not there any more
-        ld (iy+D_CWD + 1),0
-        call cwdadr
-        ld (hl),0
-        ld hl,0
-        call mkpath
-gc_1:   ld de,BOUNCE
-        call copystr
+        call w_cwd
+        call w_none
+        call wholepath
 gc_out: ld hl,BOUNCE
         ex de,hl
         or a
@@ -412,83 +499,24 @@ gc_out: ld hl,BOUNCE
         ld de,(u_new)
         xor a
         ret
-; The string at HL to DE. DE = its 0.
-copystr:
-        ld a,(hl)
-        ld (de),a
-        or a
-        ret z
-        inc hl
-        inc de
-        jr copystr
 
 f_chdir:                        ; 5Ah: DE = the path
         call getpath
         call walkdir
         ret c
         ld hl,(d_dir)
-        push hl
-        call mkpath
-        pop de
-        ret c
-        ld (iy+D_CWD),e
-        ld (iy+D_CWD + 1),d
-        ex de,hl
+        ld (iy+D_CWD),l
+        ld (iy+D_CWD + 1),h
         call cwdadr
         ex de,hl
-        call copystr
-        xor a
-        ret
+        ld hl,w_text
+        jp copystr
 
 f_wpath:                        ; 5Eh: DE = the buffer. Out: HL = the last item in it
         ld (u_new),de
-        ld a,(w_drv)
-        call drvrec
+        call wholepath
         ret c
-        call seliy
-        ret c
-        ld hl,(w_dir)
-        call mkpath
-        ret c
-        ld de,BOUNCE
-        push de                 ; the last item's place
-        ld c,0
-wp_1:   ld a,(hl)
-        ld (de),a
-        or a
-        jr z,wp_name
-        inc hl
-        inc de
-        call dbl
-        jr nz,wp_1
-        cp '\'
-        jr nz,wp_1
-        pop af
-        push de
-        jr wp_1
-wp_name:
-        ld hl,w_pat
-        ld a,(hl)
-        cp ' '                  ; only directories
-        jr z,wp_3
-        ld a,(BOUNCE)
-        or a
-        jr z,wp_4
-        ld a,'\'
-        ld (de),a
-        inc de
-wp_4:   pop af
-        push de
-        ld a,(w_vol)
-        or a
-        jr z,wp_2
-        ld bc,11                ; a volume name with its spaces
-        ldir
-        xor a
-        ld (de),a
-        jr wp_3
-wp_2:   call namestr
-wp_3:
+        push hl
         call gc_out
         pop hl
         push de

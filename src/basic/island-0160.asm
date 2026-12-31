@@ -25,7 +25,7 @@ MCL_PART        defl    28
 ; byte and it continues as CHRGTR (spaces skipped after the compare, not before).
 ; Measured on the VG-8020 and the CF-3300, both alike: ",5" -> HL+1, A = '5',
 ; F = $23; ";" expected -> ERR 2; " ," -> ERR 2; ", 5" -> HL+2. Falls into chrgtr.
-; Evidence: evidence/synchr_probe.py.
+; Evidence: evidence/synchr_probe.py@75c35e018.
 synchr:
                 ld      a,(hl)
                 ex      (sp),hl             ; HL = the RST's return address
@@ -82,13 +82,11 @@ outdo:
     ENDIF
 ; DRAW and PLAY's parts here
     IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    8
-                include "basic/mcl.asm"
-MCL_PART        defl    15
-                include "basic/mcl.asm"
+CIRCLE_PART     defl    1
+                include "basic/circle.asm"
     ELSE
-MCL_PART        defl    9
+MCL_PART        defl    7
                 include "basic/mcl.asm"
-MCL_PART        defl    21
-                include "basic/mcl.asm"
+CIRCLE_PART     defl    6
+                include "basic/circle.asm"
     ENDIF

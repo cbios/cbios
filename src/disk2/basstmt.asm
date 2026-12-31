@@ -20,8 +20,12 @@ newfib: pop hl
 
 ; --- CALL ---
 
-; PROCNM = the name, HL = the text behind it. Carry: not ours.
-h_stmt: push hl
+; PROCNM = the name, HL = the text behind it. Carry: not ours. In the DOS 1 mode of a turbo R (dos1.asm) none is: there is no kernel.
+h_stmt: ld a,(DOSVER)
+        or a
+        scf
+        ret z
+        push hl
         ld hl,stmttab
 st_1:   ld de,PROCNM
 st_2:   ld a,(de)
@@ -116,29 +120,42 @@ c_rmdir:
         ld de,(SECBUF)
         ld bc,1000h + 40h
         call dos
-rdr_1:   ld a,(ix+F_ATTR)
+rdr_1:   ld a,(ix+F_ATTR)      ; files are passed by, and only files is an error
         and A_DIR
+        jr nz,rdr_2
+        ld c,41h
+        call dosq
+        jr z,rdr_1
+        cp E_NOFIL
+        jp nz,raise1
         ld a,74
-        jp z,raise
+        jp raise
 rdr_2:   call delfib
         ld c,41h
         call dosq
         jr z,rd_3
-fibdone:                        ; the search is over: A = why
-        cp E_NOFIL
+rd_end: cp E_NOFIL              ; the search is over: A = why
         jp nz,raise1
         ld hl,FIBLEN
         add hl,sp
         ld sp,hl
         pop hl
         jp stmtend
+fibdone:                        ; the same for KILL, NAME and COPY, which are hooks
+        cp E_NOFIL
+        jp nz,raise1
+        ld hl,FIBLEN
+        add hl,sp
+        ld sp,hl
+        pop hl
+        jp stmtret
 rd_3:   ld a,(ix+F_ATTR)
         and A_DIR
         jr nz,rdr_2
         ld c,41h                ; a file between them stays
         call dosq
         jr z,rd_3
-        jr fibdone
+        jr rd_end
 raise1: call basicerr
         jp raise
 delfib: push ix
@@ -352,7 +369,7 @@ fo_a0:  call crlf
         ld hl,fo_t6
 fo_p:   call print
         jp crlf
-fo_t1:  db 13,10,"Drive name? (",0
+fo_t1:  db "Drive name? (",0
 fo_t2:  db ") ",0
 fo_t3:  db "? ",0
 fo_t4:  db "Strike a key when ready ",0
@@ -402,7 +419,9 @@ h_dskf: ei
         ld sp,hl
         pop de
         ld c,1Bh
-        call SYSTEM
+        call dosq               ; A = the sectors of a cluster, or an error: 80h and more
+        or a
+        jp m,dos_e
         call toint
         ld de,0
         jp fnend
@@ -489,7 +508,7 @@ h_dsko: ei
         ld a,30h
         call sector
         pop hl
-        jp stmtend
+        jp stmtret
 
 ; H.PHYD, the BIOS's PHYDIO: the driver of the drive A, 0 for A:, does it, with all registers as they are.
 h_phyd: push hl
@@ -579,6 +598,8 @@ fi_none:
 fi_1:   call blanks
         pop bc
         ld c,0
+        cp ','
+        call nz,endstmt         ; what stands behind the ,L is wrong only when the list is there
         cp ','
         jr nz,fi_2
         inc hl
@@ -699,7 +720,7 @@ fi_next:
         add hl,sp
         ld sp,hl
         pop hl
-        jp stmtend
+        jp finret
 fi_att: db 10h,'d',1,'r',2,'h',4,'s',20h,'a'
 
 ; NZ: to the printer. Changes AF.
@@ -713,31 +734,18 @@ fi_col: call fi_prt
         ld a,(CSRX)
         dec a
         ret
-fi_nl:  ld a,13
+fi_nl:  call fi_prt
+        jr nz,fi_nlp
+        push ix
+        ld ix,B_CRDO
+        call calb
+        pop ix
+        ret
+fi_nlp: ld a,13
         call fi_out
         ld a,10
 ; Prints A. Changes AF.
-fi_out: push af
-        call fi_prt
-        jr nz,fo_prt
-        pop af
-        rst 18h                 ; OUTDO, as 2.20
-        ret
-fo_prt: pop af
-        push af
-        call LPTOUT
-        ld a,19                 ; Device I/O error
-        jp c,raise
-        pop af
-        push hl
-        ld hl,LPTPOS
-        cp 13
-        jr nz,fo_p1
-        ld (hl),0
-fo_p1:  cp ' '
-        jr c,fo_p2
-        inc (hl)
-fo_p2:  pop hl
+fi_out: rst 18h                 ; OUTDO, as 2.20; the printer by PRTFLG, which BASIC has set
         ret
 ; The name, as 8 and 3 characters with a point between them.
 fi_nam: push ix
@@ -876,7 +884,7 @@ isas:   call blanks
         cp 'A'
         ret nz
         inc hl
-        ld a,(hl)
+        call blanks             ; A S is AS too
         and 0DFh
         cp 'S'
         ret nz

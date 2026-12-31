@@ -107,7 +107,7 @@
     </VDP>
 
     <PSG id="PSG">
-      <type>YM2149</type>
+      <type>AY8910</type> <!-- as in the T9769: a tone register reads back 4 bits high -->
       <keyboardlayout>50on</keyboardlayout>
       <io base="0xA0" num="4" type="IO"/>
       <sound>

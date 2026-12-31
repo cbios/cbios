@@ -2,16 +2,14 @@
 ; SPDX-License-Identifier: BSD-2-Clause
 ;
 ; baserr.asm -- H.ERRP: the texts of the errors 60 to 75, which BASIC does not have. Part of bank 2.
-; E = the error. One of ours is printed here; BASIC then prints a text of its own, and gets an empty one: E = 1, HL at zeros in page 3.
+; E = the error. One of ours is put in the end of BASIC's line buffer, where the original has it, and BASIC prints it: E = 1, HL at the
+; zero in front of it.
 h_errp: ld a,e
         sub 60
         cp 16
         ret nc
         ld b,a
         inc b
-        push bc
-        call TOTEXT
-        pop bc
         ld hl,errtxt
         xor a
         jr ep_2
@@ -19,14 +17,15 @@ ep_1:   cp (hl)
         inc hl
         jr nz,ep_1
 ep_2:   djnz ep_1
-        call print
-        ld hl,(SECBUF)
-        ld de,CV_ZERO
-        add hl,de
-        ld (hl),0
+        ld de,BUF + 0A6h
+        ld (de),a
+ep_3:   ld a,(hl)
         inc hl
-        ld (hl),0
-        dec hl
+        inc de
+        ld (de),a
+        or a
+        jr nz,ep_3
+        ld hl,BUF + 0A6h
         ld e,1
         ret
 errtxt: db "Bad FAT",0

@@ -539,10 +539,38 @@ rb_1:   ld hl,0
 
 ; One sector, io_sec, from or to io_adr. Comes back when it is done, or its error ignored.
 dskio:  call dskio1
+        call c,fat2nd
         jr nc,io_don
         call ioerr
         ret z
         jr dskio
+; A sector could not be read. One of the first FAT: the second FAT has it too, as 2.20 does it, and nobody is told. Carry, and A = the
+; error A: it is another sector, or that one cannot be read either.
+fat2nd: push af
+        ld hl,(io_sec)
+        push hl
+        ld a,(io_wr)
+        or h
+        jr nz,f2_no
+        ld a,l
+        sub (iy+D_FAT)          ; in front of it: far above the FAT's length
+        ld e,(iy+D_SPF)
+        cp e
+        jr nc,f2_no
+        ld a,(iy+D_NFAT)
+        dec a
+        jr z,f2_no
+        ld d,h                  ; 0
+        add hl,de
+        ld (io_sec),hl
+        call dskio1
+        jr f2_1
+f2_no:  scf
+f2_1:   pop hl
+        ld (io_sec),hl
+        pop bc
+        ld a,b                  ; the first error
+        ret
 ; Tries it once. Carry, and A = the driver's error.
 dskio1: ld a,(io_wr)
         rrca                    ; the carry

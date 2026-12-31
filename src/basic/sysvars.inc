@@ -136,7 +136,7 @@
 ; H_STKE: BASIC reset its stack (MSX2 TH hook list)
 ; MEMSIZ: MS-BASIC: top of string space = HIMEM - ((MAXF+1)*267 + 2), set by mem_set (basic/main.asm) (2)
 ; STKTOP: MS-BASIC: top of BASIC's stack = MEMSIZ - the string space, set by mem_set (2)
-; FILTAB: MS-BASIC: file-table pointer = MEMSIZ + 2; its next word (NULBUF) FILTAB + 2*(MAXF+1) + 9, kept live (heap_cells) (4)
+; FILTAB: MS-BASIC: file-table pointer = MEMSIZ + 2; its next word (NULBUF) FILTAB + 2*(MAXF+1) + 9, kept live (file_tab) (4)
 ; H_RUNC: BASIC clears its program state: NEW / a typed line / RUN / the cold start
 ; H_MAIN: about to read a line at command level
 ; H_TIMI: timer-interrupt hook, 5-byte inter-slot call area
@@ -408,7 +408,7 @@ CMD_TOKEN       equ     $D7
 ; `ev_f` (basic/expr.asm). `PRINT ATTR$`, `A$=ATTR$` and `A$=ATTR$(0)` raise ERR 5;
 ; `ATTR$="Z"` raises ERR 2 (a token is not an l-value), because the assignment
 ; reaches exec_stmt with a leading token that is in no stmt_table row. (measured on both references)
-; Evidence: evidence/attr_probe.py.
+; Evidence: evidence/attr_probe.py@75c35e018.
 ATTR_TOKEN      equ     $E9     ; ATTR$ — an extension's; without one Illegal function call
 DSKI_TOKEN      equ     $EA     ; DSKI$(d,s): read sector s into the buffer at (DSKBUF_PTR);
                                 ; the VALUE is the empty string
@@ -451,6 +451,8 @@ INKEY_TOKEN     equ     $EC     ; INKEY$ -> $EC (single-byte reserved word; '$' 
 ; Single/double float-literal tokens (MSX2 TH Table 2.20 lists $1D/$1F alongside the
 ; $11-$1C int forms; e.g. `a=1.5` -> 1D 41 15.., `a=1#` -> 1F 41 10..).
 ; Evidence: docs/concepts/numbers.md; VG-8020 crunch.
+CONX_TOKEN      equ     $10     ; not in a program: at $46E7, go on at CONTXT
+CON_TOKEN       equ     $1E     ; not in a program: at $46E6, the number in CONTYP and CONLO
 SNG_TOKEN       equ     $1D     ; single-precision float literal: token + 4 value bytes
 DBL_TOKEN       equ     $1F     ; double-precision float literal: token + 8 value bytes
 ; Math functions (docs/spec-basic-math-pack.md): ABS/SGN/INT/FIX/CINT/CSNG/CDBL are
@@ -601,14 +603,12 @@ BASETAB         equ     $F3B3   ; BASE(0..19): 20 LE words, 4 groups of 5 (name,
 ; (1 at boot, 3 after MAXFILES=3).
 ; Evidence: evidence/officialcell_probe.out.
 MAXF            equ     $F85F   ; = MAXFIL: current MAXFILES ceiling (0..FCH_CEIL); default 1 (1)
-MRG_PTR         equ     $F7B4   ; MERGE: write cursor into LINEBUF for the current line (2)
 ; Random-access (FIELD/LSET/RSET) transient parse/store scratch, dead outside a
 ; single FIELD or LSET/RSET statement. See basic/field.asm + PROVENANCE.md §random-access
 ; records.
-FLD_CUROFF      equ     $EFCF   ; DISK-ONLY: FIELD: the next field's first byte, in the channel's record at block+9 (2)
+FLD_CUROFF      equ     $F568   ; DISK-ONLY: FIELD: the next field's first byte, in the channel's record at block+9 (2)
                                 ; An ADDRESS, which FIELD writes into each variable's
                                 ; descriptor. FIELD bounds the list by FLD_END.
-LRSET_JUST      equ     $EFD1   ; DISK-ONLY: LSET/RSET: the verb's token, bit 0 = right-justify (1)
 ; --- The line buffers (D-LINEMAX, docs/spec-basic-linemax.md) ---------------
 ; LINEBUF is the reference's own BUF ($F55E, 258 B), where a typed line is read: up to 254 characters plus the 0 end
 ; at $F65C. A longer line has its tail dropped and is stored, with no error (as the VG-8020). A
@@ -716,9 +716,8 @@ ZTS_STOP        equ     2       ; STOP: bit 1, added to the state (from ON: 3, t
 ZTS_SERVICING   equ     3       ; auto-suspended while its handler runs
 ZTS_STATE_MASK  equ     3       ; bits 1-0
 ZTS_PENDING     equ     $04     ; bit 2 = an event occurred, awaiting dispatch
-TRAPPEND        equ     $FBD8   ; 1 B = ONGSBF, the published "a trap is pending" cell: 1 = an event came in on an entry that
-                                ; is ON (the BIOS sets it, or BASIC for STOP and at ON / RETURN). Gates the run-loop check_traps;
-                                ; cleared once nothing is firable.
+TRAPPEND        equ     $FBD8   ; 1 B = ONGSBF, the published count of the events that wait for a trap that is ON (the BIOS adds
+                                ; them, or BASIC for STOP and at ON / RETURN). Not 0: the run loop calls check_traps.
 ; --- TRON/TROFF (docs/spec-basic-missing-class.md §3.4) ---------------------
 ; Nonzero = decorate each stored line with `[<lineno>]` before it runs. RUN does not reset it, END does not clear it,
 ; a line carrying TROFF is itself traced, and a TRON typed at the prompt does trace a subsequent RUN. Only NEW
@@ -736,14 +735,12 @@ TRACEFLAG       equ     $F7C4   ; = TRCFLG: TRON state, 175 = TRON / 0 = TROFF (
 ; Evidence: docs/spec-basic-arrays-slice4c-string-scalar-unification.md §5.
 STRMAX          equ     255     ; string heap
 
-; There is no stored expression value-type cell: the reference's VALTYP ($F663) reads a constant $03 at every point a
-; PEEK can run, and USR passes its integer argument in HL and leaves DAC/VALTYP untouched (the reference passes it
-; in DAC+2..3 with VALTYP=$02), a deliberate divergence (basic/usr.asm).
-; Evidence: measured on both references; docs/sysvar-rehoming-decisions.md §3; docs/valtyp-coldram-notes.md.
-STRPTR          equ     $FD0E   ; pointer to the [len][bytes] descriptor (2 bytes)
-                                ; Lives in SLTWRK, our own slot 0's page-2 entry (the reference never writes $FCC9-$FFFE). The references point
-                                ; at the current string result's descriptor from DAC+2, inside the numeric accumulator, not in the VG-8020's PAINT
-                                ; scratch ($F94A-$F955); zerobas's FAC is DAC with a different STRPTR lifetime, so that is not adopted.
+; The string in hand: DAC+2 holds the address of its descriptor and VALTYP is 3, as MS-BASIC has it for USR, the disk ROM's
+; functions and extensions. A number worked out next overwrites it, so a string that has to wait goes on the stack (str_hold).
+STRPTR          equ     $F7F8   ; DAC+2: the descriptor [len:1][ptr:2] of the string in hand (2 bytes)
+    IF STRPTR != DAC+2
+                db      STRPTR_MUST_BE_DAC_PLUS_2
+    ENDIF
 ; Where PRINT goes is PRTFLG (the printer) and PTRFIL (the block of the file in use), MS-BASIC's own cells: `pchar`.
 ; --- string HEAP RAM (arrays slice-4a, spec-basic-arrays- -----
 ; The string heap occupies [FRETOP,C) and grows down from the ceiling C. FRETOP is its own literal cell and the
@@ -790,9 +787,6 @@ GFX_DEXP        equ     BUFTX           ; $F567: the variable behind `=` or X in
 ; editor overwrites it between statements) nor in any aliased window, and nothing
 ; else may write them, including disk.rom's FAT cells. Cold-boot init only
 ; (interp.asm `init`).
-; --- the target of LET / FOR / READ / INPUT / MID$: where its value stands, a variable's or an element's.
-; tgt_parse (basic/vars.asm) writes it, the stores read it. docs/spec-basic-arylv.md §4.3.
-TGT_ADDR        equ     $F667           ; $F667: the value's address (2)
 ;
 ; (The host-fit guards are at the end of this file.)
 
@@ -810,13 +804,13 @@ TXTBASE         equ     $8001   ; text base (oracle: TXTTAB value after boot)
 ; No buffers live here: the program may use it.
 ; TXTMAX, the program-text ceiling (OUT OF MEMORY threshold) on the disk build: the
 ; start of drive A's FAT image (FAT_IMG, disk/equates.inc). The disk ROM trusts
-; that image across statements, so a CLEAR that raised HIMEM above it, or a LOAD
-; bounded by TXTMAX + 1 (hdl_direct), would overwrite the FAT the next write-back
-; puts on disk. TXTMAX is emitted as an immediate (`ld de,TXTMAX` in program.asm /
+; that image across statements, so BASIC stays below it as long as disk statements
+; are allowed: until a CLEAR asks for TXTMAX_ALL or more. TXTMAX is emitted as an immediate (`ld de,TXTMAX` in program.asm /
 ; cload.asm), hence per-build. The MSX-DOS area ($C000 up) is free for BASIC
 ; because BASIC and DOS never co-exist: a DOS boot replaces BASIC wholesale, and
 ; a program that BLOADs high must CLEAR/HIMEM down first.
 TXTMAX          equ     $E595   ; NOT-A-CELL: the text ceiling (= the workspace floor)
+TXTMAX_ALL      equ     $EC00   ; NOT-A-CELL: a CLEAR from here on takes the disk ROM's memory too
 DOSVER          equ     $F313   ; PUBLISHED, DISK-ONLY: the version of the MSX-DOS 2 kernel, 0 without one (1)
 ; mem_layout (basic/main.asm) takes TXTMAX when a disk ROM without MSX-DOS 2 is there (H.PHYD is no RET, DOSVER 0),
 ; else TXTMAX_NODISK; the disk ROM uses the constant.
@@ -845,7 +839,7 @@ TXTMAX_NODISK   equ     $F380  ; NOT-A-CELL: the diskless build's text ceiling
 ; (62336 vs 56951): CLEAR reads a fixed top, NOT live HIMEM, so the ceiling can be
 ; raised back up to $F380 after lowering it. $F380 is the documented top of
 ; BASIC-usable RAM (below the BIOS work area).
-; Evidence: evidence/himdom_probe.py.
+; Evidence: evidence/himdom_probe.py@75c35e018.
 CLR_HIMEM_TOP    equ    $F380   ; 62336: highest address CLEAR accepts
 ; The room CLEAR and MAXFILES ask for from the program's end to the new STKTOP; the
 ; VG-8020's to the byte, at every MAXFILES and string space tried. Variables do not count:
@@ -911,6 +905,7 @@ TIME_TOKEN      equ     $CB     ; TIME -- the software-clock pseudo-variable, a 
 ; tokeniser is safe (match_kw is full-keyword); LIST must keep the two
 ; apart in both directions.
 LOCATE_TOKEN    equ     $D8     ; LOCATE [col][,[row][,cursor]]
+STMT_TABLE_ROWS equ     LOCATE_TOKEN - END_TOKEN + 1   ; the dense keyword-token range $81..$D8, one dw row each
 SWAP_TOKEN      equ     $A4     ; SWAP a,b   (== PDL_TOKEN's byte, other namespace)
 TRON_TOKEN      equ     $A2     ; TRON       (== STICK_TOKEN's byte, other namespace)
 TROFF_TOKEN     equ     $A3     ; TROFF      (== STRIG_TOKEN's byte, other namespace)
@@ -1009,7 +1004,7 @@ SPC_TOKEN       equ     $DF     ; SPC(n) — PRINT item, RELATIVE n spaces
 ; takes the 11-byte 8.3 NAME field directly (8 name + 3 ext, space-padded, upper
 ; case); the drive is in front of it.
 ; Evidence: basic/PROVENANCE.md §disk-BLOAD scratch FCB.
-DISK_FCB        equ     $EF9B   ; DISK-ONLY: scratch name block (12 bytes)
+DISK_FCB        equ     $F568   ; DISK-ONLY: scratch name block, in BUF where the references have it (12 bytes)
 DISK_FCB_DRV    equ     DISK_FCB        ; +0: the drive (0 = default, 1 = A, 2 = B)
 EXT_DRV         equ     9               ; a device's number from here on is no drive (basic/extdev.asm)
 DISK_FCB_NAME   equ     DISK_FCB + 1    ; DISK-ONLY: +1..+11: 8.3 name field (11 bytes)
@@ -1019,19 +1014,10 @@ DISK_FCB_NAME   equ     DISK_FCB + 1    ; DISK-ONLY: +1..+11: 8.3 name field (11
 DISKSLOT        equ     $FB22   ; disk ROM slot id for CALSLT (1)
 DISKSLOT_OK     equ     $FB21   ; nonzero = DISKSLOT valid (1 B; the disk ROM's drive count once INIT ran)
                                 ; the reference's DRVINF (drive count; every reader tests nonzero)
-; BSAVE/BLOAD ",S" VRAM select; dead outside a BSAVE/BLOAD. 1 = ",S" was given: the
-; data bytes stream to/from VRAM (RDVRM/WRTVRM) instead of RAM, and the $FE header
-; start/end/exec are VRAM addresses. Cleared at the top of every BSAVE/BLOAD parse.
-VRAM_FLAG       equ     $F664   ; 1 = ",S" VRAM save/load (1) -- published DORES, idle
-; SAVE / BSAVE program-image source-walk pointers; dead outside a SAVE/BSAVE. They
-; drive do_save's source walk and disk_putword's word-emit.
-DSV_PTR         equ     $EFE6   ; DISK-ONLY: SAVE: current source byte pointer (2)
-DSV_END         equ     $EFE8   ; DISK-ONLY: SAVE/BSAVE: last source byte addr, inclusive (2)
 SCAN_K          equ     FILNAM+1 ; SCANR's last SCREEN 2 run (2), FILNAM+1 $F867 as the VG-8020 keeps it
 ; Disk BASIC FILES scratch; dead outside a FILES listing. The disk ROM's own cell, inside
 ; its claim: under MS-BASIC the selector must not sit in a system variable ($FCAC is
 ; KANAST under Microsoft's BIOS, and a Japanese MSX typed kana after FILES).
-FILES_OP        equ     $EFEB   ; DISK-ONLY: FILES: DISKOP_SEL_FILES / DISKOP_SEL_LFILES, from hkf_run to the end (1)
 ; An open file's state is in its block (FILTAB).
 ; Disk BSAVE on-disk binary-file header (MSX-BASIC file formats): 7 bytes, then raw
 ; data: [$FE][start:2 LE][end:2 LE][exec:2 LE]. Different from the cassette header
@@ -1099,7 +1085,7 @@ EOC             equ     $0FFF   ; end-of-chain marker we write (Microsoft FAT §
 ; FAT/dir metadata helpers (alloc / link / dir create/update) so a cluster scan or
 ; dir stamp never disturbs FSECTOR_BUF's in-flight data (as disk.asm's
 ; SECTOR_BUF/WBUF split).
-; Evidence: evidence/bufaudit.py.
+; Evidence: evidence/bufaudit.py@75c35e018.
 FSECTOR_BUF     equ     $ED95   ; DISK-ONLY: file data / read sector buffer ($ED95..$EF94; the CF-3300's)
 ; The word a program reads to find DSKI$'s sector: the MSX idiom
 ; PEEK(&HF351)+256*PEEK(&HF352). It names FWBUF and is written once by the disk
@@ -1139,6 +1125,7 @@ FAT_MBUF        equ     FWBUF           ; the body's FAT/dir metadata buffer
 ; PLAY (basic/mcl.asm) works in the published cells only: the voice blocks at VCBA and the cells in front of them. What it uses
 ; of a voice block:
 PLV_LEN         equ     2
+PLV_PACKLEN     equ     7                   ; the packet for the player: its length in front
 PLV_PACKET      equ     8
 PLV_OCT         equ     15
 PLV_NOTEL       equ     16
@@ -1150,6 +1137,7 @@ PL_X_KEPT       equ     2                   ; so many X may a voice be in when i
 ; and for DRAW and PLAY both:
 MCL_LFTQ        equ     $00F6
 MCL_PUTQ        equ     $00F9
+MCL_GICINI      equ     $0090
 MCL_STRTMS      equ     $0099
 MCL_BREAKX      equ     $00B7
 MCL_SETATR      equ     $011A
@@ -1234,31 +1222,7 @@ FCH_CTXSZ       equ     FCH_BLKSZ + 2               ; 267: what MAXFILES charges
 ; read, and LSET / RSET write through it in place. No side table or read scratch is
 ; needed; only FLD_END remains. (PROVENANCE.md §random-access records)
 ; Evidence: evidence/clearmax_run.out, evidence/fieldram_run.out.
-FLD_END         equ     $F019   ; DISK-ONLY: FIELD: the end of the channel's record, block+9+reclen -- ERR 50's bound (2)
-; --- Phase 2c slice 2: GET/PUT random-record I/O scratch -------------------
-; Transient scratch for one GET/PUT statement (one runs at a time, so it is not
-; per-channel). The disk-position walk keeps its loop state here because
-; read_sector/CALSLT clobber every register. Only disk.rom's record engine (hk_dget)
-; uses these, through the generated disk/basic-resident-abi.inc; they are declared here
-; so the RAM map has one owner.
-GP_SEC          equ     $F07B   ; DISK-ONLY: file logical-sector index of the record (2)
-GP_WITHIN       equ     $F07D   ; DISK-ONLY: byte offset of the record within its sector (0/256, 2) (2 B)
-GP_CLUS         equ     $F07F   ; DISK-ONLY: current cluster during the chain walk (2)
-GP_CLIDX        equ     $F081   ; DISK-ONLY: cluster steps still to walk (2)
-GP_SECINCL      equ     $F083   ; DISK-ONLY: sector index within the final cluster (1)
-GP_PHYS         equ     $F084   ; DISK-ONLY: resolved absolute physical sector (2)
-GP_FLAGS        equ     $F088   ; DISK-ONLY: bit0 = extend (PUT allocates; GET does not) (1)
-; --- Phase 2c: random-record LEN= (OPEN..AS #n LEN=r) ----------------------
-; The random record length, per channel. FCH_RECLENS is a per-channel word array
-; [0..FCH_CEIL] (a channel opened without LEN= defaults to 256); GP_RECLEN is the active
-; channel's value, loaded from FCH_RECLENS[the file] at the start of each GET/PUT
-; record calc. The length is parsed and validated at OPEN (basic/files.asm).
-FCH_RECLENS     equ     $EFA7   ; DISK-ONLY: 32 B ($EFA7..$EFC6)
-GP_RECNO        equ     $EFCB   ; DISK-ONLY: 4 B ($EFCB..$EFCE): GET / PUT's record number,
-                                ; 1-based, 32 bits (the CF-3300's record is 1 .. 2^32-1).
-                                ; Written by disk.rom's rnd_parse / hk_dget, read nowhere else.
-GP_RECLEN       equ     $F09A   ; DISK-ONLY: active channel's record length (word), loaded per calc
-FILES_HIT       equ     $F09D   ; DISK-ONLY: FILES: 0 none matched / 1 some / 2 a disk error (1)
+FLD_END         equ     $F56A   ; DISK-ONLY: FIELD: the end of the channel's record, block+9+reclen -- ERR 50's bound (2)
 ; --- Tier-3 cassette name-matching (CLOAD"name" / LOAD"CAS:name" / RUN"CAS:" /
 ; MERGE"CAS:"): docs/archive/tape/docs/spec-cas-tier3-cload.md Item A.
 ; The control stack is one descending pool; frames are GOSUB_FRAME and FOR_FRAME bytes.
@@ -1297,7 +1261,7 @@ FOR_INT         equ     12
 ; `A%(X)=12345` and `PRINT"[";"OK";"]"` fit exactly where the VG-8020 fits them (never
 ; refuse what the VG-8020 completes), and a PRINT of numeric items is the residual slope.
 ; Gated to the byte by dimedge-acceptance rows eval-p4-* / eval-p5-*. (docs/spec-basic-deepexpr-guard.md §4)
-; Evidence: evidence/deepctl_edge_probe.py, evidence/flatedge_probe.py, evidence/guardattr_probe.py,
+; Evidence: evidence/deepctl_edge_probe.py, evidence/flatedge_probe.py, evidence/guardattr_probe.py@75c35e018,
 ;   evidence/stackcorrupt_run.out.
 STK_EVAL_RESERVE equ   119    ; see stk_guard; checked by stackcorrupt's leaf rows
 ; What a FOR and a GOSUB (or a trap) want free between the variables and SAVSTK, their
@@ -1314,28 +1278,21 @@ GOSUB_ROOM      equ     132
 ; The value is the VG-8020's to the byte. One rule gives both of its edges: `DIM A%(X)` as a statement fits
 ; from FRE(0) - 108 / - 107 (the two parities), and an array made in the middle of an expression
 ; (`Z#(1,1)` in 0 / 5 / 15 / 30 parentheses) from 1106 / 1136 / 1196 / 1286. One less or one more moves the first.
-; Evidence: evidence/autodim_edge_probe.py, evidence/dimedge2_probe.py, evidence/dimedge2_run.out.
+; Evidence: evidence/autodim_edge_probe.py@75c35e018, evidence/dimedge2_probe.py@75c35e018, evidence/dimedge2_run.out.
 STK_ALLOC_RESERVE equ   110
+; A variable that is no array leaves 12 bytes more. Evidence: probes/basic/answers/room_new.out.
+STK_SCALAR_RESERVE equ  122
 ; --- STK_STORE_RESERVE: what the LINE STORE leaves (D-DIMRESERVE S3) ----------
 ; Measured to the reference's own edge, which is safe because it is above
 ; STK_ALLOC_RESERVE: after lnblank's crf shrink (`CLEAR 300,TXTTAB+1000`, then
 ; `99 REM Z`) the VG-8020 stores `20 REM` + 13 B and refuses + 14.
-; Evidence: evidence/storeedge_after.out, evidence/storeedge_probe.py.
+; Evidence: evidence/storeedge_after.out, evidence/storeedge_probe.py@75c35e018.
 STK_STORE_RESERVE equ   135
 GOSUB_FRAME     equ     7       ; [GOSUB token][the trap's entry in ZTRAP, or 0:2][CURLIN:2][where to go on:2]
-; COPY "src" TO "dst" keeps the source's drive (disk/equates.inc COPY_SRCDRV, the byte before) and name while the
-; destination's take DISK_FCB: the head of the FCB its search reads.
-COPY_SRC        equ     $EFD6   ; DISK-ONLY: the source's 11-byte 8.3 name field
 ; The MSX ERR code of the LAST DSKIO failure, mapped by dskio_calslt (2 not ready -> 70,
 ; 0 write protected -> 68, else 69), cleared by every successful DSKIO and at every disk
 ; statement; the disk ROM raises it. (docs/spec-basic-diskerr.md)
 DISKOP_ERR      equ     $FC9A   ; DISK-ONLY: ERR code of the last DSKIO failure, 0 = none (1)
-; --- D-STRADDLE: the random-record PASS cursor (2026-09-06) -----------------
-; A record whose span crosses a 512-byte sector boundary is written in TWO passes, and
-; these two words are the state that has to survive `frnd_locate`, `read_sector` and
-; `write_sector`, which clobber every register.
-GP_SRC          equ     $EFC7   ; DISK-ONLY: pass cursor into FSECTOR_BUF (2)
-GP_LEFT         equ     $EFC9   ; DISK-ONLY: record bytes still to move (2 B)
 ; --- DEF FN: the running call's formals ---------------------------------------
 ; They live in PARM1 ($F6E8), not in the variable table: `X=5 : P=VARPTR(X) : DEF FNA(X)=PEEK(P)` reads 5 on both
 ; references. PRMSTK ($F6E4), PRMLEN ($F6E6), PRMLN2 ($F74E) and PARM2 ($F750) are used as there too
@@ -1349,11 +1306,11 @@ FN_MAXP         equ     9
 ; Its whole state is the published pair (cbios/src/systemvars.asm), with the VG-8020's contents:
 ;   DATPTR  where READ goes on: the last item's end, or the zero in front of a line
 ;   DATLIN  the number of the line the last item was found in
-; Evidence: evidence/datlin_probe.py.
+; Evidence: evidence/datlin_probe.py@75c35e018.
 
 ; --- Math float pack, slice F1 RAM ----------------------
 ; Own-choice RAM for the float pack: transient scratch, dead between uses.
-FACTYP          equ     $F663   ; 2=int / 4=single / 8=double (1)
+FACTYP          equ     $F663   ; 2=int / 3=string / 4=single / 8=double; also the type of a name just read (1)
                                   ; the reference's VALTYP (the same 2/4/8 code; = VALTYP_PUB)
 ; FAC is the published DAC: the 8 bytes are the same MSX BCD layout as the tokenised
 ; literal and as DAC. Every FAC user is offset-internal (FAC+0..+6) and FACTYP is
@@ -1389,18 +1346,7 @@ FOUTBUF         equ     FBUFFR+1 ; HEX$, OCT$ and BIN$ make their digits here; t
 MP_T            equ     HOLD8   ; fp_mul: DAC's digits times 1, 2, 4 and 8, packed (4 x 8)
 MP_ACC          equ     MP_T+32 ; fp_mul: the 28-digit product, packed, MSD first (14, and one for the shift)
 FO_DIG          equ     HOLD8   ; basic/numtext.asm: the digits, one a byte (14), the format byte and the exponent
-FPD_N           equ     $F7DE   ; fp_div: how many of the eight bytes take part (1)
-; Small general scratch cells, grouped so each use is documented once (float-arith.asm
-; headers name which routine owns which cell).
-MULCAND         equ     $F82A   ; mul16x16_32: multiplicand operand (2)
-MULTPLR         equ     $F82C   ; mul16x16_32: multiplier operand, shifted in place (2)
-MUL32           equ     $F82E   ; mul16x16_32: 32-bit unsigned product, LE
-                                ; (low16 then high16) (4)
-                                ; $FD09, slot 0's own SLTWRK page-0 entry (MSX2 TH ch.5 sec.7: a ROM's own work cell), is the MSX2's
-                                ; RAM disk's: MEM_SLOT, cbios/src/basic_ramdisk.asm. Its second byte is ours:
-ZB_HOST         equ     $FD0A   ; ZB_HOST_SIG while zerobas BASIC hosts the disk ROM, written at the start before the cartridge scan (1 B)
-ZB_HOST_SIG     equ     $42     ; NOT-A-CELL: "B"
-SUBSLOT2        equ     $FD0B   ; unused: no code reads or writes it (1 B)
+FPD_N           equ     DECCNT  ; fp_div: how many of the eight bytes take part (1)
 GRP_HDR         equ     GRPHED  ; 1 = a CHR$(1) header is pending on the GRP: channel (the next byte draws
                                 ; glyph byte-64), or held back by OUTDLP for a non-MSX printer. Cleared by OPEN
                                 ; "GRP:"; GRPPRT and bios_outdlp keep it. One flag, shared with CHPUT's
@@ -1413,12 +1359,6 @@ GRP_HDR         equ     GRPHED  ; 1 = a CHR$(1) header is pending on the GRP: ch
 ; (below). Reset to packed(S0) by clear_vars (basic/vars.asm): NEW / CLEAR / RUN and cold boot.
 ; Evidence: evidence/rndx_probe.py.
 RND_SEED        equ     RNDX+1  ; packed BCD, MSD-first, 7 bytes ($F858..$F85E)
-; --- Math float pack, slice F3 S3a RAM ------------------
-; docs/concepts/variables.md.
-VARTYPE         equ     $F87C   ; var_name_key: the resolved type (2/4/8) of the just-parsed name's suffix
-                                ; (unsuffixed -> the per-letter default type, DEFTBL). Read by ev_f/
-                                ; ev_f_varptr/ex_let right after var_name_key. Over NLONLY (idle on zerobas and
-                                ; C-BIOS) (1)
 ; --- Math float pack, slice F3 S3b RAM ------------------
 ; docs/concepts/variables.md. The per-letter DEFTBL: a 26-byte map (index name0-'A', A..Z)
 ; holding the default type of an unsuffixed name starting with that letter: 2 int / 4 single / 8 double /
@@ -1447,8 +1387,8 @@ DEFTBL_STR      equ     3       ; an unsuffixed name of this letter is a string
 MATH_T          equ     FOUTBUF         ; a passing double; the polynomials' variable (8)
 MATH_A          equ     FOUTBUF+8       ; the reduced argument (8)
 MATH_X          equ     FOUTBUF+16      ; SQR's argument, TAN's other half, ^'s y while LOG runs (8)
-MATH_N          equ     FPD_N+12        ; ^'s exponent (int16); the sign of ATN's argument (2)
-MATH_J          equ     FPD_N+14        ; a polynomial's coefficients left, ^'s mode (1)
+MATH_N          equ     FBUFFR+37       ; ^'s exponent (int16); the sign of ATN's argument (2)
+MATH_J          equ     FBUFFR+39       ; a polynomial's coefficients left (1)
 ; EXBRSA ($FAF8): the published MSX2 work-area cell for the MSX2 SUB-ROM slot id. C-BIOS writes it on an MSX2;
 ; both MSX1 references leave it 0. Kept as a documented address (MSX2 TH work-area map).
 ; Evidence: evidence/subsig_probe.out.
@@ -1467,7 +1407,7 @@ MATH_J          equ     FPD_N+14        ; a polynomial's coefficients left, ^'s 
 ; and FBUFFR's idle bytes. Each guard pins a layout fact one of those proofs relies on.
 ; Evidence: evidence/s12_plan.md.
 ; co-live pairs (one routine holds both): they may NOT share a byte
-    IF MATH_X + 8 > FOUTBUF + 24 || FPD_N < FOUTBUF + 24 || MATH_N < FPD_N + 1 || MATH_J + 1 > DAC
+    IF MATH_X + 8 > MATH_N || MATH_N + 2 > MATH_J || MATH_J + 1 > FPD_N || FPD_N + 1 > DAC
                 db      THE_MATH_SCRATCH_OUTSIDE_ITS_HOSTS
     ENDIF
 ; --- D-WSZERO S14a (2026-10-16): the overlay-fit guards ------------------------
@@ -1482,4 +1422,21 @@ MATH_J          equ     FPD_N+14        ; a polynomial's coefficients left, ^'s 
     ENDIF
 ; --- D-WSZERO S14d (2026-10-16): the BUFTX guards --------------------------------
 
-
+; --- FILES, LFILES and the other statements a disk ROM does -----------------------
+; Their rows in the statement table are the hooks themselves: H.FIELD, H.FILE, H.NAME, H.KILL, H.DSKO, H.LSET, H.RSET and,
+; on an MSX1, H.COPY. The run loop puts Illegal function call under the hook, for a machine with no disk ROM. A real disk
+; ROM drops that word, does the statement and leaves through the word below it (NEWSTT in MS-BASIC); ours leaves through
+; NEWSTT itself. FILES and LFILES share H.FILE: LFILES has A = 1 and CHRGTR's flags, FILES CHRGTR's A.
+; Evidence: evidence/AE_fbfiles_entry.out, evidence/nodiskgap_probe.py.
+ex_files        equ     H_FILE
+ex_name         equ     H_NAME
+ex_kill         equ     H_KILL
+ex_field        equ     H_FIELD
+ex_dsko         equ     H_DSKO
+ex_lset         equ     H_LSET
+ex_rset         equ     H_RSET
+ex_ipl          equ     H_IPL               ; IPL, CMD and an MSX1's SET are an extension's (evidence/hookadd_probe.out)
+ex_cmd          equ     H_CMD
+    IF NOT DEFINED MSX2_BASIC
+ex_set          equ     H_SETS
+    ENDIF

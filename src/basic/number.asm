@@ -11,11 +11,11 @@
 
 ; --- val_read: a number with its sign, or `&H`, `&O`, `&B`, at HL. It ends at the first character that cannot be in it.
 ; out: CF clear: FACTYP 2 and DE, or FACTYP 4 / 8 and DAC; HL behind it. CF set: A = the error, 6 or (a bare `&`) 2.
-; Clobbers A, B, C, DE. Evidence: evidence/inpnum_run2.out, evidence/val_probe.py.
+; Clobbers A, B, C, DE. Evidence: evidence/inpnum_run2.out, evidence/val_probe.py@75c35e018.
 val_read:
                 call    nr_char
                 cp      '&'
-                jr      z,num_base
+                jp      z,num_base
                 inc     hl
                 cp      '-'
                 jr      z,vr_minus
@@ -36,69 +36,22 @@ vr_real:
                 or      a
                 ret
 
-; --- num_base: the digits behind `&H`, `&O` or `&B`, HL on the `&`. out: as val_read, always an integer.
-num_base:
-                inc     hl
-                call    nr_char             ; blanks may stand before the letter
-                inc     hl
-                ld      bc,$0410            ; B = the bits of a digit, C = the base
-                cp      'H'
-                jr      z,nb_go
-                ld      bc,$0308
-                cp      'O'
-                jr      z,nb_go
-                ld      bc,$0102
-                cp      'B'
-                jr      z,nb_go
-                ld      a,2
-                scf
-                ret
-nb_go:
-                ld      de,0
-nb_digit:
-                ld      a,(hl)
-                call    upcase
-                sub     '0'
-                jr      c,nb_end
-                cp      10
-                jr      c,nb_value
-                sub     'A'-'0'-10
-                cp      10
-                jr      c,nb_end
-nb_value:
-                cp      c
-                jr      nc,nb_end
+; --- pufout: $3426's work, num_fmt for a number of a program's own: in a format without an exponent the zeros in front of it go.
+pufout:
+                push    af
                 push    bc
-                ex      de,hl
-nb_shift:
-                add     hl,hl
-                jr      c,nb_over
-                djnz    nb_shift
-                or      l
-                ld      l,a
-                ex      de,hl
+                and     $81
+                cp      $80
+                jr      nz,pf_go
+                call    fac_to_dbl
+                xor     a
+                ld      (DACG),a
+                call    dad_norm
+pf_go:
                 pop     bc
-                inc     hl
-                jr      nb_digit
-nb_over:
-                pop     bc
-                ld      a,6
-                ret                         ; CF set
-nb_end:
-                ld      a,2
-                ld      (FACTYP),a
-                or      a
-                ret
+                pop     af
+                jp      num_fmt
 
-; --- num_read: a number without a sign at HL. out: as val_read. Blanks between its characters are passed over, those
-; behind it are not. DE = where the point stands: the value is 0.<digits> times 10^DE; B = how many digits, from the
-; first that is not 0; C = what was seen:
-NRF_POINT       equ     0                   ; a `.`
-NRF_INTEGER     equ     1                   ; `%`: bits 1 to 3 are the type's own number, 2, 4 or 8
-NRF_SINGLE      equ     2                   ; `!`
-NRF_DOUBLE      equ     3                   ; `#` or a D exponent
-NRF_EXP         equ     4                   ; an exponent
-NRF_MINUS       equ     7                   ; the exponent's sign
 num_read:
                 push    hl
                 ld      hl,DAC
@@ -305,14 +258,6 @@ nr_over:
                 scf
                 ret
 
-; --- nr_char: HL to the next character that is not a blank; A = it, a capital. nr_blank: Z = A is a blank.
-nr_skip:
-                inc     hl
-nr_char:
-                ld      a,(hl)
-                call    nr_blank
-                jr      z,nr_skip
-                jp      upcase
 nr_blank:
                 cp      ' '
                 ret     z

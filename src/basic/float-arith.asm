@@ -87,12 +87,6 @@ bcd_cmp:
 set_factyp2:                                ; the value in hand is an integer. Out: A = 2
                 ld      a,2
                 jr      fac_is_typ
-fac_is_dbl:
-                ld      a,8
-fac_is_typ:
-                ld      (FACTYP),a
-                ret
-
 ; --- the zero-result tail: FAC+0..7 := 0, FACTYP := A := 8, DE := 0, B = 0, -
 ; HL = FAC+8, C untouched.
 raf_zero_ok:
@@ -101,7 +95,11 @@ raf_zero_ok:
                 call    zero_fill
                 ld      d,b
                 ld      e,b
-                jp      fac_is_dbl
+fac_is_dbl:
+                ld      a,8
+fac_is_typ:
+                ld      (FACTYP),a
+                ret
 
 ; --- domain_convert_core: the whole part of the number in DAC as an integer. C says which ones are allowed: 0 = the int16
 ; (\, MOD, AND, OR, XOR, NOT; -32769<x<32768), 1 = an address (POKE, VPOKE, HEX$, flt_to_int16; -32769<x<65536: one from
@@ -147,6 +145,49 @@ dcc_low:
 dcc_none:
                 or      a
                 ret
+; --- eight bytes from HL to ARG, to DAC, to DE. In page 0: a disk ROM adds and multiplies with itself in page 1. ---
+ld_arg:         ld      de,ARG
+                jr      cpy8
+ld_dac:         ld      de,DAC
+cpy8:                                       ; (DE) := (HL), 8 bytes; HL and DE past them, BC = 0
+                ld      bc,8
+                ldir
+                ret
+
+; $3425 FOUT and $3426 PUFOUT, the math pack's: the number in DAC as text, as PRINT, and as PRINT USING with A, B and C for num_fmt.
+; Evidence: evidence/cartentry_probe.py.
+; --- ex_cont: CONT statement -- resume a STOPped / broken program ------------
+; If a CONT resume point is live (recorded by cont_record at the last run stop,
+; and not invalidated by RUN / NEW / CLEAR / a program edit), restore CURLIN and
+; go on at OLDTXT. Otherwise report "Can't CONTINUE".
+; Reached as a direct-mode statement from the REPL.
+; CONT does not consume the resume point (docs/spec-basic-cont-record.md §2.1): a second bare CONT
+; re-resumes the
+; same point, and after a run that has finished that point is the $0000 end
+; marker, so it resumes past the end, runs nothing and returns silently to Ok.
+ex_cont:
+                ld      hl,(OLDTXT)
+                ld      a,h
+                or      l
+                jr      z,ex_cont_no        ; nothing to continue
+                ; The control stack is as the run left it. go_stmt drops what is after CONT on the typed
+                ; line, as the VG-8020 does.
+                ld      de,(OLDLIN)
+                ld      (CURLIN),de
+                jp      go_stmt
+ex_cont_no:
+                ld      a,17                ; Can't CONTINUE, an ordinary error, typed or not
+                jp      raise_error         ; (as the VG-8020). Evidence: evidence/contusr_run.out.
+
+tap_wordout:                                ; the two bytes of HL
+                ld      a,l
+                call    tap_out
+                ld      a,h
+                jp      tap_out
+
+                ds      $3425 - $, $00
+                xor     a
+                jp      pufout
 dcc_over:
                 ld      de,0
                 scf
@@ -197,13 +238,21 @@ dx_over:
 ; --- fac_to_int_addr (POKE, VPOKE, HEX$ int arguments) / fac_to_int_strict (\, MOD, AND, OR,
 ; XOR, NOT operands): two entry points (C = 1 / 0) sharing one body. FACTYP=2 ->
 ; pass-through (DE unchanged); else domain_convert_core in the caller's domain, out of
-; domain -> Overflow raised. Clobbers A, B, C, D, E, H, L.
+; domain -> Overflow raised. FACTYP is 2 then. Clobbers A, B, C, D, E, H, L.
+; An address, and what HEX$, OCT$ and BIN$ take, is rounded to six digits first when it is not negative: `POKE 49152.9999,1` writes
+; at 49153, and `HEX$(9.99999999#)` is A. Evidence: probes/basic/answers/address_round.bas.
 fac_to_int_addr:
     IF MODEL_MSX != MODEL_MSXTR
-                call    num_only
+                rst     $28
                 ret     m
                 call    H_FRQI              ; on a turbo R it is MSX-MIDI's
     ENDIF
+                rst     $28
+                jr      c,fia_go            ; only a double has more digits
+                ld      a,(FAC)
+                or      a
+                call    p,fac_to_sng
+fia_go:
                 ld      c,1
                 jr      fac_to_int_go
 fac_to_int_strict:
@@ -211,22 +260,15 @@ fac_to_int_strict:
 fac_to_int_go:
                 call    num_only
                 ret     m
+fac_to_int_num:                             ; C = 0: DAC, a single or a double
                 call    domain_convert_core
-                ret     nc
+                jp      nc,set_factyp2
                 jp      err_overflow        ; raised at once: the error sees the operand's own VALTYP
 
 ; --- eval_addr: eval, then fac_to_int_addr. HL = cursor in, advanced on return; DE = checked
 ; address-domain value. The argument parse shared by POKE and VPOKE (basic/poke.asm,
 ; basic/vdpio.asm). Clobbers as eval + fac_to_int_addr.
                                             ; (eval_addr is defined in basic/input.asm in the shipping build)
-
-; --- fac_to_int_strict_reset: fac_to_int_strict, then FACTYP := 2. The shared tail for
-; expr.asm's logical, \ and MOD operand sites (ev_xor/ev_or/ev_and/ev_not/ev_mod/ev_idiv),
-; each of which needs the reset right after the conversion (spec §1 bullet 4). Clobbers as
-; fac_to_int_strict, +A.
-fac_to_int_strict_reset:
-                call    fac_to_int_strict
-                jp      set_factyp2
 
 ; =============================================================================
 ; Operands as doubles
@@ -475,45 +517,16 @@ m32_skip:
                 pop     bc
                 ret
 
-; =============================================================================
-; + - * / ^ and the comparisons
-; =============================================================================
-; --- op_int: HL = the left operand, DE = the right one, both integers; FACTYP 2. C = the operator's id (3..7 + - * / ^,
-; or $10 | the relation bits asked for). Out: the result in DE under FACTYP 2, or in DAC under 4 or 8.
-; Clobbers A, B, C, DE, HL.
-; Evidence: evidence/loopprof_host.out, evidence/loopprof_host.py.
-op_int:
-                ld      a,c
-                sub     PLUS_TOKEN-GT_TOKEN
-                jr      nz,opi_sub
-                adc     hl,de               ; CF = 0
-                jp      pe,opi_undo
-opi_ok:
-                ex      de,hl
-                ret
-opi_undo:                                   ; past the integers: HL = the left operand again
-                or      a
-                sbc     hl,de
-                jr      opi_dbl
-opi_sub:
-                dec     a
-                jr      nz,opi_mul
-                sbc     hl,de               ; CF = 0
-                jp      po,opi_ok
-                ; -32768 on the right: the reference's result wraps (`0-cint(-32768)` is -32768,
-                ; `32767-cint(-32768)` is -1), and is a double. With `+` it does not wrap.
-                ; Evidence: docs/fixpoint8000-msx1-sweep.md §5.4.
-                ld      a,d
-                xor     $80
-                or      e
-                ex      de,hl
-                jp      z,fac_to_dbl
-                ex      de,hl
-                add     hl,de               ; the left operand again
-                jr      opi_dbl
-opi_mul:
-                dec     a
-                jr      nz,opi_rest
+; DRAW and PLAY's parts here
+    IF NOT DEFINED MSX2_BASIC
+MCL_PART        defl    53
+                include "basic/mcl.asm"
+    ELSE
+MCL_PART        defl    10
+                include "basic/mcl.asm"
+MCL_PART        defl    16
+                include "basic/mcl.asm"
+    ENDIF
 opi_times:
                 ; The magnitudes' full 32-bit product, against 32767 or, for a negative one, 32768.
                 push    hl                  ; both, for a product past the integers
@@ -561,7 +574,7 @@ op_dbl:
                 sub     PLUS_TOKEN-GT_TOKEN
                 jp      z,fp_add
                 dec     a
-                jp      z,fp_sub
+                jr      z,fp_sub
                 dec     a
                 jr      z,opd_mul
                 dec     a
@@ -571,21 +584,6 @@ op_dbl:
                 push    bc
                 call    fp_cmp
                 pop     bc
-                ret
-opi_rest:
-                bit     4,c
-                jr      z,opi_dbl           ; `/` and `^` work on doubles
-                jp      cmp16_bits
-; --- op_rel2: FACTYP := 2; DE := -1 when the relation A (1 <, 2 =, 4 >) is one of those asked for in C, else 0.
-; Clobbers A, B. A comparison's op_int, op_dbl or str_cmp_bits returns here.
-op_rel2:
-                ld      b,a
-                call    set_factyp2
-                ld      a,b
-                ld      de,0
-                and     c
-                ret     z
-                dec     de
                 ret
 opd_div:
                 ld      a,(ARG)
@@ -621,24 +619,26 @@ opd_zleft:
 ; --- signed_div: DE = dividend, HL = divisor, both int16 -> DE = the quotient, cut toward 0, HL = twice the remainder
 ; without a sign, FACTYP 2.
 ; -32768\-1 is +32768, which fits no int16: a single, no error (int_signed).
-; --- signed_mod: the same -> DE = the remainder, with the dividend's sign.
+; --- signed_mod: the same -> DE = the remainder, with the dividend's sign, HL and FACTYP as signed_div's.
 ; Divisor 0: Division by zero. Clobber A, B, C, D, E, H, L.
 signed_div:
-                call    set_factyp2
                 ld      a,h
                 xor     d
                 call    sdivmod
-                add     hl,hl               ; for IDIV, the published entry (basic/numtext.asm)
+sdiv_end:
+                add     hl,hl               ; for IDIV and IMOD, the published entries (basic/numtext.asm, basic/float.asm)
                 jp      int_signed
 signed_mod:
                 ld      a,d
                 call    sdivmod
-                ex      de,hl
-                jp      int_signed
+                ld      e,l
+                ld      d,h
+                jr      sdiv_end
 ; sdivmod: DE, HL = the magnitudes of the quotient and the remainder; A = the sign in A's bit 7, as int_signed takes it.
 sdivmod:
                 and     $80
                 push    af
+                call    set_factyp2
                 ld      a,h
                 or      l
                 jp      z,err_div0

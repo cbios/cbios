@@ -278,9 +278,7 @@ walk:   xor a
 wk_go:  ld (w_dirs),a
         xor a                   ; for "get whole path string": nothing yet
         ld (w_vol),a
-        ld h,a
-        ld l,a
-        ld (w_dir),hl
+        ld (w_text),a
         ld a,' '
         ld (w_pat),a
         call parse
@@ -314,8 +312,6 @@ wk_0:   ld a,(p_drive)          ; 0: IY is the drive (a move without a drive's n
         or a
         call nz,seldrv
         ret c
-        ld a,(iy+D_NUM)
-        ld (w_drv),a
         ld de,0
         ld hl,(p_first)
         ld a,(hl)
@@ -323,10 +319,12 @@ wk_0:   ld a,(p_drive)          ; 0: IY is the drive (a move without a drive's n
         inc hl
         jr z,wk_1
         dec hl
+        push hl
+        call w_cwd
+        pop hl
         ld e,(iy+D_CWD)
         ld d,(iy+D_CWD + 1)
 wk_1:   ld (d_dir),de
-        ld (w_dir),de
 wk_lp:  ld (p_cur),hl
         ld de,(p_last)
         or a
@@ -340,10 +338,6 @@ wk_lp:  ld (p_cur),hl
         inc hl
         ld (p_cur),hl
         ld a,c
-        or a
-        jr z,wk_bad
-        bit 5,c
-        jr nz,wk_bad
         call finddir
         ret c
         ld hl,(p_cur)
@@ -354,6 +348,7 @@ wk_end: call isdev
         or a
         jr nz,wk_dir
         call savepath
+        ret c
 wk_junk:
         ld a,(p_junk)
         or a
@@ -368,15 +363,16 @@ wk_dir: ld a,(p_dev)
         inc a
         jr nz,fd_no
         ld a,(p_flags)
-        bit 5,a
-        jp nz,wk_bad
         and 0F8h                ; none: the path ends in a \, or is empty
         call nz,finddir
         ret c
         jr wk_junk
 
-; d_dir = the directory pat in d_dir. Carry, and A = the error.
+; d_dir = the directory pat in d_dir. A = the name's flags: it needs a main part (.SUB has none) and no wildcard. Carry, and A = the error.
 finddir:
+        xor 8
+        and 28h
+        jp nz,wk_bad
         ld a,ANYFILE
         call findfirst
         jr c,fd_no
@@ -390,9 +386,7 @@ finddir:
         inc hl
         ld d,(hl)
         ld (d_dir),de
-        ld (w_dir),de
-        or a
-        ret
+        jp w_down
 fd_no:  ld a,E_NODIR
         scf
         ret

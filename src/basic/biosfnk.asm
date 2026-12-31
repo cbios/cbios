@@ -16,7 +16,7 @@
 ; measured with IX = WRTVRM: HL / DE / BC / A come back, IY 0 -- an inter-slot call
 ; into the main ROM's slot (EXPTBL's byte, slot 0 here). IYH := that byte, then CALSLT.
 ; Evidence: evidence/biossweep_b5.out, evidence/biossweep_fnk.out, evidence/calbas_run.out,
-;   evidence/fnksb_probe.py.
+;   evidence/fnksb_probe.py@75c35e018.
 calbas:
                 ld      iy,(EXPTBL - 1)     ; IYH = EXPTBL[0]: the main ROM's slot
                 jp      CALSLT
@@ -24,72 +24,51 @@ calbas:
 ; OUTDLP ($014D): A to the printer, as measured on the VG-8020 with openMSX's
 ; printer logger. A TAB pads with spaces to the next multiple of 8 of LPTPOS (0
 ; after a CR). LPRINT, LLIST and a file on LPT: print through here (pchar). LPTPOS:
-; CR -> 0, LF leaves it, else +1, saturating at 255. A failing LPTOUT is BASIC's
+; CR -> 0, any other control code leaves it, else +1, and 0 again after 255. A failing LPTOUT is BASIC's
 ; Device I/O error, as the VG-8020's.
-; Graphic characters, docs/bios/OUTDLP.md R-OD-PRN / R-OD-POS / R-OD-A / R-OD-F: a
-; graphic character's $01 does not move LPTPOS (on any printer). On a printer that is
-; not an MSX one (NTMSXP, $F417, not 0) the $01 is held back -- A 1, F $42 -- and the
-; next code, if $40-$5F, goes out as one space (A $20), any other as it is. F is
-; LPTOUT's on the byte sent (its AND flags), as on entry after a TAB. The held $01 is
-; GRPHED ($FCA6) := 1, where the VG-8020 and the CF-3300 keep it; it is the same flag
-; as the GRP: channel's pending header and CNVCHR's, so a PRINT # to GRP in between
-; consumes it.
-; Evidence: evidence/OUTDLPHOLD_run1.out, evidence/outdlp_probe.py.
+; An MSX printer ($F417, NTMSXP, is 0) gets every byte as it is. For any other one the byte goes through CNVCHR first, as on the originals: a
+; graphic character's $01 is held in GRPHED ($FCA6; A 1, F $42 then), and the code after it goes out as one space. The spaces of a TAB go
+; the same way. F is LPTOUT's on the byte sent, as on entry after a TAB.
+; On a Japanese machine such a printer gets katakana for hiragana, and a space for $80-$85 (outdlp_kana).
+; Evidence: evidence/OUTDLPHOLD_run1.out, evidence/outdlp_probe.py, probes/basic/answers/printerheader.out.
 bios_outdlp:
                 push    hl
                 push    af                  ; A / F as on entry (a TAB returns them)
-                ld      hl,GRP_HDR
                 cp      9
                 jr      z,odl_tab
-                pop     af
-                bit     0,(hl)
-                ld      (hl),0              ; (GRPHED is 0 or 1: every writer stores the byte)
-                jr      z,odl_nh            ; no $01 held
-                cp      $40
-                jr      c,odl_nh            ; held $01 + a code outside $40-$5F: as it is
-                cp      $60
-                jr      nc,odl_nh
-                ld      a,' '               ; a graphic code, to a non-MSX printer: a space
-odl_send:
-                call    odl_put
-                pop     hl
-                ret
-odl_nh:
-                cp      1
-                jr      nz,odl_send
                 ld      a,(NTMSXP)
                 or      a
-                ld      a,1
-                jr      z,odl_lpt           ; an MSX printer: $01 goes out, uncounted
-                ld      (hl),1              ; else held back for the next byte
-                ld      hl,$0142
-                push    hl
-                pop     af                  ; A 1, F $42
+                jr      z,odl_msx
+                pop     af
+    IF LOCALE_CHSET = LOCAL_CHSET_JP
+                call    outdlp_kana
+    ENDIF
+                call    CNVCHR
+                jr      nc,odl_ret          ; the $01 is held
+                jr      z,odl_send
+                ld      a,' '
+odl_send:
+                call    odl_put
+odl_ret:
                 pop     hl
                 ret
-odl_lpt:
-                call    LPTOUT
-                jr      c,odl_fail
-                pop     hl
-                ret
-; odl_put: A to the printer, LPTPOS moved (CR -> 0, LF kept, else +1, saturating at 255).
-; Out: A as sent, F LPTOUT's.
+odl_msx:
+                pop     af
+                jr      odl_send
+; odl_put: A to the printer, LPTPOS moved (CR -> 0, another control code: kept, else +1; 255 goes on with 0, as on the originals).
+; Out: A as sent, F LPTOUT's. HL is changed.
 odl_put:
                 call    LPTOUT
                 jr      c,odl_fail
                 push    af
+                ld      hl,LPTPOS
                 cp      13
-                jr      z,odl_home
-                cp      10
-                jr      z,odl_done
-                ld      a,(LPTPOS)
-                inc     a
-                jr      z,odl_done          ; 255 saturates: 0 would read as a line's start
-                ld      (LPTPOS),a
-                jr      odl_done
-odl_home:
-                xor     a
-                ld      (LPTPOS),a
+                jr      nz,odl_count
+                ld      (hl),0
+odl_count:
+                cp      ' '                 ; a control code takes no place, as on the originals
+                jr      c,odl_done
+                inc     (hl)
 odl_done:
                 pop     af
                 ret
@@ -100,7 +79,7 @@ odl_fail:
 odl_tab:                                    ; (stack: the entry AF, HL)
 odl_tlp:
                 ld      a,' '
-                call    odl_put
+                call    bios_outdlp
                 ld      a,(LPTPOS)
                 and     7
                 jr      nz,odl_tlp
@@ -116,14 +95,10 @@ odl_tlp:
 ; the press the same way. CF / A as C-BIOS's body leaves them.
 
 
-; ISCNTC ($00BA) / CKCNTC ($00BD): measured on the VG-8020, called directly with
-; the state set by the caller's own code, both entries alike: BASROM != 0 -> return,
-; A = BASROM, INTFLG untouched; INTFLG 0 -> return, A = 0; 3 (CTRL-STOP) -> `Break
-; in <line>`; 4 (STOP) -> wait for the key to be up and pressed AGAIN (a held key
-; does not end it), then return A = 4, INTFLG 0 -- or a CTRL-STOP there breaks.
-; BC / DE / HL kept. The rare two (a break, a wait) need BASIC and live in page 1
-; beside the pause (basic/input.asm); this front is page 0.
-; Evidence: evidence/BL_lptintflg.out, evidence/iscntc_probe.py.
+; ISCNTC ($00BA) and CKCNTC ($00BD). BASROM not 0, a program from a cartridge: A = BASROM, INTFLG as it is. INTFLG 0: A = 0. Otherwise
+; the pause and the break, isc_slow in page 1 (basic/input.asm). BC, DE, HL kept. After a break CONT goes on at ISCNTC's HL;
+; CKCNTC (ckcntc, basic/str-engine.asm) gives 0 there: Can't CONTINUE.
+; Evidence: evidence/BL_lptintflg.out, evidence/iscntc_probe.py, evidence/brkcont_probe.out.
 iscntc:
                 ld      a,(BASROM)
                 or      a

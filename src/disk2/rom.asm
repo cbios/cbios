@@ -198,29 +198,32 @@ lower:  push iy
         sbc hl,bc
         push hl
         pop iy                  ; IY = -BC, for lo_get
-        ld de,(FILTAB)          ; the table, to its new place
-        ld h,d
-        ld l,e
-        or a
-        sbc hl,bc
+        ld de,(FILTAB)          ; the table is written anew at its new place: stackdown has copied over the old one. A block takes 265 bytes,
+        add hl,de               ; and NULBUF is 9 into the first
+        push hl
+        ld hl,(NULBUF)
+        push iy
+        pop de
+        add hl,de
+        ld de,-9
+        add hl,de
         ex de,hl
+        pop hl                  ; HL = the table, DE = the first block
         ld a,(MAXFIL)
         and 15
         inc a
         ld b,a
-lo_lp:  push bc
-        push de
-        call lo_get
-        ld (hl),0               ; closed
-        ld b,h
-        ld c,l
-        pop hl
-        ld (hl),c
+lo_lp:  ld (hl),e
         inc hl
-        ld (hl),b
+        ld (hl),d
         inc hl
+        xor a
+        ld (de),a               ; closed
+        push hl
+        ld hl,265
+        add hl,de
         ex de,hl
-        pop bc
+        pop hl
         djnz lo_lp
         ld hl,HIMEM
         call lo_one
@@ -336,7 +339,7 @@ mo_2:   inc hl
         djnz mo_1
         ret
 
-; The first H.RUNC: the kernel's start. The hook is given back first, and called, for who had it before.
+; The first H.RUNC: the kernel's start. The hook is given back first, for the DOS 1 mode and a cartridge that BASIC starts.
 start:  push af
         push bc
         push de
@@ -376,7 +379,7 @@ st_dev: xor a
         jr c,st_dos2
         bit 6,c                 ; its Z: INIT has looked already
         jr nz,st_r800
-        call bascart            ; a turbo R has a DOS 1 mode, for a BASIC program in a cartridge too
+        call bascart            ; a turbo R has a DOS 1 mode, for what starts from a cartridge too
         jp nz,st_dos1
         call dos1disk
         jp c,st_dos1
@@ -403,11 +406,14 @@ st_dos2:
         or a
         sbc hl,de
         ld (SSECBUF),hl
-        ld de,SLOTS - DTA       ; from here on `down` works
+        ld de,SLOTS - DTA
         add hl,de
         or a
         sbc hl,bc
         ld (DOSLOW),hl
+        ld de,rompage1 - SLOTS
+        add hl,de
+        ld (ROMPAGE1 + 1),hl    ; from here on `down` works
         ld hl,0
         ld (DOSLOW + 2),hl
         ld hl,INITTOP - DOS2TOP
@@ -430,12 +436,10 @@ st_dos2:
         or a
         jr z,st_dos             ; a machine without BASIC
         call hooks
-        call bascart            ; BASIC runs it by itself
+        ld a,0C9h
+        ld (H_RUNC),a           ; who had it before is not called, and the hook is free
+        call bascart            ; BASIC sees to it by itself
         jr nz,st_end
-        ld a,(H_STKE)           ; a cartridge that wants to start after Disk BASIC: BASIC calls it when it runs our line
-        cp 0C9h
-        ld a,2
-        jr nz,st_bas
 st_dos: ld a,7                  ; the bell, and an empty screen
         rst 18h                 ; OUTDO, as 2.20
         ld a,12
@@ -447,10 +451,7 @@ st_dos: ld a,7                  ; the bell, and an empty screen
         or a
         jr z,st_end
         ld a,1
-st_bas: push af
-        ei
-        call H_RUNC             ; who had it before
-        pop af
+st_bas: ei
         jp hkent + 3 * H_DBASIC
 st_dos1:
         call dos1mode
@@ -462,8 +463,12 @@ st_end: pop iy
         pop af
         jp H_RUNC
 
-; NZ: there is a BASIC program in a cartridge. Changes AF, B, DE, HL.
+; NZ: a cartridge is what the machine starts: it has taken H.STKE, or it has a BASIC program. Changes AF, B, DE, HL.
+; Evidence: evidence/stkeboot_probe.out.
 bascart:
+        ld a,(H_STKE)
+        cp 0C9h
+        ret nz
         ld b,16
         ld de,4
         ld hl,SLTATR + 2
@@ -475,10 +480,7 @@ bc_1:   bit 7,(hl)
 
 ; Disk BASIC's part of page 3, between HIMEM and the kernel's: see equates.inc. Changes AF, BC, DE, HL.
 basicram:
-        ld hl,(DOSLOW)
-        ld de,-512
-        add hl,de
-        ld (SECBUF),hl
+        call secplace
         call basicvar
         ld hl,200h
         ld (SECSIZE),hl
@@ -835,7 +837,7 @@ alters: ld a,(0C000h)
         or a
         ret
 
-; The kernel into its place. C = the slot, D = the segments; (DOSLOW) says where the page-3 part goes (down).
+; The kernel into its place. C = the slot, D = the segments; (ROMPAGE1 + 1) says where the page-3 part goes (down).
 ; That part is made ready in the kernel's data segment, in page 2, 16 KB below its nominal place. The variable table grows upwards there.
 P2      equ 4000h
 TAIL    equ 9000h               ; free until the kernel's own start
@@ -1389,10 +1391,11 @@ re_2:   push hl
         ld (hl),b
         pop hl
         jr reloc
-; HL = where the page-3 part has what lies at HL nominally: as much lower as (DOSLOW) is than SLOTS. Changes BC and carry.
-down:   ld bc,(DOSLOW)
+; HL = where the page-3 part has what lies at HL nominally: as much lower as the routine behind ROMPAGE1 is than its label. Not by DOSLOW: a
+; program that keeps memory for itself lowers that. Changes BC and carry.
+down:   ld bc,(ROMPAGE1 + 1)
         add hl,bc
-        ld bc,0 - SLOTS
+        ld bc,0 - rompage1
         add hl,bc
         ret
 down_de:

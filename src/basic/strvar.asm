@@ -16,8 +16,7 @@
 ; HL past the operand and STRPTR -> its descriptor. Clobbers A, BC, DE, HL. A literal's is str_eval_lit (str-engine.asm).
 ; a string name, keyed by ev_f_name: BC = key, HL past the name
 ev_f_svar:
-                ld      a,(hl)
-                cp      '('
+                call    arr_at
                 jp      z,str_eval_arr      ; string array-element rvalue (basic/arrays.asm;
                                             ; docs/spec-basic-arrays-slice3-strings.md
                                             ; §5.2). Only a plain `$` name reaches
@@ -28,6 +27,7 @@ ev_f_svar:
                 ; record (block+9+offset, written by FIELD as on the CF-3300), so
                 ; this one read serves FIELDed and ordinary variables alike.
                 call    str_get_key         ; HL -> [len][ptr] descriptor
+str_ptr_done:
                 ld      (STRPTR),hl
                 jp      sfi_done            ; pop the cursor, then str_is
 
@@ -78,39 +78,35 @@ sid_filef:
                 dec     hl
                 rst     $10
                 call    file_num
-                rst     $08
-                db      ')'
                 call    fch_check              ; 5 / 59 / 52 for a bad channel
                 push    hl                  ; guard the eval cursor
-                ; Mode 1 reads, a disk's file or a tape's; RANDOM is ERR 61; every other mode is ERR 55.
+                ; Mode 1 reads, a disk's file or a tape's; RANDOM is ERR 61 at the first byte; every other mode is ERR 55.
                 ; Evidence: evidence/casfch_probe.py.
-                call    fch_mode_class      ; A = the mode, HL = the block; ERR 59 if not open
+                ld      hl,(PTRFIL)
+                push    hl
+                call    fch_use             ; A = the mode, HL = the block; ERR 59 if not open
                 cp      1
                 jr      z,sid_ok
                 cp      4
                 jp      nz,gp_past_eof
-                call    rnd_ext             ; 61, or a cartridge's file
 sid_ok:
                 ; PTRFIL names this file while it is read and what it named before after that: the INPUT$ of a
                 ; PRINT#1,INPUT$(1,#2) leaves the PRINT# in file 1.
                 ; Evidence: evidence/filecells_probe.out.
-                pop     de                  ; the cursor
-                pop     bc                  ; B = n
-                push    hl
-                ld      hl,(PTRFIL)
-                ex      (sp),hl             ; [the PTRFIL before]
-                push    de                  ; [the cursor]
-                push    bc
-                ld      (PTRFIL),hl
-                pop     af
+                pop     de                  ; the PTRFIL before
+                pop     hl                  ; the cursor
+                rst     $08                 ; what stands behind the file is looked at after the file
+                db      ')'
+                pop     af                  ; n
+                push    de                  ; [the PTRFIL before]
+                push    hl                  ; [the cursor]
 sid_read:                                   ; A = n; [PTRFIL] [the cursor]
                 ; A count of 0 is ERR 5 on the CF-3300 and VG-8020 (`INPUT$(0)`, and
                 ; `INPUT$(0,#1)` on an open channel). Raised here, at the read,
                 ; because the reference checks the channel first for this one value:
                 ; `INPUT$(0,#1)` with #1 not open is 59 on both.
                 ; Evidence: probes/disk/disk_probe_inputdn.py.
-                or      a
-                jp      z,err_illegal        ; 5 (raise_error resets SP)
+                call    err_ill_0           ; 5 (raise_error resets SP)
                 ; The result is a TEMP in string space, allocated before a byte is
                 ; taken (as INKEY$ does, and the reference): with no room it raises 14
                 ; and leaves the typed keys queued (`CLEAR 10:A$=INPUT$(30)` on the
@@ -133,18 +129,13 @@ sidr_lp:
                 djnz    sidr_lp
                 pop     hl                  ; the cursor
                 ex      (sp),hl
+                call    H_RSLF
                 ld      (PTRFIL),hl
                 jp      sfi_done            ; pop the cursor, then str_is
 ; print_strval (emit the descriptor at STRPTR via CHPUT) is in the low region
 ; (basic/str-engine.asm), as is pu_deref_body; print.asm reaches
 ; it by in-slot call.
 
-; relink: every line's link anew, then the variables start behind the program (MS-BASIC's $4253 too). A line's end is found by its tokens, for
-; a constant may hold a 0. relink_from: only from the line at HL on.
-relink:
-                ld      hl,(TXTTAB)
-                call    relink_from
-                jp      vars_reset
 relink_from:
                 ld      e,l
                 ld      d,h                 ; DE = the line
@@ -164,14 +155,3 @@ relink_from:
                 ld      (hl),d
                 ex      de,hl
                 jr      relink_from
-; trace_line is described where it is used: basic/program.asm.
-trace_line:
-                push    hl                  ; guard the token cursor
-                ld      a,'['
-                rst     $18
-                ld      hl,(CURLIN)
-                call    ln_div_entry
-                ld      a,']'
-                rst     $18
-                pop     hl
-                ret

@@ -24,20 +24,15 @@
 ;
 ; -------------------------------------
 ; scan code tables
+; Rows 0-2; the letters behind them stand in order.
 scode_tbl:
                 db      "01234567"                      ;00
                 db      "89-=",$5C,"[];"                ;01
-                db      "'`,./",$00,"ab"                ;02
-                db      "cdefghij"                      ;03
-                db      "klmnopqr"                      ;04
-                db      "stuvwxyz"                      ;05
+                db      "'`,./"                         ;02; the accent key is behind them
 
 scode_tbl_shift:
                 db      ")!@#$%^&"                      ;00
                 db      "*(_+|{}:"                      ;01
-                db      $22,"~<>?",$00,"AB"             ;02
-                db      "CDEFGHIJ"                      ;03
-                db      "KLMNOPQR"                      ;04
-                db      "STUVWXYZ"                      ;05
+                db      $22,"~<>?"                      ;02
 
 ; vim:ts=8:expandtab:filetype=z8a:syntax=z8a:

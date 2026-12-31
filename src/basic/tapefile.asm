@@ -4,8 +4,13 @@
 ; tapefile.asm -- BSAVE and BLOAD on tape, and the characters of a text file there. The rest of the tape is in basic/tape.asm.
 ; CLEAN-ROOM: own code; the sources are named there.
 
-; tap_bsave -- BSAVE "CAS:name",first,last[,entry], from the text behind the name.
+; tap_bsave -- BSAVE "CAS:name",first,last[,entry], from the text behind the name; ZF = the name is on tape. On another
+; device the numbers are read before that is an error, and a turbo R has no tape at all.
+; Evidence: evidence/hooksweep.py.
 tap_bsave:
+    IF NOT DEFINED TURBOR_BASIC
+                push    af
+    ENDIF
                 call    comma_addr
                 push    de
                 ld      (SAVENT),de         ; the entry, when none is given
@@ -17,8 +22,16 @@ tap_bsave:
                 call    comma_addr
                 ld      (SAVENT),de
 tbs_go:
-                ex      (sp),hl
+    IF DEFINED TURBOR_BASIC
+tbs_other:
+                jp      pdf_badname
+    ELSE
+                pop     bc                  ; the first address
+                pop     af
+tbs_other:
+                jp      nz,pdf_badname
                 push    hl
+                push    bc
                 ld      a,BINARY_ID
                 call    cas_head
                 xor     a                   ; the short tone
@@ -35,15 +48,13 @@ tbs_go:
                 ex      de,hl
                 call    tap_outto
                 jp      tap_written
-comma_addr:
-                rst     $08
-                db      ','
-                jp      eval_addr
+    ENDIF
 
-; tap_bload -- BLOAD "CAS:name"[,R][,offset], from the text behind the name. The offset moves the bytes and not the entry, on tape:
+; tap_bload -- BLOAD "CAS:name"[,R][,offset], as tap_bsave. The offset moves the bytes and not the entry, on tape:
 ; both references start the address in the file.
 ; Evidence: evidence/tapecells2_probe.out.
 tap_bload:
+                push    af
                 xor     a
                 ld      (RUNBNF),a
                 ld      d,a
@@ -62,8 +73,13 @@ tap_bload:
                 db      ','
 tbl_offset:
                 call    eval_addr
-                call    stmt_must_end
 tbl_go:
+                pop     af
+    IF DEFINED TURBOR_BASIC
+                jr      tbs_other
+    ELSE
+                jr      nz,tbs_other
+    ENDIF
                 push    hl
                 ld      c,BINARY_ID
                 call    cas_find            ; keeps DE
@@ -140,25 +156,6 @@ cg_got:
 cas_hold:
                 ld      (CASPRV),a
                 ret
-
-; tap_ins -- B bytes (0 = 256) from the tape to HL. HL is behind them.
-tap_ins:
-                call    tap_in
-                ld      (hl),a
-                inc     hl
-                djnz    tap_ins
-                ret
-tap_wordin:                                 ; HL = the next two bytes
-                call    tap_in
-                ld      l,a
-                call    tap_in
-                ld      h,a
-                ret
-tap_wordout:                                ; the two bytes of HL
-                ld      a,l
-                call    tap_out
-                ld      a,h
-                jp      tap_out
 
 ; dpl_dio -- the tape has failed or Ctrl-STOP was pressed: the motor off, Device I/O error, as on the VG-8020.
 ; Evidence: probes/basic/basic_probe_casbrk.py.

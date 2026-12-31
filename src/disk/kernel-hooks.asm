@@ -5,6 +5,16 @@
 ; CLEAN-ROOM: every constant, address and algorithm here traces to a public source
 ; or a black-box oracle probe; nothing is derived from disassembly. See zerobas's disk/PROVENANCE.md.
 
+; dos_top -- HL = the end of the memory MSX-DOS may take: the reserved top, $DF93 (- N) or what a program left there. Where CTRL
+; held at power-on has it higher, from $E000 on, less what CTRL added (evidence/ctrltop_ref.out). Clobbers A.
+dos_top:
+                ld      hl, (DRVTBL + 1)
+                ld      a, h
+                cp      $E0
+                ret     c
+                sub     high (CTRL_TOP - DOS_RESV_TOP)
+                ld      h, a
+                ret
 ; --- lr_abs: HIMEM := HL, and MS-BASIC's layout under it ---
 ; Cells: MSX2 TH work-area map. Own code; the values are measured (oracle: evidence/AE_diskhost2_ref.out;
 ; disk/docs/overview/boot-and-init.md, "INIT"). The file area sits on top: FCB #1 at HIMEM - 265, FCB #0 at
@@ -18,6 +28,9 @@
 ;      (evidence/AE_bootgap_vg.out). Clobbers F, BC, DE, HL; A is kept.
 ; CLEAN-ROOM: HIMEM and the MS-BASIC layout cells (MSX2 TH work area), measured as a black box.
 ; Evidence: disk/docs/overview/basic-hooks.md.
+; dos_claim -- the same with the top MSX-DOS starts with. Clobbers A too.
+dos_claim:
+                call    dos_top             ; (falls through)
 lr_abs:
                 ld      (HIMEM), hl
                 ld      bc, 9               ; (B = 0: FCB #0's mode below)
@@ -46,7 +59,6 @@ lr_abs:
                 dec     hl
                 ld      (SAVSTK), hl
                 ret
-
 ; --- sltwrk_pub: our SLTWRK entry, then INIT ---
 ; CLEAN-ROOM: SLTWRK ($FD09, MSX2 TH work area: 2 B per primary x secondary slot x page) and the value
 ; the references keep in their own page-1 entry, read as RAM cells only (evidence/AE_wasize_ref.out,
@@ -109,7 +121,7 @@ init:
 ; operation (a re-stage may re-read the FAT through FWBUF), as the reference's raw buffer is across directory work.
 install_basic_hooks:
                 ; The claim is in two steps, as the stock disk ROMs make it, and each step rebuilds MS-BASIC's layout under the new HIMEM
-                ; (lr_abs). Measured black box (evidence/diskhost2_ref.py -> AE_diskhost2_ref.out): the CF-3300's INIT
+                ; (lr_abs). Measured black box (evidence/diskhost2_ref.py@75c35e018 -> AE_diskhost2_ref.out): the CF-3300's INIT
                 ; lowers HIMEM $F380 -> $F195 (the VG-8020 + HBD-F1's $F196) and its H.RUNC handler to $DF93 (/ $DF94), and both rewrite
                 ; MEMSIZ / STKTOP / SAVSTK / FILTAB + its table / NULBUF by MS-BASIC's rule at each step. This INIT step reserves our
                 ; cells from INIT_HIMEM up (DRVA_DPB $F195 is the lowest); hrunc_h makes the second, to the CF-3300's $DE77 (CTRL held:
@@ -119,6 +131,15 @@ install_basic_hooks:
                 ; calls H.STKE before H.RUNC, and a cartridge whose INIT points H.STKE at its own code found DRVINT 0 / 0 (no disk) where
                 ; the CF-3300's disk ROM under the same C-BIOS has 2 / $87 (evidence/stkedrv_before.out). init_p2 still calls it on
                 ; the first H.RUNC.
+                ; The number of drive letters: 2, or 1 with CTRL held, as on the references. Looked at here only: MSX-DOS's `BASIC` and
+                ; `CALL SYSTEM` keep what the start found. Evidence: evidence/bootctrl_run.out, evidence/ctrltop_ref.out.
+                ld      a, 6
+                call    $0141               ; SNSMAT row 6: bit 1 is 0 when CTRL is held
+                and     $02
+                rrca
+                inc     a
+                ld      ($FB21), a          ; ours; set_ramad counts all disk ROMs' drives into DRVCNT
+                call    $00C0               ; BEEP: CTRL has been seen, as on the references. Evidence: evidence/startbeep_probe.py
                 call    set_ramad
                 ld      a, (DRVCNT)         ; for a later disk ROM's INIT, as on the references: 0 says that one drive
                 dec     a                   ; has one letter (CTRL held). init_p2's set_ramad selects A: again
@@ -129,10 +150,8 @@ install_basic_hooks:
                 call    lr_stk              ; the boot's stack goes down with HIMEM, as the references move it
                 ld      hl, FWBUF           ; publish the DSKI$/DSKO$ buffer at the
                 ld      (DSKBUF_PTR), hl    ; cell the MSX idiom PEEKs (disk/docs/hooks/H.DSKI.md)
-                ; H.TIMI as found: ms_timi ends by running it. A rerun of this INIT (BASENT from a running program keeps
-                ; the hooks, then main reruns every cartridge INIT) finds its own claim there, and DRVINT still holds
-                ; the earlier one: copying ms_timi over it would make ms_timi chain to itself (MemMan's installer, which
-                ; calls $4022 on a machine with no mapper, then never got past its first interrupt).
+                ; H.TIMI as found: ms_timi ends by running it. A second ROM of this kind finds the first one's claim there, and DRVINT
+                ; still holds the earlier one: copying ms_timi over it would make ms_timi chain to itself.
                 ; Evidence: evidence/TIMIRERUN_run.out.
                 ld      hl, (H_TIMI + 2)
                 ld      de, ms_timi
@@ -167,22 +186,7 @@ ibh_lp:
                 ei
                 pop     hl
                 jr      ibh_lp
-; timi_keep -- DRVINT := the slot and the address H.TIMI calls; three zeroes when it holds no `rst $30`, as the
-; references (evidence/twodrives_ref.out). Zeroes too for a jump, which stops the references. timi_to: the same to DE. Out: interrupts off.
-timi_keep:
-                ld      de, DRVINT
-timi_to:
-                ld      hl, H_TIMI
-                ld      bc, 3
-                di
-                ld      a, (hl)
-                inc     hl
-                cp      $F7
-                jr      z, tk_copy
-                ld      hl, $400A           ; the ROM header's zeroes
-tk_copy:
-                ldir
-                ret
+
 ; drv_find -- DRV_NUM := 2 when the controller has a second drive, else 1: a drive that is there says so when its head
 ; comes to track 0. Drive A is selected then, both tracks are 0, and the letter the one drive stands for is A.
 ; The references look for it with a restore; without a second drive that takes 2 s, the 84 steps here 0.6 s.
@@ -205,7 +209,12 @@ df_found:
                 ld      hl, 0
                 ld      (DRV_SEL), hl
                 ld      (DRV_SEL + 2), hl
-                jp      mtoff
+; mtoff — MTOFF. Contract: disk/docs/bios/MTOFF.md (MSX2 TH). Clears the National control latch:
+; deselects the drive and drops the motor line.
+mtoff:
+                xor     a
+                ld      (FDC_CTRL), a
+                ret
 ; drv_sw -- drive A (0 or 1) gets the controller when there are two: its track to the track register, the other one's
 ; kept. Out: Z with one drive, A as it was. Clobbers AF, DE, HL.
 drv_sw:
@@ -226,33 +235,6 @@ drv_sw:
                 ld      (de), a
                 inc     l                   ; NZ
                 ret
-; sw_put -- our SLTWRK page-1 entry := DE (A = our slot byte, F000SSPP). The decline at N > NMAX
-; writes it too, as the CF-3300 does.
-sw_put:
-                call    sw_adr
-                jr      st_de
-; sw_adr -- HL = SLTWRK's word for page 1 of slot A. Clobbers AF.
-sw_adr:
-                ld      l, a
-                and     $03
-                rrca
-                rrca
-                rrca                        ; PP * 32
-                ld      h, a
-                ld      a, l
-                and     $0C
-                add     a, a                ; SS * 8
-                or      h
-                add     a, low (SLTWRK + 2) ; + page 1's word
-                ld      l, a
-                ld      h, high SLTWRK
-                ret
-; st_de -- (HL) := DE, HL += 1 (at D). sw_put's tail; other callers share it.
-st_de:
-                ld      (hl), e
-                inc     hl
-                ld      (hl), d
-                ret
 
 ; The FAT12 engine, assembled here and nowhere else. disk/fat.asm keeps only the BDOS-specific
 ; half and the trampolines, which resolve to these labels by name.
@@ -260,7 +242,7 @@ st_de:
                 ; resolves any path containing "/" from the repo root, so a "../" path would silently drop
                 ; the body from the disk closure.
                 include "basic/fat-prim-body.inc"
-                ; --- the chain freer: ff_free, ffr_first, fat_free_chain -------
+                ; --- the chain freer: ff_free, fat_free_chain ------------------
                 ; (disk/docs/overview/fat-engine.md) Its callees (fat_find, fat_next_cluster, fwfe_zero) are in
                 ; the block above.
                 include "basic/fat-delete-body.inc"
@@ -271,7 +253,7 @@ st_de:
 ; reference's return for `,R`: disk/docs/hooks/H.BINL.md, Differences.
 ; As the CF-3300's Disk BASIC reads it: past the $FF marker, ONE RDBLK of the rest straight into TXTTAB
 ; (evidence/AE_loadregs.out); RDBLK reads its whole sectors in place, several to a DSKIO call. A file that does
-; not end below STKTOP is Out of memory and nothing is read; a failed read is its disk error.
+; not end 171 bytes or more below STKTOP (for a LOAD typed at the prompt, as on five references) is Out of memory and nothing is read; a failed read is its disk error.
 ms_binl:
                 ei                          ; the hook arrives DI; the load runs unmasked
                 call    dc_ok               ; only this load's failure is pending
@@ -283,11 +265,12 @@ ms_binl:
                 ld      b,(ix+17)
                 dec     bc                  ; BC = the program: the file less its marker
                 ld      hl,(TXTTAB)
+                ld      de,148              ; the room the read needs under the stack
+                add     hl,de
                 add     hl,bc
                 jp      c,hdl_oom
-                ld      de,(STKTOP)
-                sbc     hl,de               ; (CF = 0: the add's)
-                jp      nc,hdl_oom          ; at or past STKTOP: out of memory, nothing read
+                sbc     hl,sp               ; (CF = 0: the add's)
+                jp      nc,hdl_oom          ; no room below the stack: out of memory, nothing read
                 ld      a,1
                 call    rr_set              ; past the marker
                 ld      h,b
@@ -312,98 +295,173 @@ ms_binl:
                 jr      z,hd_line
                 ld      b,$92               ; LOAD: CLEAR
 ; hd_line -- the file closed, then BASIC runs `:RUN` or `:CLEAR` (token B) as a direct-mode line. Both clear
-; the variables and close the files as the reference's LOAD does; RUN then runs the program. (The
-; reference's LOAD ,R keeps other open files open, which RUN does not.)
+; the variables and close the files as the reference's LOAD does; RUN then runs the program. (LOAD ,R leaves the other files open.)
 hd_line:
-                call    ms_close            ; A = 0, HL = 0
-                dec     hl                  ; $FFFF: direct mode
+                push    bc
+                ld      hl,NLONLY           ; the load is done: MS-BASIC keeps file 0 open while its bit 0 is set, and with bit 7 (,R)
+                res     0,(hl)              ; the other files while it clears for the run
+                call    bin_cls
+                pop     bc
+                ld      hl,$FFFF            ; direct mode
                 ld      (CURLIN),hl
                 ld      h,b
                 ld      l,':'
                 ld      (BUF),hl
+                xor     a
                 ld      l,a
                 ld      h,a
                 ld      (BUF+2),a           ; the statement's end
                 ld      (BUF+3),hl          ; and a zero link: no line follows
+; BASIC runs the text at BUF: NEWSTT ($4601), as measured on the VG-8020, entered by the CALLF's return, which puts the
+; caller's slots back. RUN and CLEAR set the stack anew. Evidence: evidence/AE_fb_gt2_newstt.out, evidence/subslot_ref.out.
+fb_stmt_end:
+                ei
+                ld      l,1
+                call    cf_at               ; the CALLF's return word, its high byte
+                ld      (hl),high $4601
+                dec     hl
+                ld      (hl),low $4601
                 ld      hl,BUF
-                jp      fb_stmt_end
+                ret
 ; rd_blk -- RDBLK of HL bytes (the row's record size is 1) from the row's FCB into DE. Out HL = the bytes read;
 ; IX kept (RDBLK leaves it on the DPB).
 rd_blk:
-                ld      (DOS_DTAPTR),de
+                call    setdta_cache_body
                 push    ix
                 pop     de
                 push    ix
                 call    k47b2_body
                 pop     ix
                 ret
-; rd_chk -- a read that failed in RDBLK: the block closed, then its disk error. Flags and HL kept otherwise.
-rd_chk:
-                call    derr
-                ret     z
-msn_fail_x:
-                jp      msn_fail
-; bsv_len -- BSAVE's arguments: DE = the start, HL = the length; bin_len: HL := HL - DE + 1. Out: Cy = the end is
-; below the start, NZ = ,S (video memory).
-bsv_len:
-                ld      de,(BSV_ARG)
-                ld      hl,(BSV_ARG+2)
-bin_len:
-                ld      a,(BSV_FL)
-                and     2
-                sbc     hl,de               ; (Cy = 0 from the and)
-                inc     hl
-                bit     1,a
-                ret
-; rr_set -- the row's random record := A: the byte the next RDBLK reads first.
-rr_set:
-                ld      (ix+33),a
-                xor     a
-                ld      (ix+34),a
-                ld      (ix+35),a
-                ld      (ix+36),a
-                ret
-; ram_room -- the free RAM from the arrays' end (STREND) to the STACK, less 256 B for the caller's own calls: HL = its
-; size (0: none), DE = STREND. Not FRETOP: the stack lies between the arrays and the strings, so FRETOP - 64 would
-; reach over the live stack on a full machine. FORMAT's work area and BLOAD ,S's buffer.
-ram_room:
-                ld      hl,-256
-                add     hl,sp
-                ld      de,(STREND)
-                sbc     hl,de               ; the add's CF (always set: SP > 256) takes one byte more -- harmless
+; --- hk_kill: KILL's body, run in the disk ROM (disk/docs/hooks/H.KILL.md) ---
+; Main's ex_kill hands the cursor over and decodes the status; the body is here.
+;
+;   in   TEMP2 = the statement cursor, just past the KILL token
+;   out  A = the disposition, decoded by hkn_done; TEMP2 = the resume cursor;
+;        CF = 1 (claimed), which is what chan_gate tests
+;
+; No `ei`: measured on a real disk, KILL advances TIME the same with and without one; the verb
+; takes ~33 ms and BASIC enables interrupts itself.
+; Evidence: evidence/xslot_kill_ei.py@75c35e018.
+hk_kill:
+                ; MS-BASIC's statement hook on any BASIC: HL = the text past KILL. fb_fname parses the
+                ; name (may raise 13 / 56 / 62); hkn_done ends the statement.
+                call    fb_fname            ; DISK_FCB_NAME; HL = the text past the name
+                call    at_end              ; anything more: nothing is deleted, and BASIC meets the text itself
+                jp      nz, stmt_ret        ; (probes/basic/answers/killtext.bas)
+                call    hkn_closed          ; an open file, also one that a wildcard finds: 64, nothing is deleted
+                push    hl                  ; hkn_done's slot: the cursor
+                ; The delete is the kernel's FDEL, as the CF-3300's KILL (evidence/AE_basdup.out). The mount
+                ; first keeps a disk-offline KILL answering `Disk offline`: FDEL answers a failed mount as no match.
+                call    fat_mount
+                jr      c,hkn_io            ; mount / DSKIO error: main raises it
+                ld      de,DISK_FCB_NAME-1  ; the drive byte, then the name: all FDEL reads
+                call    fdel_body           ; every match: A = 0 deleted, $FF none, 2 an I/O error
+                inc     a                   ; -> 1 / 0 / 3
+                jr      hkn_fcb
+rsm_rd:
+                ld      (DIR_TAG), a
+                ld      a, (DSK_CURDRV)
+                ld      (DIR_TAG + 1), a    ; its drive
+                ld      hl, FAT_MBUF
+                call    read_sector
                 ret     nc
-                ld      hl,0
+; dtag_clr -- FAT_MBUF holds no disk sector any more (DIR_TAG := $FF). Keeps every register and flag.
+dtag_clr:
+                push    hl
+                ld      hl, DIR_TAG
+                ld      (hl), $FF
+                pop     hl
                 ret
-; bld_go -- BLOAD (disk/kernel-binio.asm): the header, then the bytes into RAM or VRAM; the text pushed. As the
-; CF-3300's Disk BASIC reads it (evidence/AE_loadregs.out): the 7-byte header, then ONE RDBLK of the whole length
-; straight to the start address; RDBLK reads its whole sectors in place. The header comes from the record the open
-; read ahead (the file's first 256 bytes). A first byte other than $FE closes the file and is Bad file mode (61),
-; as on the reference (evidence/AE_binio_ref.out). ,S goes to VRAM 256 bytes at a time through the record.
-bld_go:
-                ld      a,1
-                call    bin_open            ; IX = the row: the first 256 bytes in its record, the first held
-                call    din_held
-                ld      a,(hl)
-                cp      $FE
-                ld      a,61
-                jr      nz,msn_fail_x         ; the block closed, then the error
-                call    rnd_rec
-                inc     hl                  ; HL = the header's start word
-                call    bget_w              ; the start
-                push    de
-                call    bget_w
-                ld      (SAVEND),de
-                call    bget_w
-                ld      (SAVENT),de
-                ld      a,7
-                call    rr_set              ; the body: from byte 7
-                ld      hl,(SAVEND)
-                pop     de
-                call    bin_len             ; HL = the length, DE = the start
-                jp      nz,bld_vram
-                call    rd_blk
-                call    rd_chk
-                jp      bin_end
+; --- hk_name: NAME's body, run in the disk ROM (MSX2 TH hook; disk/docs/hooks/H.NAME.md) ---
+;
+;   in   TEMP2 = the statement cursor, just past the NAME token
+;   out  A = the disposition, decoded by hkn_done; CF = 1 (claimed)
+;
+; NAME's outcomes are KILL's three (0 not found, 1 done, 2 mount / I-O), decoded by hkn_done;
+; the missing `AS` is Syntax error.
+;
+; `AS` is read straight from the program text (RAM, always mapped), so no call-back.
+hk_name:
+                call    fb_fname            ; the old name; HL past it
+                call    hkn_closed          ; an open old file is 64, before `AS` and the new name are read
+                push    hl                  ; hkn_done's slot (the new name's start goes in at AS)
+                call    skip_as             ; `AS`, blanks before it skipped
+                jr      nz,hkn_noas
+                ex      (sp),hl             ; the new name's text starts here: into the slot
+                call    fat_mount
+                jr      c,hkn_io            ; no disk / bad BPB
+                call    ff_name             ; locate the old file
+                jp      c,hkn_nf
+                ; The rename is the kernel's FREN, as the CF-3300's NAME enters SFIRST and then FREN
+                ; (evidence/AE_basdup.out). Its FCB is the name's block, as there: the old name, and the new one 16
+                ; bytes on, in upper case as the entries are (evidence/diskbasic_cells_ref.out).
+                pop     hl                  ; the new name's text
+                ld      de,NAM_NEW
+                call    nm_swap
+                call    fb_fname            ; -> DISK_FCB_NAME (may raise); HL past it
+                push    hl                  ; hkn_done's slot
+                ld      de,NAM_NEW
+                call    nm_swap             ; the old name back, the new one at NAM_NEW
+                ld      hl,NAM_NEW+1
+                ld      d,h
+                ld      e,l
+                call    cpy_up11
+                ld      hl,DISK_FCB_NAME-1
+                ld      a,(NAM_NEW)         ; the new name's drive: none typed (0), or the old one's
+                or      a
+                jr      z,hkn_same
+                ld      c,(hl)
+                call    same_drv
+                ld      a,71                ; Rename across disk
+                jp      nz,hnd_raise
+hkn_same:
+                ex      de,hl               ; DE = the FCB
+                call    fren_wild           ; A 0 renamed; $FF Cy none, $FF NC the new name exists; 2 I/O
+                ld      b,a
+                sbc     a,a
+                ld      c,a                 ; C = $FF: Cy
+                inc     b
+                ld      a,b                 ; 1 renamed, 3 an I/O error, 0 $FF
+                jr      nz,hkn_fcb
+                ; A new name that already exists is 65 `File already exists` (CF-3300).
+                ; Evidence: evidence/t6enum_b8_zb.out.
+                inc     c
+                jr      nz,hkn_exists
+                                            ; A = 0: none renamed (a hidden file FREN skips): File not found
+hkn_fcb:                                    ; A = FDEL's / FREN's answer + 1
+                cp      3
+                jr      nz,hkn_done
+hkn_io:
+                ld      a,2                 ; mount / I-O -> the mapped disk code
+                jr      hkn_done
+; fmt_etxt -- what the dialogue says about DSKFMT's error A: HL = the text. A drive's error in Disk BASIC's words (hk_errp).
+; Clobbers AF, BC, DE. Evidence: evidence/diskphys_probe.py.
+fmt_etxt:
+                cp      12
+                ld      hl,fmt_t_parm
+                ret     z
+                ld      hl,fmt_t_mem
+                ret     nc                  ; 14
+                call    dc_fail             ; C = 68..70
+                ld      e,c
+                call    hk_errp             ; HL = the 0 in front of the text
+                inc     hl
+                ret
+; hkn_closed -- KILL's, NAME's and COPY's look at the file they start from, right behind its name: 64 when an open file has the name,
+; or matches it, in any mode. No disk is read for it, so it comes before 70 as well, as on the original machines. HL kept.
+; Evidence: evidence/openfile_probe.out.
+hkn_closed:
+                push    hl
+                call    hkk_open_check
+                pop     hl
+                ret     nc
+hkn_open:
+                ld      a,64                ; `File still open`
+                db      $01                 ; ld bc,nn: skips the next load (BC is dead to hk_err_exit)
+hkn_exists:
+                ld      a,65                ; `File already exists`
+                jr      hnd_raise           ; not through DISKOP_ERR: that cell holds a disk's own failure
 
 
 

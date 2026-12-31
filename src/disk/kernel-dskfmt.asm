@@ -15,84 +15,9 @@
 ; in the work area and written by one DSKIO call.
 ; CLEAN-ROOM: the WD2793 data sheet's Write Track bytes, the MSX2 TH DSKFMT contract, the
 ; measured BPBs; no reference ROM byte, and the reference's own boot code is not copied.
-FMT_BUF         equ     8                   ; work area: +0 the choice (0..3), +1..7 its row
+FMT_BUF         equ     8                   ; work area: +0 the choice (0..3), +7 DF_IFF
 FMT_SYS         equ     14 * 512            ; the largest system area (1 + 2 x 3 + 7)
 FMT_NEED        equ     FMT_BUF + FMT_SYS   ; exceeds the track image's 6782 B
-dskfmt_body:
-                dec     a
-                cp      4
-                ld      e, a
-                ld      a, 12
-                ccf
-                ret     c                   ; not a choice: bad parameter
-                push    hl
-                ld      hl, -FMT_NEED
-                add     hl, bc              ; Cy: BC >= FMT_NEED
-                pop     ix                  ; IX = the work area
-                ld      a, 14
-                ccf
-                ret     c                   ; not enough memory
-                ld      (ix+0), e
-                call    fmt_trks
-                ret     c
-                ; the system area: zeroed, the boot sector, both FATs' first bytes
-                call    fmt_buf
-                push    hl
-                ld      a, b                ; B = 0
-                ld      bc, FMT_SYS - 1
-                call    fill
-                pop     de
-                push    de                  ; DE = the sector (fmt_buf's HL = IX + FMT_BUF)
-                ld      hl, fmt_boot
-                ld      bc, FMT_BOOTLEN
-                ldir                        ; sector 0: the template
-                pop     hl
-                ld      a, (ix+0)
-                ld      c, a
-                add     a, '1'
-                ld      (ix+FMT_BUF+8), a   ; "MSX_0N", N = the choice (fmt_boot + 8)
-                ld      a, c
-                and     1
-                inc     a
-                ld      (ix+FMT_BUF+26), a  ; heads: 1, 2, 1, 2
-                ld      a, c
-                sub     2
-                jr      nc, fs_med
-                add     a, 6                ; the media's index: 4 $FC, 5 $FD, 0 $F8, 1 $F9
-fs_med:
-                push    hl
-                ld      de, 11
-                add     hl, de
-                call    fmd_idx             ; +11 .. +23, the format's BPB
-                pop     hl
-                inc     h
-                inc     h                   ; sector 1: FAT 1
-                ld      b, 2
-fs_fat:
-                ld      a, (ix+FMT_BUF+21)
-                ld      (hl), a             ; the media ID
-                inc     hl
-                ld      (hl), $FF
-                inc     hl
-                ld      (hl), $FF
-                dec     hl
-                dec     hl
-                ld      a, (ix+FMT_BUF+22)
-                add     a, a
-                add     a, h
-                ld      h, a                ; + the FAT's size: FAT 2
-                djnz    fs_fat
-                call    fmt_buf
-                ld      b, FMT_SYS / 512    ; 14 sectors on every choice, as the CF-3300 zeroes logical 0..13
-                                            ; (the largest system area) even where data starts at 9 or 12
-                                            ; (measured, all four choices)
-                                            ; Evidence: evidence/fmtfill_ref.out.
-                ld      c, (ix+FMT_BUF+21)  ; the media ID: DSKIO seats the sectors by it
-                xor     a
-                ld      d, a
-                ld      e, a                ; DE = 0
-                scf
-                jp      dskio               ; A = B = 0, Cy = 0 once written
 ; fmt_track -- Write Track, track D / side E, from the image with each ID field set
 ; first. Out Cy = 1, A = a DSKIO code (0 write protected, 2 not ready, 10 a fault).
 fmt_track:
@@ -140,6 +65,7 @@ ftk_wp:
                 scf
 ftk_done:
                 pop     de
+                ld      h, (ix+DF_IFF)
                 jp      fdc_io_done
 ftk_byte:
                 ld      a, (hl)
@@ -151,7 +77,7 @@ ftk_byte:
 fmt_head:
                 db      80, $4E, 12, $00, 3, $F6, 1, $FC, 50, $4E
 ; fmt_trks -- the drive D, and every track written. Cy, A: DSKIO's code. As the second disk ROM the kernel's cells are
-; back when it returns (g_sel, guest.asm).
+; back when it returns (g_sel, kernel-errtext.asm).
 fmt_trks:
                 ld      a, d
                 call    gate
@@ -181,7 +107,7 @@ fb_sec:
                 ld      d, b                ; B = 0: track 0
 ft_trk:
                 xor     a
-                ld      (FDC_IFF), a        ; as dio_set: 0 until fdc_di_save finds interrupts on
+                ld      (ix+DF_IFF), a      ; 0 until fdc_di_save finds interrupts on
                 ld      e, a                ; side 0
 ft_side:
                 call    fmt_track
@@ -207,26 +133,20 @@ ft_40:
 ; $8000: the CF-3300's BIOS FORMAT, measured from an MSX-DOS program, ran the same dialogue
 ; and wrote its track buffer at $8000-$98FF, returning A = 0, Cy = 0. Page 2 is RAM on every
 ; host that runs a program.
-; CLEAN-ROOM: our own marker cell (MSX2 TH ch.5 sec.7 SLTWRK), C-BIOS's published source, and RAM write addresses only.
+; CLEAN-ROOM: typed commands, the screen, and RAM write addresses only.
 hk_format_gate:
-                ld      d,$80
-                db      $01
-; fmt_dos -- $4025, MSX-DOS's FORMAT:
-; the work area is the TPA from $0100 (COMMAND.COM lives at its top).
-fmt_dos:
-                ld      d,$01
+                ld      hl,$8000
                 ld      bc,$1E00
-                ld      e,c
-; fmt_dlg -- the dialogue, from either: DE / BC = the work area.
+; fmt_dlg -- the dialogue. $4025, MSX-DOS's FORMAT, enters here too: in HL / BC = the work area and its size.
 ; Keys as both references (evidence/AE_fmtkeys.out, MSX-DOS and CALL FORMAT alike): the drive key is echoed, and
 ; one that is no drive's (either case) asks again on a new line; a choice 1..9 is echoed (other keys ignored); the
 ; key to start is not echoed. Each through key_fresh. The swap prompt comes before
-; the format when the drive holds the other diskette, A: as well as B:. Ctrl-C at any of the three: CR LF, "Aborted", and the return as after a format (A = 0, Cy =
-; 0) -- `A>` / `Ok` on the next line. The wording differs: "and strike a key when ready" is the ROM's own swap
+; the format when the drive holds the other diskette, A: as well as B:. Ctrl-C at any of the three: CR LF and "Aborted".
+; The wording differs: "and strike a key when ready" is the ROM's own swap
 ; prompt, the CF-3300 says "Strike a key when ready" (Joost's ruling, 2026-11-10).
-; Out: Cy / A as DSKFMT.
+; Out: A = 0, Cy = 0, always: an error of DSKFMT's is told on the screen (fmt_etxt), as on the references.
 fmt_dlg:
-                push    de
+                push    hl
                 push    bc
 fd_drive:
                 ld      a,(DRVCNT)          ; the drives of the whole machine, a letter each
@@ -237,6 +157,30 @@ fd_drive:
                 call    fmt_pr
                 ld      d,'A'
                 jr      fd_letter
+; wr1_at -- one record of 128 bytes at record HL by wrblk_body, which takes its record from +33..34 and its size from +14..15, 0 for
+; 128: all four are put back. Out: A = WRBLK's answer, Z: 0. IX = the FCB copy.
+wr1_at:
+                ld      c, (ix+14)
+                ld      b, (ix+15)
+                push    bc
+                ex      de, hl
+                call    get_rr
+                push    hl
+                ex      de, hl
+                call    set_rr
+                xor     a
+                ld      (ix+14), a
+                ld      (ix+15), a
+                push    ix
+                pop     de
+                ld      hl, 1
+                call    wrblk_body          ; A = 0 ok / 1 disk full / 2 I/O
+                pop     hl
+                call    set_rr
+                pop     hl
+                call    set_ex
+                or      a
+                ret
 fd_comma:
                 ld      e,','
                 call    conout_emit_e
@@ -247,7 +191,7 @@ fd_letter:
                 djnz    fd_comma
                 ld      hl,fmt_t_paren
                 call    fmt_ask
-                jr      z,fd_ab0            ; Ctrl-C
+                jp      z,fd_ab0            ; Ctrl-C
                 push    af
                 call    fmt_echo
                 pop     af
@@ -269,7 +213,7 @@ fd_drv:
 ; Evidence: evidence/AE_fmtbad.out (MSX-DOS), evidence/AE_fmtbadbas.out (CALL FORMAT).
 fd_choice:
                 call    fmt_key
-                jr      z,fd_ab1
+                jp      z,fd_ab1
                 cp      '1'
                 jr      c,fd_choice
                 cp      '9'+1
@@ -279,7 +223,7 @@ fd_one:
                 call    c,fmt_echo
                 ld      hl,dsl_text_2 + 1   ; CR LF, "and strike a key when ready"
                 call    fmt_ask             ; not echoed
-                jr      z,fd_ab2
+                jp      z,fd_ab2
                 pop     bc                  ; B = the choice
                 pop     af                  ; A = the drive
                 push    bc
@@ -295,10 +239,12 @@ fd_one:
                 call    dbt_clr
                 ld      ix,$401C            ; DSKFMT of the disk ROM the drive belongs to
                 call    far_call
-                ret     c
                 ld      hl,fmt_t_done
+                call    c,fmt_etxt
+                call    fmt_pr
+                ld      hl,dsl_text_nl
 ; fmt_pr -- print the 0-terminated string at HL (conout_emit_e: the BIOS paged in by
-; itself, so from BASIC and from MSX-DOS alike). Out: CF = 0.
+; itself, so from BASIC and from MSX-DOS alike). Out: A = 0, CF = 0.
 fmt_pr:
                 ld      a,(hl)
                 or      a
@@ -307,96 +253,10 @@ fmt_pr:
                 call    conout_emit_e       ; keeps HL itself
                 inc     hl
                 jr      fmt_pr
-fd_ab2:         pop     af
-fd_ab1:         pop     af
-fd_ab0:         pop     bc
-                pop     de
-                ld      hl,fmt_t_abort      ; A = 0, Cy = 0 (fmt_pr's end)
-                jr      fmt_pr
-; key_fresh -- the key of FORMAT's questions and of the swap prompt -> A, no echo: a key the console already holds
-; (MSX-DOS: any output takes a waiting key into the hold), else the keyboard buffer is emptied (KILBUF) and the next
-; key typed is it, as on both references: an earlier key does not say "the diskette is in".
-; Keeps BC, DE, HL. Evidence: evidence/phydrv.out, evidence/AE_fmtkeys.out.
-key_fresh:
-                call    hold_get
-                ret     z
-                call    bios_in
-                call    $0156               ; KILBUF
-; innoe_hold (below) jumps in here.
-dirio_chget:
-                call    $009F               ; CHGET: A := char (no echo, DIRIO contract)
-; the shared exit of the console bodies: page the BIOS back out, keep A.
-dirioin_done:
-                push    af                  ; stash result across mainrom_out (clobbers A)
-; pg0_mainrom_out - restore page 0 from PG_SV_A8 (the RAM slot's own secondary is never
-; touched, so its page-0 subslot is intact). Clobbers A.
-; Evidence: evidence/hole477_probe.py.
-                ld      a, (PG_SV_A8)
-                out     ($A8), a
-                ei
-                pop     af
-                jp      dbf_out             ; bios_in's order
 fmt_t_drive:    db      "Drive name? (",0
-fmt_t_paren:    db      ") ",0
-fmt_t_done:     db      "Format complete",13,10,0
-fmt_t_abort:    db      13,10,"Aborted",0
-    IF (BDOS_WRBYTES + 4 - BDOS_WRCLUS - 11) or (BDOS_WRFIRST - BDOS_WRCLUS - 2) or (BDOS_WRSECIDX - BDOS_WRCLUS - 4) or (BDOS_WRBUFLEN - BDOS_WRCLUS - 5)
-                db      WR_RESET_NEEDS_WRCLUS_TO_WRBYTES_CONTIGUOUS
-    ENDIF
-; --- BUFIN's control keys under MSX-DOS, as the CF-3300 ------------------
-; Measured on the CF-3300, one key between `AB` and `CD`: Ctrl-C echoes ^C and the program is
-; abandoned (a warm boot here: see cc_break); Ctrl-P / Ctrl-N set / clear the printer echo
-; ($F23B 1 / 0) and are not stored; Ctrl-U and ESC erase the line; Ctrl-R is dropped; Ctrl-X
-; is dropped with the key after it (`ABD`; ^X^X CD -> `ABCD`); Ctrl-E, Ctrl-S (and the rest)
-; are stored and echo as ^E.
-; CLEAN-ROOM: the published BUFIN contract (map.grauw.nl, MSX2 TH §BDOS: DE = the buffer, +0 max,
-; +1 count) and black-box readings -- typed keys in; the buffer, the screen and the printer out,
-; plus the work-area cell $F23B. No stock routine read or decoded.
-; cinl_ctl -- in: A = a key below $20, not CR / BS (conin_line_body jumps here). Out: back into
-; conin_line_body -- cinl_store (A = the key) or cinl_getchar -- or to the Ctrl-C handler.
-; DISKVE's high byte tells MSX-DOS from BASIC, as bdos_dskio's (0 under BASIC).
-; Evidence: disk/docs/bdos/BUFIN.md.
-; cc_chk -- INNOE ($08) and CONIN ($01) take a Ctrl-C as BUFIN does, on the CF-3300 under MSX-DOS and through
-; $F37D from BASIC alike: `^C` and the warm boot, or BASIC's prompt without an echo (cinl_ctl's two arms below).
-; Any other key goes back to the caller. DIRIN ($07) returns a Ctrl-C as a key.
-; Evidence: evidence/AE_dosctlc_fns.out, evidence/AE_basctlc_fns.out.
-cc_chk:
-                cp      $03
-                ret     nz
-cinl_ctl:
-                cp      $03
-                jr      nz, cc_dos
-                ld      a, (DISKVE + 1)
-                or      a
-                ld      a, $03              ; (C is BUFIN's maximum: kept)
-                jp      z, cc_basic
-                jp      cc_break
-                ; Under Disk BASIC the CF-3300's $F37D BUFIN takes the same keys; ^C leaves the
-                ; program to BASIC's prompt (`Ok`, no `^C` echo) through READYR, the main ROM's
-                ; published warm start at $409B: cc_basic. cc_break's warm boot ($0000) is MSX-DOS's.
-                ; Evidence: evidence/f37dbufin_probe.py.
-cc_dos:
-                cp      $0A
-                jr      z, cc_lf
-                cp      $10
-                jr      z, cc_prn
-                cp      $0E
-                jr      z, cc_prn
-                cp      $15
-                jp      z, ed_esc           ; ^U / ESC: start over (disk/runtime.asm)
-                cp      $1B
-                jp      z, ed_esc
-                jp      ed_typed            ; ^E, ^S, ...: stored (cinl_echo shows ^E)
-; ^J: a new screen line (CR LF), nothing stored, the template position unchanged, as all four references
-; (evidence/AE_buftmpl.out, rows ctlj*).
-cc_lf:          call    ed_msg
-                db      13, 10, 0
-ed_key_x:
-                jp      ed_key
-cc_prn:         sub     $0E                 ; ^N 0, ^P 2 (no borrow: CF = 0)
-                rra                         ; ^N 0, ^P 1 -- the CF-3300's values
-                ld      (PRN_ECHO), a
-                jr      ed_key_x
+fmt_t_done:     db      "Format complete",0
+fmt_t_parm:     db      "Bad parameter",0
+fmt_t_mem:      db      "No enough memory",0    ; (the references' own words)
 ; --- the subslots are the host's, not "RAM 0, disk ROM 1" ---------------------
 ; On C-BIOS MSX2 the RAM is subslot 2 (3-0 is the sub ROM); on MSX2+ the disk ROM sits in 3-3
 ; (3-1 is the music ROM). These patch the installed RAM copies of the page-1 switches with the
@@ -417,68 +277,20 @@ conout_dirio_out:
                 pop     af
                 ld      a, e
                 ret
-; mnt_keep -- fat_mount's first act, the CF-3300's "unchanged" mount. The drive select comes
-; first (DK_FCB_DRV -> dsel_bdos: the swap prompt, which invalidates the image). Then, when
-; IMG_ST bit 0 says the image is loaded and valid (every change of DSK_CURDRV after INIT is a
-; swap prompt that flushes and clears it first; drive B's too) and the last sector command is
-; under 2 s old (dsk_aged, DSKCHG's own rule), no read: the geometry cells come from the
-; current drive's DPB (dpb_geo) and Cy = 0. The CF-3300's mount within the window reads
-; nothing; past it, the media sector, then the whole image. Otherwise the image is invalidated
-; (IMG_ST bit 0 := 0) and Cy = 1: fat_mount's full mount, which sets bit 0 again only when it
-; succeeds. A skipped mount issues no sector command, so DSK_STAMP -- and the window -- does
-; not move.
-; The invalidation clears bit 0 only: a dirty image (bit 7) survives into the full mount, which
-; reads the media sector and the geometry and then keeps the image (img_load). The CF-3300's
-; DSKF 10 s after PRINT# read the media sector only, and its CLOSE then wrote the image it had
-; kept; a reload over the dirty image would lose the allocations.
-;   out  Cy = 0 kept (cells refilled; A trashed), Cy = 1 mount in full. Trashes AF, BC, DE, HL.
-mnt_keep:
-                call    dsel_img
-                jr      nc, mk_full
-                call    drv_aged
-                jr      nc, dpb_geo         ; within the window (dsk_aged: 60 interrupts): kept
-mk_full:
-                ld      hl, IMG_ST          ; bit 0 only: a dirty image (bit 7) is
-                res     0, (hl)             ; kept across the full mount (the CF-3300 reads the media
-                scf                         ; sector and keeps it); img_load skips its read then
-                ret
-; dpb_geo -- the geometry cells from the current drive's DPB (dpb_fill's encoding, which a full
-; mount wrote from the same cells): FATSTART +8, NUMFATS +10, FIRSTDATA +12,
-; TOTCLUS = +14 + 1, SECPERFAT +16 (a byte: img_load refuses more than 3), FIRSTROOT +17. The
-; cells are per-call and INIT's stack runs above them, so they are refilled, not trusted.
-; Out: Cy = 0. Trashes AF, BC, DE, HL.
-dpb_geo:
-                call    dpb_ptr             ; HL = DPB +0 (DSK_CURDRV's: A's or B's)
-                ld      de, 8
-                add     hl, de              ; +8 (sectors per cluster stays in the DPB's +6: spc_a)
-                ld      de, FAT_FATSTART
-                call    ldi2                ; FATSTART; HL = +10
-                ld      a, (hl)             ; NUMFATS, stored after FIRSTDATA: DE ends on it
-                inc     hl
-                inc     hl                  ; +12
-                ld      de, FAT_FIRSTDATA
-                call    ldi2                ; FIRSTDATA; HL = +14
-                ld      (de), a             ; FAT_NUMFATS
-    IF FAT_NUMFATS - FAT_FIRSTDATA - 2
-                db      DPB_GEO_NUMFATS_MUST_FOLLOW_FIRSTDATA
-    ENDIF
+; dpb_w -- DE := the word at offset E of the selected drive's DPB: the disk's layout, which a mount fills in there (dpb_mnt).
+; BC and HL are kept. Out: Cy = 0. Trashes A.
+dpb_w:
+                push    hl
+                push    de
+                call    dpb_ptr
+                pop     de
+                ld      d, 0
+                add     hl, de
                 ld      e, (hl)
                 inc     hl
                 ld      d, (hl)
-                inc     hl                  ; +16
-                inc     de                  ; clusters + 1 -> + 2
-                ld      (FAT_TOTCLUS), de
-                ld      e, (hl)
-                ld      d, 0
-                ld      (FAT_SECPERFAT), de
-                inc     hl                  ; +17
-                ld      de, FAT_FIRSTROOT
-; ldi2 -- two LDIs (Cy kept).
-ldi2:
-                ldi
-                ldi                         ; FIRSTROOT
-                ret                         ; Cy = 0: the `add hl, de` above (a page-3 DPB does not wrap);
-                                            ; no `inc` / `ld` / `ldi` after it touches Cy
+                pop     hl
+                ret
 ; img_flush -- the FAT write-back, as the CF-3300. When the image is dirty (IMG_ST bit 7): for
 ; each FAT copy k < NUMFATS, its SECPERFAT sectors written from the image to FATSTART +
 ; k * SECPERFAT, then bit 7 cleared. Read back only with VERIFY on, and then by DSKIO itself, a sector
@@ -494,60 +306,57 @@ ldi2:
 ;   out: Cy = 0 clean / written, Cy = 1 failed. Trashes AF, BC, DE, HL.
 img_flush:
                 call    dbuf_flush          ; the held WRSEQ sector first (DSKRST and the drive
+                call    c, dbuf_drop        ; (failed: the disk may be another one from here on)
                 ld      hl, IMG_ST          ; swap reach here; the read-back below goes into SECTOR_BUF)
                 ld      a, (hl)
                 res     7, (hl)             ; clean before the write
                 add     a, a                ; Cy = bit 7, dirty
                 ret     nc                  ; clean: nothing to write (Cy = 0)
-                ld      a, (FAT_SECPERFAT)
-                ld      b, a                ; B = sectors per copy (1..3: img_load's refusal)
+                ld      e, DPB_FATSIZ
+                call    dpb_w
+                ld      b, e                ; B = sectors per copy (1..3: img_load's refusal)
                 inc     hl                  ; FAT_IMG, the whole image
                 ld      de, 0               ; from the FAT's first sector
                 ; falls into img_wr: Cy = 0 written (its `or a`), Cy = 1 failed
 ; img_wr -- B image sectors from HL to FAT sector DE (0-based within a copy) of every FAT
-; copy, one sector command each (fatprim_write_sector). Used by img_flush (the whole image) and drive B's
-; write-through (fwe_b: an entry's one or two sectors).
+; copy, one DSKIO call each: single sectors come too late for the next one on the track and cost a turn of the disk each. Used
+; by img_flush (the whole image) and drive B's write-through (fwe_b: an entry's one or two sectors).
 ;   out: Cy = 0 done; Cy = 1 a transfer failed (A = the code, dc_result). Trashes AF, BC, DE, HL.
 img_wr:
-                push    af                  ; (iw_fail's frame)
                 push    hl
-                ld      hl, (FAT_FATSTART)
+                ex      de, hl
+                ld      e, DPB_FATCNT
+                call    dpb_w
+                ld      c, e                ; C = copies to write
+                ld      e, DPB_FIRFAT
+                call    dpb_w
                 add     hl, de
                 ex      de, hl              ; DE = copy 0's first sector
                 pop     hl
-                ld      a, (FAT_NUMFATS)
-                ld      c, a                ; C = copies to write
 iw_copy:
                 push    bc
                 push    de
-                push    hl                  ; [AF] [BC] [DE] [HL]: this copy's start
-iw_w:
-                push    bc
-                push    de
                 push    hl
-                call    fatprim_write_sector    ; HL -> sector DE
+                ld      c, 0                ; no media ID: the one in the drive's DPB
+                xor     a
+                scf                         ; write
+                call    dskio_calslt        ; B sectors from HL to sector DE
                 pop     hl
                 pop     de
                 pop     bc
-                jp      c, iw_fail
-                inc     h
-                inc     h                   ; the next image sector
-                inc     de
-                djnz    iw_w
-                pop     hl
-                pop     de
-                pop     bc
+                ret     c
                 push    hl
-                ld      hl, (FAT_SECPERFAT)
+                ex      de, hl
+                ld      e, DPB_FATSIZ
+                call    dpb_w
+                ld      d, 0                ; a byte
                 add     hl, de
                 ex      de, hl              ; DE = the same sector of the next copy
                 pop     hl
                 dec     c
                 jr      nz, iw_copy
-                pop     af
-                or      a                   ; Cy = 0
-                ret
-; mnt_if -- the mount test wrblk_fcbstate and k47b2_at both make. Drive A: mount when its image is not valid
+                ret                         ; Cy = 0, the `add`'s
+; mnt_if -- the mount test of FCLOSE, SEQWRITE, WRBLK and k47b2_at. Drive A: mount when its image is not valid
 ; (IMG_ST bit 0) -- so a swap, FORMAT, WRABS, DSKO$, an outside write or a failed transfer between two RDBLK /
 ; WRBLK calls costs a mount (which then loads in full) instead of a write-back from a FAT image that is not the
 ; disk's; a failed mount clears the bit too. Drive B: mount only after a failed mount (DIR_LAST = $FF): the
@@ -584,44 +393,93 @@ dbuf_chk:
                 ret     nz
                 push    hl
                 ld      a, (DBUF_HELD)
-                dec     a
-                jr      nz, dck_go          ; nothing held
+                or      a
+                jr      z, dck_go           ; nothing held
                 ld      hl, (DBUF_TAG)
-                sbc     hl, de              ; (Cy = 0: the `cp` found it equal; `dec` keeps it)
-                jr      nz, dck_flush       ; another sector
+                sbc     hl, de
+                jp      nz, dck_wr          ; another sector: written first
                 pop     hl
                 pop     af                  ; read_sector_nh's return: the buffer holds it already
                 xor     a                   ; A = 0, Cy = 0: DSKIO's success
                 ret
-dck_flush:
-                pop     hl                  ; dbuf_flush keeps HL / DE: the same exit
-; dbuf_flush -- write the held sector, if any (DBUF_HELD := 0 first; a failed write is dropped -- the call that
-; needed the buffer goes on, as after Ignore). Keeps DE, HL; clobbers AF, BC.
+; dbuf_flush -- write the held sector, if any. Cy = it failed: DBUF_HELD is 2 then, the buffer still holds the sector but nothing is owed, so a
+; program that tries again (RESUME) finds its earlier records there, as on the references. Otherwise DBUF_HELD := 0. Keeps DE, HL; clobbers AF, BC.
+; Evidence: evidence/diskout_probe.out.
 dbuf_flush:
                 push    hl
                 push    de
                 push    bc                  ; WRBLK's loop keeps its chunk in BC across it
-                ld      a, (DBUF_HELD)
-                dec     a
-                jr      nz, dbf_out
+                ld      hl, DBUF_HELD
+                dec     (hl)
+                jr      nz, dbf_none
+                ld      (hl), 2             ; before the write, which may not come back (DISKVE)
                 ld      de, (DBUF_TAG)
-                call    dbuf_drop           ; DBUF_HELD := 0 (HL kept; reloaded below)
                 ld      hl, FAT_DBUF
                 call    write_sector
+                jr      c, dbf_out
+dbf_none:
+                call    dbuf_drop
 dbf_out:
                 pop     bc
                 pop     de
 dck_go:
                 pop     hl
                 ret
-; dskio_bump: FDC_DEST := HL; FDC_LSEC += 1; FDC_CNT -= 1, the per-sector advance for both
-; directions. Both read arms must store the destination: the page-1 arm's FDC_DEST is
-; SECTOR_BUF until this puts the real one back.
-dskio_bump:
-                ld      (FDC_DEST), hl
-                ld      hl, (FDC_LSEC)
+; --- hk_errp: the disk error texts 60..71, on any BASIC (oracle: evidence/AE_errtexts_vg.out) ---
+; Contract and texts: disk/docs/hooks/H.ERRP.md. The text goes into the end of BASIC's line buffer, where the
+; originals have it, and BASIC prints it: E = 1, HL at the 0 in front of it (BASIC skips E strings first).
+; The prefix is chosen by range, the suffix is the (code - 60)-th 0-terminated string of dke_txt.
+; Evidence: disk/docs/hooks/H.ERRP.md.
+hk_errp:
+                ld      a, e
+                sub     60
+                cp      12
+                ret     nc                  ; not 60..71: BASIC prints its own
+                inc     a
+                ld      b, a                ; 1..12
+                ld      de, BUF + $A6
+                xor     a
+                ld      (de), a
+                inc     de
+                ld      a, b
+                ld      hl, dke_bad
+                cp      5
+                jr      c, hke_pre          ; 60..63 "Bad "
+                ld      hl, dke_file
+                cp      7
+                jr      c, hke_pre          ; 64..65 "File "
+                ld      hl, dke_disk
+                and     3
+                jr      z, hke_txt          ; 67 / 71: the text alone
+hke_pre:
+                call    hke_cp              ; the prefix (66 / 68..70: "Disk ")
+hke_txt:
+                ld      hl, dke_txt
+                jr      hke_skip
+; boot_call0 -- step 5: enters the boot sector's code at $C01E with Cy = 0 ("custom boot"); boot_callc with the
+; caller's Cy. Under the DOS_TRY mark, so a boot loader that falls back to $4022 asks the date as the references do.
+; It is jumped to: its return goes to our caller, as the stack's place asks (init.asm), which calls boot_back when no
+; system was loaded: the mark cleared, the BIOS back in page 0.
+; Evidence: evidence/diskcorpus_rerun2.out.
+boot_call0:
+                xor     a               ; A = 0, Cy = 0 -> step-5 "custom boot" call
+boot_callc:
+                ld      hl, DOS_TRY
+                ld      (BASENT_REQ), hl
+                ld      de, $F368       ; DE / HL as the CF-3300 hands them
+                ld      hl, $F323       ; to the boot code at both steps
+                jp      BOOT_ENTRY
+hke_skp1:
+                ld      a, (hl)
                 inc     hl
-                ld      (FDC_LSEC), hl
-                ld      hl, FDC_CNT
-                dec     (hl)
+                or      a
+                jr      nz, hke_skp1
+hke_skip:
+                djnz    hke_skp1            ; past B - 1 strings: HL = the code's suffix
+hke_last:
+                call    hke_cp              ; the suffix; A = 0
+                ld      (de), a
+                ld      hl, BUF + $A6
+                ld      e, 1                ; E = 0 hangs MS-BASIC
+                ; Evidence: evidence/AE_errphl.out, evidence/AE_errpe_ref.out, evidence/AE_openkill_ref.out.
                 ret

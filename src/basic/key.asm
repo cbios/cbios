@@ -62,8 +62,7 @@ key_char:
                 dec     e
                 ld      a,(hl)
                 inc     hl
-                or      a
-                jp      z,err_illegal
+                call    err_ill_0
 key_put:
                 ld      (bc),a
                 inc     bc

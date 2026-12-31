@@ -6,10 +6,10 @@
 ; CLEAN-ROOM: original code. The order of the steps and the cells they leave were observed from outside, by the writes to the
 ; program and the work area on the VG-8020 and the NMS 8250 (evidence/linestore_probe.out). No disassembly.
 
-; --- store_line: BC = the number, the text crunched in TOKBUF, DE behind its three zeros. The line of that number goes first;
+; --- store_line: BC = the number, the text crunched in TOKBUF, DE on the last of its three zeros. The line of that number goes first;
 ; then, unless the text is empty, room is made and the new one written. An empty text for a line that is not there is ERR 8.
 ; Without room the old line is gone and the new one not there, as on the references.
-; Evidence: evidence/storeedge_probe.py.
+; Evidence: evidence/storeedge_probe.py@75c35e018.
 store_line:
                 ld      (DOT),bc
                 push    de                  ; [behind the text]
@@ -36,7 +36,6 @@ sl_there:
                 pop     bc
                 pop     af
                 jr      z,prg_changed
-                dec     de
                 dec     de                  ; one zero ends the line
                 push    hl                  ; [the place]
                 push    bc                  ; [the number]
@@ -54,7 +53,7 @@ sl_there:
                 add     hl,de
                 ld      de,(STKTOP)
                 rst     $20
-                jr      nc,sl_full
+                jp      nc,sl_full
                 pop     de
                 ld      (VARTAB),de
                 pop     hl
@@ -93,13 +92,9 @@ prg_changed:
                 call    H_FINI
                 pop     hl
                 call    relink_from
-                call    hrunc
-                call    run_reset
+                call    runc_reset
                 ld      hl,(TXTTAB)
                 jp      H_FINE
-sl_full:                                    ; (the links are right again before the error)
-                call    relink
-                jp      out_of_memory
 
 ; prg_cut: the text from DE to the program's end moves down to HL. Keeps HL.
 prg_cut:

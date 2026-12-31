@@ -45,7 +45,7 @@
                 ; $4025 is the published FORMAT entry: MSX-DOS's `format` hands the whole dialogue to
                 ; it (observed trace).
                 ; Evidence: disk/docs/fixed/4025.md.
-k_4025:         jp      fmt_dos         ; $4025: FORMAT (kernel.asm)
+k_4025:         jp      fmt_dlg         ; $4025: FORMAT (kernel.asm)
 ; $4029: the motors of every interface off (disk/runtime.asm). Evidence: disk/docs/fixed/4029.md.
                 ds      $4029 - $, $00
                 jp      mtoff_all
@@ -108,8 +108,8 @@ init_p2:
                 ; SDATE moves it; GDATE and every file stamp read it. Not set on a BASENT restart: the
                 ; date set in DOS must reach BASIC, as on the CF-3300.
                 ld      hl, 1461
-                ld      (DATE_DAYS), hl
-                xor     a                   ; MSX-DOS not booted (the CF-3300's
+                call    sd_store            ; (and A = 0)
+                                            ; MSX-DOS not booted (the CF-3300's
                 ld      (DOS_F346), a       ; 0) -- at power-on only: A>BASIC keeps 255
                 ; fall into the DOS-boot bridge (TH ch.3); it returns to the H.RUNC caller (the host's
                 ; cold start), falling through to BASIC for a non-system disk.
@@ -125,24 +125,17 @@ CHPUT           equ     $00A2   ; MSX BIOS: emit the character in A (MSX2 TH)
 BOOT_LOAD       equ     $C000   ; standard boot-sector load address (MSX2 TH ch.3)
 BOOT_ENTRY      equ     $C01E   ; custom-boot-program entry (BOOT_LOAD + $1E)
 ; page-0 RAM-swap scratch (transient, used only during INIT's boot bridge).
-BOOT_SV_A8      equ     $F2F9   ; saved $A8 primary-slot config (1 B)
-BOOT_SV_SEC     equ     $F2FA   ; saved slot secondary ($FFFF) live value (1 B)
+
 ; BDOS $27 (Random Block Read) scratch, transient within one RDBLK call, in free page-3 RAM. Only the
 ; DOS-boot path (on a real-BIOS host) calls $27, so this never collides with the zerobas-BASIC host
 ; buffers (which use the standard DSKIO path, not bdos_entry). (disk/PROVENANCE.md §BDOS interface)
-; The RDBLK block is per call, so the sequential writer's block (BDOS_WR* / FWR_* + BDOS_DIRSEC /
-; DIROFF, disk/equates.inc) overlays it: no call holds a writer cell and a reader cell live at once.
-; DIRSEC lies over DONE, neither over RECSIZE / CNT / BUFPOS: OPEN FOR INPUT keeps the entry
-; across din_fill, which writes those three (disk/disk.asm asserts).
-; Evidence: evidence/copyslow_s6e_overlay.md.
-RDBLK_RECSIZE   equ     $F2CD   ; record size from FCB+14 (word)
-RDBLK_CNT       equ     $F2CF   ; bytes left in the current record (word)
-RDBLK_BUFPOS    equ     $F2D4   ; byte offset into SECTOR_BUF (word, 0..512)
-RDBLK_REQ       equ     $F2E8   ; records requested (HL on entry) (word); WRBLK_REQ, the writes', is the same cell
-RDBLK_DONE      equ     $F2D8   ; records delivered so far (word; = HL on return)
-RDBLK_DST       equ     $F2E2   ; the running transfer address (word); BDOS_DTA, the writes', is the same cell
+; The block read's cells are the block write's (disk/equates.inc): both are per call, and no call does both.
+RDBLK_DONE      equ     WRBLK_CNT       ; records delivered so far (word; = HL on return)
+RDBLK_CNT       equ     WRBLK_PREVCLUS  ; bytes left in the current record (word)
+RDBLK_BUFPOS    equ     WRBLK_KEEPCNT   ; byte offset into SECTOR_BUF (word, 0..512); WRRND's too
+RDBLK_REQ       equ     WRBLK_REQ       ; records requested (HL on entry) (word)
+RDBLK_DST       equ     BDOS_DTA        ; the running transfer address (word)
 ; page-1 transfer bounce scratch (a3 §8.35)
-P1_DEST         equ     $F2F1   ; the sector's own buffer while dskio moves it (dskio_route); dta_put's byte (2 B)
 ; XFER: where the transfer block (xb_blk, disk/kernel-dirsearch.asm) runs for a buffer in pages 0-1: the start of
 ; the 512 bytes both references rewrite per call with their own transfer code. Evidence: evidence/AE_pagecase_ram.out.
 XFER            equ     $F0A0   ; $F0A0..$F118, the transfer block's copy (xb_inst), per call: in the per-call transfer area
@@ -151,20 +144,6 @@ XFER            equ     $F0A0   ; $F0A0..$F118, the transfer block's copy (xb_in
 P1_BLIT         equ     $F1D9   ; the page-1 mover and the page switches (48 B), resident in the fixed area where both references
                                 ; keep the routine that moves a partial sector's bytes (all pages RAM, PC $F1DD),
                                 ; installed at INIT. Evidence: evidence/AE_pagecase_bytes.out.
-; Inter-slot helper scratch (M8/§8.67 CONOUT + A-2/§8.70 int_h): transient page-3 RAM, dead during the
-; DOS phase (SP is in page 2/3), written+read within one DI'd call. PG_SV_A8 is shared by both page-0
-; main-ROM calls.
-CONOUT_CHAR     equ     $F771                                        ; CONOUT: saved char (1 B)
-PG_SV_A8        equ     CONOUT_CHAR + 1                              ; shared: saved $A8 config (1 B)
-; The $0038 handler (int_h_hiram_tmpl) saves the caller's SP here and runs on its own stack: a program may
-; keep its stack in page 0 or 1, which the handler's page switches unmap. The cell keeps its old place after
-; PG_SV_A8; the 48 bytes below it are unused.
-INT_SP_SAVE     equ     PG_SV_A8 + 1 + 48                           ; caller SP during the handler (word)
-; conin_line_body scratch (tier2-conin-spec.md v3), right after INT_SP_SAVE; dead during the DOS phase
-; like the other inter-slot scratch. CONIN_BUF keeps the caller's DE (the buffer base: the template, and where the
-; line goes at Enter); ED_TLEN the template's length (BS stops at its start). The rest of the state is in registers.
-CONIN_BUF       equ     INT_SP_SAVE + 2                             ; CONIN: buffer base (word)
-ED_TLEN         equ     CONIN_BUF + 2                               ; BUFIN: the template's length (1 B)
 ; The maskable-interrupt handler must live in always-mapped memory (tier2-a3-spec.md): $0038 fires
 ; after COMMAND.COM reclaims page 1 as RAM (wa_seg_ram), so a page-1 handler would be unmapped exactly
 ; when needed and the boot would storm ($0038->$FF rst-loop). We install int_h_hiram_tmpl into page-3
@@ -177,6 +156,7 @@ INT_H_HIRAM     equ     $DDAE
 ; and RAM (docs/ram-atlas.md, writer and moment only), and no machine writes $DCB5..$DD61 below it.
 ; KEYINT, H.KEYI and H.TIMI (the disk ROM through RST 30) run on it.
 INT_STK_TOP     equ     INT_H_HIRAM
+NO_RAM          equ     $40     ; NOT-A-CELL: RAMAD0 or RAMAD1 when no slot has RAM in that page
 SLTTBL          equ     $FCC5   ; SLTTBL base: per-primary mirror of the secondary-slot regs
 
 ; --- MSX-DOS-1 "get work area" return ($4030; a3 §8.13) ---------------------
@@ -214,7 +194,13 @@ W50A9_RET_HL    equ     $F359   ; HL on return: disk work-area pointer (DRVTBL+$
 ; $4030 work-area pointer, GETWRK_AREA above) governs placement (§8.24).
 ; Evidence: evidence/AE_drvtbl.out.
 DOS_RESV_TOP    equ     $DF93   ; top-of-reserved-RAM advertised in DRVTBL+1 (not the lever)
+CTRL_TOP        equ     DOS_RESV_TOP + $600     ; NOT-A-CELL: the same with CTRL held at power-on, one drive: below the FAT image's cell
+    IF CTRL_TOP > IMG_ST
+                db      CTRL_TOP_OVERLAPS_THE_FAT_IMAGE
+    ENDIF
 boot_disk:                              ; (BASENT is tested in init_p2)
+                call    cart_basic
+                ret     nz              ; a cartridge starts, not the disk
 boot_disk_go:
                 call    boot_rd         ; drive A's sector 0 -> $C000, its signature
                 jp      c, bd_ask_date  ; no disk / read error -> the date, then BASIC
@@ -255,61 +241,27 @@ boot_sig_ok:
                 ld      sp, (BOOT_SP)
                 jp      bd_step7        ; the date, then H.RUNC's caller -> BASIC
 
-; set_ramad -- RAMAD0-3 ($F341-4) := the host's RAM-slot id. Why a disk ROM fills them:
-; disk/docs/overview/boot-and-init.md, "INIT" (black-box oracle, §8.8/§8.16).
-;
-; RAMAD is filled on every host; software that finds RAM through these cells (MemMan's installer)
-; reads it. C-BIOS does boot DOS on the *_BASIC_DISK
-; machine (tier2-cbios-dosboot-autoexec-f340.md).
-;
-; The value is the RAM slot id in standard F000SSPP form, derived from page 3 (always RAM: the stack
-; lives there) the same host-adaptive way page0_ram_in derives its swap slot -- primary from $A8 bits
-; 7-6 and, if that primary is expanded (EXPTBL bit 7), the subslot from $FFFF. All four pages share
-; this slot on the single-RAM-slot machines we target (CF-3300: slot 3-0 = $83, matching the stock's
-; RAMAD0).
+; set_ramad -- the cells other programs and MSX-DOS read of the disk system: RAMAD0-3 ($F341-4), the slot of the RAM in each page as
+; F000SSPP (disk/docs/overview/boot-and-init.md, "INIT"), the drive table, $F37D's stub. On every host: the BIOS leaves them alone.
 ; Sources: MSX2 TH work area (RAMAD0-3, EXPTBL) + MSX2 TH ch.2 slot handling. No
 ; disk-ROM/MSX-DOS code is read; the disk-ROM-INIT responsibility + the read are
-; black-box oracle observations (§8.8/§8.16).
+; black-box oracle observations.
 set_ramad:
-                ; --- clear the disk work-area flag $F340 (§8.33) -------------------
-                ; MSXDOS.SYS init reads $F340 right after $4030 (observed read at PC $0246, followed
-                ; by a call to $0317 taken only when the value is zero): $00 = normal (cold) init
-                ; path; non-zero => COMMAND.COM warm-starts, skipping its banner, the date prompt and
-                ; AUTOEXEC.BAT (tier2-cbios-dosboot-autoexec-f340.md). This runs before the RAMAD $FF
-                ; gate below, which returns early on C-BIOS (RAMAD0 = $C9), so the clear is
-                ; unconditional. Clearing the seed at disk-ROM cold-init is always correct: set_ramad
-                ; never runs on a warm COMMAND.COM re-entry. Own work-area init; black-box (§8.33).
-                ; --- seed the DOS cold-boot cells the kernel reads directly ----------
-                ; Also unconditional, for the same reason. DRVCNT ($F347, logical-drive count -> LOGIN
-                ; $18 online-drive bitmap via login_body and the $50D5 SELDSK entry) and CURDRV
-                ; ($F247, current-drive index -> $50C4 and the boot prompt) are data cells MSX-DOS
-                ; reads on any host that boots DOS, not part of the CF-3300-only RAMAD/DRVTBL plumbing
-                ; below the gate. Left at C-BIOS's $C9 fill, LOGIN would return a garbage bitmap (8
-                ; phantom drives) instead of $03 (drives A:/B:) (tier2-cbios-bdos-login-f347.md).
-                ; Clean-room: published single-drive convention + boot state, not stock.
-                                            ; CTRL held at power-on gives one logical drive -- no B: --
-                ld      a, 6                ; as on the CF-3300 ($F347 reads 1, DSKF(2) and
-                ; Evidence: evidence/bootctrl_run.out.
-                call    $0141               ; FILES"B:" are 62, observed).
-                                            ; SNSMAT row 6, bit 1 low = CTRL held.
-                and     $02                 ; 0 = CTRL held, 2 = not
-                rrca                        ; 0 / 1
-                inc     a                   ; 1 drive (CTRL held), else 2: A: and B:
-                ld      (DRVCNT), a         ; $F347 logical-drive count (LOGIN/SELDSK read it)
-                ; RES_PRINT ($F1C9), the $-string print routine the kernel CALLs for BDOS $09 STROUT,
-                ; is installed unconditionally too: it is not under the RAMAD gate, so on C-BIOS
-                ; (RAMAD0 = $C9) $F1C9 would stay $FF and STROUT would print nothing. (The call is
-                ; below, after DRVTBL+0 is set: it also copies DRVCNT / DRVTBL+0 to DRVINT.)
+                ; $F340 := 0 (below, with DSK_CURDRV): MSXDOS.SYS reads it right after $4030; zero is the normal cold start, anything else
+                ; a COMMAND.COM that skips its banner, the date prompt and AUTOEXEC.BAT. This routine never runs when COMMAND.COM is
+                ; entered again.
+                ; CURDRV ($F247, the current drive) and DRVCNT ($F347, the number of drives) are read by MSX-DOS on any host: a leftover
+                ; there would give LOGIN phantom drives. Our own count is looked at once, at INIT (install_basic_hooks).
+                ; RES_PRINT ($F1C9) is the $-string print routine the kernel calls for BDOS $09; it is laid after HOOK_SLOT is set, as it
+                ; also fills our entry of the drive table.
                 call    install_f37d        ; $F37D's stub (and P1_BLIT, every host)
                 ; DRVTBL+0 ($F348), the master disk ROM's slot, is set on every host (HOOK_SLOT is
                 ; DRVTBL+0; INIT's first store put the slot there). The CF-3300 holds its disk ROM's
                 ; slot there ($87, 3-1) from the Disk BASIC prompt on, and MemMan's installer CALLSLTs
                 ; that slot's $4022.
                 ; Evidence: evidence/masters_cells.out, evidence/slotcalls_nowaste.out.
-                call    install_res_print   ; RES_PRINT (above) -- and the DRVINT copy,
-                                            ; which needs DRVCNT and DRVTBL+0 set first
-                ld      a, $F9              ; DSKIO's media seating until a disk is
-                ld      (DSK_MEDIA), a      ; mounted: 2 sides x 9
+                call    install_res_print   ; RES_PRINT (above) -- and our entry of the drive table,
+                                            ; which needs HOOK_SLOT and the count set first
                 xor     a                   ; the drive holds A: at power-on,
                 ld      (CURDRV_CELL), a    ; $F247 current drive = A: ($00)
                 ld      h, a
@@ -323,37 +275,22 @@ set_ramad:
                                             ; stray 2 there and wait for a key
                 ld      (IMG_ST), a         ; no FAT image (power-on RAM) --
                                             ; before INIT's getdpb, whose mount must not skip
-                ; --- RAMAD: always filled ---------------------------------------
-                ; Both references hold their RAM slot here in plain Disk BASIC, before any DOS: the
-                ; CF-3300 83 83 83 83 (slot 3-0), the VG-8020 + NMS 1200 03 03 03 03 (slot 3),
-                ; observed. Software that finds RAM through these cells (MemMan's installer, DOS
-                ; programs) needs it on every host, incl. C-BIOS with its $C9 fill.
-                ; --- derive the page-3 RAM slot id (F000SSPP) ---
-                in      a, ($A8)
-                rlca
-                rlca
-                and     3                   ; A = page-3 primary slot (PP)
-                ld      c, a                ; C = PP
-                add     a, low EXPTBL       ; (EXPTBL + 3 does not carry)
-                ld      l, a
-                ld      h, high EXPTBL      ; -> EXPTBL[PP]
-                bit     7, (hl)             ; primary expanded?
-                ld      a, c                ; not expanded: slot id = PP (flags preserved)
-                jr      z, sr_store
-                ld      a, ($FFFF)          ; expanded: fold in the page-3 subslot
-                cpl                         ; $FFFF reads inverted -> live value
-                rlca
-                rlca
-                and     3                   ; page-3 subslot (SS)
-                rlca
-                rlca                        ; SS << 2 (into bits 3-2)
-                or      c                   ; | PP
-                or      $80                 ; | expanded flag (bit 7)
-sr_store:
-                ld      h, a
-                ld      l, a
-                ld      (RAMAD0 + 0), hl    ; pages 0 and 1
-                ld      (RAMAD0 + 2), hl    ; pages 2 and 3
+                ; --- RAMAD0-3 -------------------------------------------------
+                ; Software that finds RAM through these cells (MemMan's installer, DOS programs) reads them in plain Disk BASIC too.
+                ; Pages 2 and 3: the slots they are in, the RAM the BIOS chose. Pages 0 and 1: for each the lowest slot, then
+                ; subslot, that has RAM there, as on the references, whichever slot page 3 is in (ram_low_tmpl, disk/runtime.asm).
+                ; Evidence: evidence/ramslots_ref.out.
+                call    install_bridges
+                ld      b, 3
+                call    bc_slot_tmpl
+                ld      d, c
+                dec     b
+                call    bc_slot_tmpl
+                ld      e, c
+                ld      (RAMAD0 + 2), de
+                ld      de, 256 * NO_RAM + NO_RAM
+                ld      a, 15               ; slot 3-3
+                call    INT_H_HIRAM + (ram_low_tmpl - int_h_hiram_tmpl) ; (from RAM: it switches page 1)
                 ; --- the $F348 DRVTBL +1..+15 on every host -----------------------
                 ; The CF-3300's own values: +1 the reserved top, +3 the $4030 work area, +5 / +7 / +9
                 ; its three buffers ($EF95 / $ED95 / $EB95), +11 0. zerobas has cells of its own
@@ -370,16 +307,20 @@ sr_store:
                 ; +13 is not copied: it is $F355, the drive-A DPB pointer, published by init_gate's
                 ; ig_dpb (the stock's +13 = $F195), and so is +15, drive B's ($F1AA).
                 ; +1, the reserved top, follows a foreign claim of N bytes as +3 does ($DD0E - N on the CF-3300).
-                ; A program that restarts BASIC through $4022 keeps the top it left there: MemMan takes its memory by
-                ; lowering this word first, and the references build BASIC's memory below it.
-                ; Evidence: evidence/AE_wasize.md, evidence/basent_return_probe.py.
+                ; A restart of BASIC through $4022 keeps the top it finds there: MemMan takes its memory by
+                ; lowering this word first, and the references build BASIC's memory below it. With CTRL held at power-on it is
+                ; higher, as HIMEM is (CTRL_TOP); MSX-DOS starts below DOS_RESV_TOP all the same (dos_top).
+                ; Evidence: evidence/AE_wasize.md, evidence/basent_return_probe.py@75c35e018, evidence/ctrltop_ref.out.
                 call    basent_pending
-                cp      'B'
                 jr      z, sr_top_kept
                 ld      hl, (CLAIM_D)       ; GETWRK_AREA - N
                 ld      de, DOS_RESV_TOP - GETWRK_AREA
-                add     hl, de
-                ld      (DRVTBL + 1), hl    ; DOS_RESV_TOP - N
+                ld      a, (DRVCNT)
+                dec     a
+                jr      nz, sr_top
+                ld      d, high (CTRL_TOP - GETWRK_AREA)    ; the low byte is the same
+sr_top:         add     hl, de
+                ld      (DRVTBL + 1), hl
 sr_top_kept:
                 ; The disk system's jump table $F365-$F37C, on every host and from INIT on, as the references fill it: a later
                 ; disk ROM's INIT needs it already. $F365 reads the slot register; the others are
@@ -425,10 +366,11 @@ build_resident:
                 ; boot_disk reads next; DSKIO is already callable here. On a boot-sector read error
                 ; GETDPB returns Cy=1 having written nothing past the id, so a not-ready disk cannot
                 ; leave garbage. Our own code/data; never the stock $F1xx bytes.
-                xor     a                       ; A = 0: drive A -- GETDPB's input too
-                                                ; (dropping this `xor a` breaks BDOSXE on the CF-3300-BIOS host)
+                ld      b, $F9                  ; both drives' DPBs for a 720 KB disk first: a direct sector
+                                                ; read does not mount, and there may be no disk now
+                call    dpb_mnt
+                call    dpb_boot_b
                 ld      hl, (DPBLIST)           ; the DPB's published address ($F195 / $F194)
-                ld      (hl), a                 ; +0 = drive-A id ($00)
                 call    getdpb                  ; GETDPB: HL = DPB base (fills base+1 on)
                 ret     c
                 jp      dpb_boot_b          ; and drive B's at $F1AA, as the CF-3300
@@ -444,4 +386,3 @@ RES_PRINT       equ     $F1C9   ; resident $-string print routine the kernel CAL
 F365_STUB       equ     $F365   ; fixed disk-work-area slot-read stub (IN A,($A8);RET; M15 §7.1)
 
 ; res_print_tmpl is in kernel.asm and installed via install_res_print.
-

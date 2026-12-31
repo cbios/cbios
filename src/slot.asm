@@ -10,18 +10,16 @@
 ;          D  = PSL, E = value read
 ;          Interrupts disabled.
 ; Changes: AF, BC, DE
-; Note:    Page 0 of slot 0-1, 0-2 and 0-3 on a turbo R returns only A and E.
+; Note:    Page 0 of slot 0-1, 0-2 and 0-3 on MSX2 and up returns only A and E.
 rdslt:
-        IF MODEL_MSX = MODEL_MSXTR
+        IF VDP != TMS99X8
                 and     $BF             ; bit 6: 0 to read
-                ld      d,a
-                call    slot0_access
-                ld      a,e
-                ret     c
+                call    slot0_access    ; D = the slot ID
                 ld      a,d
+        ELSE
+                ld      d,a             ; init D in case call is not made
         ENDIF
                 push    hl
-                ld      d,a             ; init D in case call is not made
                 and     a               ; expanded slot?
                 di
                 call    m,select_subslot
@@ -103,15 +101,14 @@ rdsft_lp:
 ;          Interrupts disabled.
 ; Changes: AF, BC, DE
 wrslt:
-        IF MODEL_MSX = MODEL_MSXTR
+        IF VDP != TMS99X8
                 or      $40             ; bit 6: 1 to write
-                ld      d,a
-                call    slot0_access
-                ret     c
+                call    slot0_access    ; D = the slot ID
                 ld      a,d
+        ELSE
+                ld      d,a             ; D = slot ID
         ENDIF
                 push    hl
-                ld      d,a             ; D = slot ID
                 push    de
                 and     a               ; expanded slot?
                 di
@@ -123,69 +120,6 @@ wrslt:
                 call    slt_select
                 call    wrprim
                 jr      slt_end
-
-        IF MODEL_MSX = MODEL_MSXTR
-; The part of slot0_access that runs while page 0 is another subslot's. It has
-; to be in page 1: BASIC puts it there.
-slot0_page1_code        MACRO
-slot0_page1:
-                ld      a,c
-                xor     d
-                and     $F0
-                xor     d               ; A = the saved SSL, but pages 0 and 1
-                bit     4,d
-                ld      (SSL_REGS),a
-                jr      nz,slot0_write
-                ld      e,(hl)
-slot0_write:
-                jr      z,slot0_done
-                ld      (hl),e
-slot0_done:
-                and     $F0
-                ld      (SSL_REGS),a
-                jp      slot0_end
-                ENDM
-
-; A turbo R's main ROM is in slot 0-0. Reading or writing page 0 of 0-1, 0-2 or
-; 0-3 takes this code away, so the access itself is made from page 1.
-; Input:   D  = slot ID, bit 6 set to write; HL = address; E = value to write
-; Output:  CF = 0: another slot or page, nothing done; else E = value read
-; Changes: AF; BC and D when CF = 1
-slot0_access:
-                ld      a,h
-                and     $C0
-                ret     nz              ; not page 0
-                ld      a,d
-                and     $83
-                xor     $80
-                ret     nz              ; not an expanded slot 0
-                ld      a,d
-                and     $0C
-                ret     z               ; subslot 0
-                di
-                ld      a,d
-                rrca
-                rrca
-                and     $13
-                ld      d,a             ; D = subslot, bit 4 set to write
-                in      a,(PSL_STAT)
-                ld      b,a             ; B = PSL
-                and     $33             ; page 1: slot 0; page 3: slot 0, whose
-                out     (PSL_STAT),a    ; secondary register is there. No stack.
-                ld      a,(SSL_REGS)
-                cpl
-                ld      c,a             ; C = saved SSL
-                and     $F0             ; pages 0 and 1: 0-0
-                ld      (SSL_REGS),a
-                jp      slot0_page1
-slot0_end:
-                ld      a,c
-                ld      (SSL_REGS),a
-                ld      a,b
-                out     (PSL_STAT),a
-                scf
-                ret
-        ENDIF
 
 ;-------------------------------------
 ; $001C CALSLT
@@ -200,8 +134,12 @@ calslt:
                 exx
 
 ; Select secondary slot of target:
-; Note: This approach fails if target is in page 0 of slot 0.1, 0.2 or 0.3. A
-; turbo R calls the main ROM then, and switches nothing.
+; When the caller's page 0 is in the same primary slot (the main ROM in 0-0, the
+; target in 0-1, 0-2 or 0-3), select_subslot takes this code away. That is good
+; for a call between the main ROM and the sub-ROM: this file stands at the same
+; address in both (SLOT_PLACE), so the other one goes on with it. Any other
+; target there fails, as on the references. A turbo R calls the main ROM then,
+; and switches nothing.
                 di
                 push    iy
                 pop     af              ; A = slot ID: E000SSPP
@@ -221,6 +159,7 @@ calslt:
 calslt_other:
                 ld      a,d
         ENDIF
+calslt_slot:                            ; A = D = slot ID, H = page, IX = address
                 and     a               ; expanded slot?
                 jp      p,calslt_prim
                 ; The frame under the target is the references': 3 words (the
@@ -244,12 +183,13 @@ calslt_prim:
                 rlca
                 rlca
                 and     $03             ; A = page
-                ; Shift B and C page*2 positions to the left.
+                ; Shift B and C page*2 positions to the left. B last: no 1 comes out of it, so the caller finds the
+                ; carry of AF' clear, as after the references' CALSLT (loaders subtract with it).
                 add     a,a
                 jr      z,calslt_sh2
 calslt_sh1:
-                rlc     b
                 rlc     c
+                rlc     b
                 dec     a
                 jr      nz,calslt_sh1
 calslt_sh2:
@@ -363,7 +303,7 @@ ssl_dup_lp:
 
                 in      a,(PSL_STAT)
                 ld      l,a
-                and     $C0
+                and     $3F             ; page 3 to the slot that is named
                 or      h
                 out     (PSL_STAT),a
 

@@ -31,9 +31,9 @@
 ; Each generation has its own: BASIC follows the end of its C-BIOS. The fixed addresses
 ; further on (the pins) are the same on all.
     IF VDP = TMS99X8
-BASIC_ORG:      equ     $2B5C
+BASIC_ORG:      equ     $2BA8
     ELSE
-BASIC_ORG:      equ     $2BEC
+BASIC_ORG:      equ     $2C15
     ENDIF
 
                 include "basic/sysvars.inc"
@@ -58,9 +58,6 @@ BASIC_ORG:      equ     $2BEC
                 include "basic/strspace.asm"
                 include "basic/fileitem.asm"
                 include "basic/kwpack.inc"
-; The KEY trap's BASIC half (es_latch); its event source is C-BIOS's keyboard scan.
-; See basic/keytrap.asm.
-                include "basic/keytrap.asm"
 
 ; outdo_dest: OUTDO's ($0018) destination, after its hook. With PRTFLG non-zero
 ; OUTDO prints through the printer arm (bios_outdlp, basic/biosfnk.asm), as the
@@ -99,12 +96,16 @@ odd_chan:
 ; the start-up changes something; everything else reads the two cells.
 
 ; mem_layout: A = MAXFILES, BC = the string space, DE = HIMEM -> DE = MEMSIZ, HL = STKTOP;
-; CF: below 0. With a disk ROM the ceiling can be lower than a HIMEM that CLEAR raised, so
-; that BASIC never writes over the ROM's copy of the FAT: H.PHYD is no longer a RET then.
-; MSX-DOS 2 keeps the FAT elsewhere, so there HIMEM is the only limit.
+; CF: below 0. With a disk ROM (H.PHYD is no RET then) a HIMEM of TXTMAX to TXTMAX_ALL - 1 counts as TXTMAX, so that
+; BASIC stays below the ROM's copy of the FAT and the disk goes on working, as on the references. From TXTMAX_ALL on
+; the program gets all of it, and the disk ROM refuses the disk statements. MSX-DOS 2 keeps the FAT elsewhere.
+; Evidence: evidence/clearhigh_ref.out.
 mem_layout:
                 push    af
                 ld      hl,TXTMAX_NODISK
+                ld      a,d
+                cp      TXTMAX_ALL / 256
+                jr      nc,mly_ceil
                 ld      a,(H_PHYD)
                 cp      $C9
                 jr      z,mly_ceil
@@ -121,11 +122,10 @@ mly_ceil:
                 ex      de,hl
 mly_top:
                 ld      de,-FCH_CTXSZ
-                inc     a                   ; file 0 has a block too
 mly_lp:
-                add     hl,de
+                add     hl,de               ; file 0 has a block too
                 dec     a
-                jr      nz,mly_lp
+                jp      p,mly_lp            ; (129 to 255, which a cartridge can ask for at $7E6B: file 0's alone, as on the references)
                 dec     hl
                 dec     hl
                 ld      d,h
@@ -169,33 +169,175 @@ ms_todbl:
     ENDIF
 ; Measurement label: low-region free = $4000 - __MEAS_LOW_END. Emits no bytes.
 __MEAS_LOW_END:
+; zb_frmevl -- FRMEVL ($4C64) for code outside BASIC: HL = the text in; out: HL past the expression,
+; the value in DAC typed by VALTYP ($F663 = FACTYP) in the reference's shapes. A string: DAC+2 = its
+; [len][address] descriptor, VALTYP 3. An integer at DAC+2 with DAC+0..1 = 0; a float is already the whole
+; DAC (FAC is DAC, BCD). Any byte that continues no expression ends it (NAME's `AS`, COPY's `TO`).
+; Clobbers A, BC, DE, IX.
+zb_frmevl:
+                call    req_operand         ; blanks skipped; nothing there: Missing operand (`KILL` alone: 24 on the CF-3300)
+                call    eval_any            ; DE / FAC / STRPTR = the value, FACTYP its type
+                rst     $28
+                ret     p                   ; a float is already in DAC, a string's descriptor in DAC+2
+zf_int:                                     ; DAC := the integer DE; keeps A and HL
+                push    hl
+                ld      hl,0
+                ld      (DAC),hl
+                pop     hl
+                ld      (DAC+2),de
+                ret
+
+; --- print_comma_zone: pad with spaces to the next 14-column tab zone -------
+; From a column on, a new line comes instead: CLMLST on the screen (the last zone that fits; 242 below WIDTH 14), 238 on the printer. A file has
+; no limit, whatever the width. Clobbers A, B, C.
+; Evidence: probes/basic/answers/comma.out; docs/cursor-vg8020-characterization.md §5.
+print_comma_zone:
+                call    sink_col            ; A = the sink's column, B = its limit
+                jr      nc,pcz_mod          ; a file
+                cp      b
+                jp      nc,print_crlf
+pcz_mod:
+                sub     14
+                jr      nc,pcz_mod
+                neg                         ; spaces to the next zone (1..14)
+                ld      b,a
+pcz_pad:
+                ld      a,' '
+                rst     $18                 ; screen, printer or file; preserves BC
+                djnz    pcz_pad
+                ret
+
+; --- str_gc: FRETOP as high as it can be. Clobbers everything but IY. Runs with interrupts on, in page 0.
+; BC = the lowest string that has been moved, where it was; DE = the highest one found below that, IX = its descriptor's end.
+str_gc:
+                ld      hl,(MEMSIZ)
+                ld      (FRETOP),hl
+                inc     hl
+sgc_next:
+                ld      b,h
+                ld      c,l
+                ld      hl,(TEMPPT)
+                ld      (ARYTA2),hl
+                ld      hl,TEMPPOOL
+                ld      de,(STKTOP)
+                call    sgc_run
+                ld      hl,(ARYTAB)
+                ld      (ARYTA2),hl
+                ld      hl,(VARTAB)
+                call    sgc_vars
+                ; the arguments of the FN calls that run
+                ld      hl,PRMSTK
+sgc_fn:                                     ; HL = a call's block: [the next one:2][its length:2][the formals]
+                ld      (TEMP9),hl
+                inc     hl
+                inc     hl
+                ld      a,(hl)
+                inc     hl
+                inc     hl
+                push    hl
+                add     a,l
+                ld      l,a
+                jr      nc,sgc_fnend
+                inc     h
+sgc_fnend:
+                ld      (ARYTA2),hl
+                pop     hl
+                call    sgc_vars
+                ld      hl,(TEMP9)
+                ld      a,(hl)
+                inc     hl
+                ld      h,(hl)
+                ld      l,a
+                or      h
+                jr      nz,sgc_fn
+                ld      hl,(ARYTAB)
+sgc_array:
+                push    de
+                ld      de,(STREND)
+                rst     $20
+                jr      nc,sgc_move
+                ld      a,(hl)
+                inc     hl
+                inc     hl
+                inc     hl
+                ld      e,(hl)
+                inc     hl
+                ld      d,(hl)
+                inc     hl
+                push    hl
+                add     hl,de
+                ld      (ARYTA2),hl          ; the next array
+                pop     hl
+                ld      e,(hl)              ; the number of dimensions, 2 bytes each
+                ld      d,0
+                inc     hl
+                add     hl,de
+                add     hl,de
+                pop     de
+                cp      3
+                call    z,sgc_run
+                ld      hl,(ARYTA2)
+                jr      sgc_array
+sgc_move:
+                pop     de
+                ld      hl,(STKTOP)
+                rst     $20
+                ret     z                   ; none was found: done
+                push    de                  ; [the string]
+                ld      c,(ix-2)
+                ld      b,0
+                ex      de,hl
+                add     hl,bc
+                dec     hl
+                ld      de,(FRETOP)
+                lddr
+                ld      (FRETOP),de
+                inc     de
+                ld      (ix-1),e
+                ld      (ix+0),d
+                pop     hl
+                jp      sgc_next
+
 ; DRAW and PLAY's parts here
     IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    30
+MCL_PART        defl    16
                 include "basic/mcl.asm"
-MCL_PART        defl    25
+MCL_PART        defl    46
                 include "basic/mcl.asm"
     ELSE
-MCL_PART        defl    7
+MCL_PART        defl    29
                 include "basic/mcl.asm"
-SCREEN_PART     defl    6
-                include "basic/screenmsx1.asm"
+MCL_PART        defl    41
+                include "basic/mcl.asm"
     ENDIF
                 ds      $4000 - $, $00
 
 ; This ROM has no cartridge header, and the byte at $4000 must not be $41 ("A"): a cartridge that looks for its own slot
 ; takes the first one with an "A" there. Puzzle Panic does. tools/check_reloc.py checks the byte.
-; The word at $4002 is where zerobas's disk ROM starts BASIC again (disk/kernel-basent.asm).
-                dw      0
-                dw      init
-; DRAW and PLAY's parts here
-    IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    53
-                include "basic/mcl.asm"
-    ELSE
-MCL_PART        defl    23
-                include "basic/mcl.asm"
-    ENDIF
+evh_done:
+                pop     bc                  ; the operand is done: back to who asked for it
+                jr      eva_value
+ev_f_attr:
+                call    attr_hook
+eva_value:
+                push    hl
+usr_ret:
+                call    usr_value
+                pop     hl                  ; the text
+                ret
+
+pch_filo:
+                push    hl
+                push    de
+                push    bc
+                push    af                  ; the byte, in the high half
+                call    H_FILO
+                pop     af                  ; unclaimed (no disk ROM, so no disk file is open):
+                pop     bc                  ; the four words are still stacked
+                pop     de
+                pop     hl
+                ret
+
 
 ; Interpreter front-end: defines `init`,
 ; the tokeniser, and the executor.
@@ -236,10 +378,8 @@ MCL_PART        defl    23
 ; PRINT USING formatted output (defines `ex_print_using`; uses basic/numtext.asm
 ; + pchar + the string layer), so it follows print.asm in the include order.
                 include "basic/printusing.asm"
-                include "basic/numwrite.asm"
 
 ; CLS and the end of KEY LIST (ex_cls, key_list).
-                include "basic/screen.asm"
 
 
 ; The PLAY(n) function; the statement is in basic/mcl.asm.
@@ -248,7 +388,6 @@ MCL_PART        defl    23
 ; Interrupt traps (docs/spec-basic-interrupt-traps.md): the BASIC side. The events
 ; come from C-BIOS's timer interrupt and keyboard scan (and STOP from rp_break);
 ; `call trap_init` runs in ier_done + run_prog.
-                include "basic/traps.asm"
 
 ; PSET, PRESET, POINT, the sprites, VDP(n) and BASE(n).
                 include "basic/graphics.asm"
@@ -262,10 +401,60 @@ MCL_PART        defl    23
 ; it is assembled before them.
                 include "basic/fat.asm"
 
-; mem_set: DE = MEMSIZ, HL = STKTOP. Keeps both.
-mem_set:
-                ld      (STKTOP),hl
-                ld      (MEMSIZ),de
+; $629A, "clear as RUN does", for a compiled program in a cartridge: TXTTAB, VARTAB, MEMSIZ and STKTOP are the caller's. The files are
+; closed, the variables, strings and frames gone, H.RUNC, H.CLEA, H.LOPD, H.STKE and H.FINP called. Out: SP = STKTOP - 2, HL =
+; TXTTAB - 1, A = 0.
+; Evidence: evidence/cartentry_probe.out, probes/basic/answers/run_from_top.out.
+                ds      $629A - $, $00
+ms_runc:
+                pop     bc                  ; a program may come with SP = STKTOP: the way back goes under the zero word
+                ld      sp,(STKTOP)         ; that runc_reset writes there
+                dec     sp
+                dec     sp
+                push    bc
+                call    runc_reset
+                pop     bc
+                ld      sp,(SAVSTK)
+                push    bc
+                ld      hl,(DATPTR)         ; the end byte before the program
+                xor     a
+                ret
+
+; file_tab: a word for each file's block, the first right behind the table and FCH_BLKSZ
+; from one to the next, as the CF-3300 has it after MAXFILES=2; NULBUF = 9 into file 0's block. A disk ROM finds the blocks here.
+; NEW, RUN and a bare CLEAR leave the table where it is, as on the references: a cartridge has it elsewhere.
+; Keeps BC. Out: HL = NULBUF.
+; Evidence: evidence/AE_bfiles_tab.out, evidence/cartentry_probe.out.
+file_tab:
+                push    bc
+                ld      hl,(MAXF)           ; a byte
+                ld      h,0
+                ld      b,l
+                inc     hl                  ; how many files, file 0 too
+                add     hl,hl
+                ld      de,(FILTAB)
+                add     hl,de
+                ex      de,hl               ; DE = file 0's block, HL = the table
+                push    de
+ftf_lp:
+                xor     a
+                ld      (de),a              ; no file is open
+                ld      (hl),e
+                inc     hl
+                ld      (hl),d
+                inc     hl
+                push    hl
+                ld      hl,FCH_BLKSZ
+                add     hl,de
+                ex      de,hl               ; DE = the next block
+                pop     hl
+                dec     b
+                jp      p,ftf_lp            ; (above 128: file 0's alone)
+                pop     de
+                ld      hl,9
+                add     hl,de
+                ld      (NULBUF),hl
+                pop     bc
                 ret
                 include "basic/poke.asm"
                 include "basic/soundstmt.asm"  ; SOUND
@@ -303,23 +492,41 @@ mem_set:
 ; The errors' texts
                 include "basic/errtext.asm"
 
+; $7E6B, MAXFILES's layout, for a compiled program in a cartridge: A = the number of files; HIMEM, and MEMSIZ - STKTOP as the size of
+; the string space, are the caller's. Out: HL = NULBUF, SP = STKTOP - 2.
+; Evidence: evidence/cartentry_probe.out.
+                ds      $7E6B - $, $00
+ms_maxf:
+                call    maxf_set
+; lay_files: the stack anew under STKTOP, and only then the files' table: it may come where the stack was. Keeps BC.
+lay_files:
+                pop     de
+                ld      hl,(STKTOP)
+                dec     hl
+                dec     hl
+                ld      sp,hl
+                push    de
+                jp      file_tab
 
-; exc_hook -- ext_call's (basic/extdev.asm) for a file on GRP:, CRT: or LPT:
+
+
+; exc_hook -- ext_call's (basic/extdev.asm) for a file on GRP:, CRT:, LPT: or CAS:
 exc_hook:
                 call    H_GEND
                 or      a
                 jp      z,exc_open
                 cp      4
-                ret     c                   ; CLOSE
                 jp      z,gp_dev            ; GET and PUT: 58
-                cp      6
-                jp      nz,err_illegal
+                ld      b,a
                 call    blk_dev
-                dec     a
-                ld      a,c
-                jp      m,pch_grp           ; the graphics screen, the byte in C
-                jp      z,CHPUT
-                jp      bios_outdlp         ; the printer: a TAB as spaces, LPTPOS counted, a failure raised
+                cp      3
+                jp      z,exc_tape
+                ld      e,a
+                ld      a,b
+                cp      6
+                ret     c                   ; CLOSE
+                jp      nz,err_illegal
+                jp      exc_write
 
 ; --- DSKI$(d,s): read sector s into the buffer; the VALUE is "" ------------------
 ; Reached from ev_optab; dsk_core is in the
@@ -335,8 +542,7 @@ str_dski:
                 ei                          ; a CALLF returns with interrupts OFF
                 push    hl                  ; the cursor past the operand
                 ld      hl,STR_EMPTY
-                ld      (STRPTR),hl
-                jp      sfi_done
+                jp      str_ptr_done
 
 
 ; --- overflow guard: the image must not overrun the $8000 ceiling ----------
@@ -360,9 +566,216 @@ __MEAS_PAGE1_END:
 
 ; --- pad to the $8000 page ceiling -----------------------------------------
 ; The rest of page 1 is $00.
+ev_f_paren:
+                rst     $08
+                db      '('
+ev_f_inner:                                 ; behind the `(`
+                call    ev_logic            ; DE = inner value (full expression)
+                rst     $08                 ; the `)` must follow
+                db      ')'
+                ret
+
+; --- zb_frestr: FRESTR ($67D0), for code outside BASIC: VALTYP must be 3, or Type mismatch; DAC+2 = a string's descriptor,
+; which goes if it is the newest temporary. Out: HL = the descriptor. Clobbers A, DE.
+zb_frestr:
+                rst     $28
+                jp      nz,err_type
+                ld      hl,(DAC+2)
+; --- str_drop: HL = a string: if it is the newest temporary, it goes (Z). Keeps HL; clobbers A, DE.
+; H.FRET finds the string in DE, as on the references (evidence/hooksweep.py).
+str_drop:
+                ex      de,hl
+                call    H_FRET
+                ld      hl,(TEMPPT)
+                dec     hl
+                dec     hl
+                dec     hl
+                rst     $20
+                ex      de,hl
+                ret     nz
+                ld      (TEMPPT),hl
+                ret
+
+ex_out:
+                call    eval_addr
+                call    vdp_comma_byte      ; BC = the port, DE = the byte value. No HL
+                                            ; guard around `out (c),a` (out preserves HL).
+                ld      a,e                 ; A = low byte of value
+                out     (c),a               ; raw Z80 port write
+                ret                         ; HL still the cursor (out preserves it)
+
+ex_print_using:
+                inc     hl                      ; past USING
+                call    req_operand
+                call    str_eval
+                rst     $08
+                db      ';'
+                push    hl
+                ld      hl,(STRPTR)
+                ex      (sp),hl                 ; [the format]
+                xor     a
+                push    af                      ; [the format][state]
+pu_again:
+                push    hl                      ; [the format][state][cursor]
+                ld      b,0
+pu_resume:                                      ; B = what is left of the format, 0 for all of it
+                ld      hl,4
+                add     hl,sp
+                ld      a,(hl)
+                inc     hl
+                ld      h,(hl)
+                ld      l,a
+                ld      a,b
+                or      a
+                ld      a,(hl)                  ; its length
+                jr      nz,pu_from
+                ld      b,a
+pu_from:
+                sub     b
+                call    pu_deref_body
+                add     a,l
+                ld      l,a
+                jr      nc,pu_scan
+                inc     h
+pu_scan:
+                ld      a,b
+                or      a
+                jp      z,pu_end
+                push    hl
+                push    bc
+; A number's field? D = num_fmt's format, E and C = its columns and places, B = what is left.
+                ld      de,$8000
+                ld      c,e
+                ld      a,(hl)
+                cp      '+'
+                jr      nz,pu_first
+                ld      de,$8801
+                call    pu_next
+pu_first:
+                cp      '#'
+                jr      z,pu_digits
+                cp      '.'
+                jr      nz,pu_twice
+                call    pu_next                 ; .#
+                cp      '#'
+                jr      nz,pu_nonumber
+                inc     c
+                jr      pu_places
+pu_twice:                                       ; ** $$ **$
+                cp      '*'
+                jr      z,pu_star
+                cp      PU_CURRENCY
+                jr      nz,pu_nonumber
+                call    pu_next
+                cp      PU_CURRENCY
+                jr      nz,pu_nonumber
+                inc     e
+                jr      pu_dollar
+pu_star:
+                call    pu_next
+                cp      '*'
+                jr      nz,pu_nonumber
+                set     5,d
+                inc     e
+                inc     e
+                call    pu_next
+                cp      PU_CURRENCY
+                jr      nz,pu_columns
+pu_dollar:
+                set     4,d
+                jr      pu_digits
+pu_comma:
+                set     6,d
+pu_digits:
+                inc     e
+                call    pu_next
+pu_columns:
+                cp      '#'
+                jr      z,pu_digits
+                cp      ','
+                jr      z,pu_comma
+                cp      '.'
+                jr      nz,pu_carets
+pu_places:
+                inc     c
+                call    pu_next
+                cp      '#'
+                jr      z,pu_places
+pu_carets:                                      ; ^^^^
+                push    hl
+                push    bc
+                ld      c,4
+pu_caretlp:
+                cp      '^'
+                jr      nz,pu_nocarets
+                call    pu_next
+                dec     c
+                jr      nz,pu_caretlp
+                ex      (sp),hl
+                ld      c,l                     ; the places again
+                pop     hl
+                pop     af
+                inc     d
+                jr      pu_sign
+pu_nocarets:
+                pop     bc
+                pop     hl
+pu_sign:                                        ; a sign behind, if there is none in front
+                bit     3,d
+                jr      nz,pu_width
+                call    pu_char
+                cp      '-'
+                jr      z,pu_behind
+                cp      '+'
+                jr      nz,pu_width
+                set     3,d
+pu_behind:
+                set     2,d
+                dec     b
+                jr      pu_width
+pu_nonumber:
+                pop     bc
+                pop     hl
+                push    hl
+                push    bc
+                ld      a,(hl)
+                ld      de,1                    ; D = 0: a string, E = its columns
+                cp      '!'
+                jr      z,pu_string
+                dec     e                       ; 0: as long as it is
+                cp      PU_WHOLE
+                jr      z,pu_string
+                cp      PU_FIELD
+                jr      nz,pu_literal
+pu_blanks:
+                inc     e
+                call    pu_next
+                cp      ' '
+                jr      z,pu_blanks
+                inc     e
+                cp      PU_FIELD
+                jr      z,pu_string
+pu_literal:
+                pop     bc
+                pop     hl
+                ld      a,(hl)
+                rst     $18
+                inc     hl
+                dec     b
+                jp      pu_scan
+pu_string:
+                dec     b
+pu_width:
+                jp      pu_field
+
 ; DRAW and PLAY's parts here
     IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    9
+CIRCLE_PART     defl    10
+                include "basic/circle.asm"
+    ELSE
+MCL_PART        defl    34
+                include "basic/mcl.asm"
+MCL_PART        defl    43
                 include "basic/mcl.asm"
     ENDIF
                 ds      $8000 - $, $00

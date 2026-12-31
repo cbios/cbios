@@ -70,7 +70,8 @@ xd_no:  scf
         ret
 
 ; x_run sectors from DE on between drive IY and x_ptr, in the direction x_wr. Comes back when they are done, or their errors ignored.
-; Keeps x_run, x_ptr, IX, IY.
+; The driver gets those of one page of 16 KB at a time, with that memory in page 2, as on 2.20: a driver lies in page 1 itself, and one that has
+; to copy each sector there misses a turn of the disk for each (evidence/dos2pages_probe.out). Keeps x_run, x_ptr, IX, IY.
 xdrive: ld hl,(x_ptr)
         push hl
         ld a,(x_run)
@@ -82,8 +83,10 @@ xdrive: ld hl,(x_ptr)
         ld (x_ptr),hl
         ret
 xv_go:  ld (x_sec),de
-        push ix                 ; what the buffers have of them
-        call eachbuf
+        push ix
+        call xv_buf
+        jr xv_0
+xv_buf: call eachbuf            ; what the buffers have of them. Changes AF, B, HL, IX.
 xv_1:   ld a,(ix+B_DRV)
         cp (iy+D_NUM)
         jr nz,xv_3
@@ -111,6 +114,8 @@ xv_2:   ld (ix+B_DRV),0         ; a write: it is old
         ld (ix+B_DIRTY),0
 xv_3:   call bufnext
         djnz xv_1
+        ret
+xv_0:
         ld a,(iy+D_SLOT)
         or a
         jr nz,xv_5
@@ -126,28 +131,45 @@ xv_5:
         push af
         pop hl
         ld (BOUNCE),hl          ; the driver's registers go to page 3, where dio finds them
-        ld a,(x_run)
-        ld b,a
-        ld c,(iy+D_MEDIA)
-        ld (BOUNCE + 2),bc
         ld (BOUNCE + 4),de
         ld hl,(x_ptr)
-        ld (BOUNCE + 6),hl
-        ld a,(iy+D_SLOT)
-        ld (BOUNCE + 8),a
-        call page1
-        ld (BOUNCE + 9),a
-        ld hl,DSKIO
-        ld (BOUNCE + 10),hl
-        call dio
-        pop ix
-        ld iy,(u_ptr)
-        jp nc,io_don
-        push af                 ; the driver tells how many are left: the first of them went wrong
-        ld a,(BOUNCE + 3)
-        ld b,a
+        ld a,l
+        add a,0FFh              ; carry: L <> 0
+        ld a,h
+        res 7,a
+        res 6,a
+        adc a,1
+        rra                     ; the sectors of the page that begin before HL
+        ld bc,0102h             ; one that goes on in the next page: alone, and at its own address
+        sub 20h
+        jr z,xv_6
+        neg
+        ld b,a                  ; the whole ones from HL on
+        call page2hl
+        ld c,a
+xv_6:   ld (BOUNCE + 6),hl
         ld a,(x_run)
-        sub b
+        cp b
+        jr nc,xv_7
+        ld b,a
+xv_7:   push bc
+        ld a,c
+        ld c,(iy+D_MEDIA)
+        ld (BOUNCE + 2),bc
+        ld b,a
+        ld hl,DSKIO
+        call drvpage
+        pop bc
+        pop ix
+        jr c,xv_8
+        ld a,b
+        call xv_skip
+        call io_don
+        jr xv_9
+xv_8:   push af                 ; the driver tells how many are left: the first of them went wrong
+        ld a,b
+        ld hl,BOUNCE + 3
+        sub (hl)
         jr c,xv_4
         call nz,xv_skip
 xv_4:   ld hl,(x_sec)
@@ -160,7 +182,7 @@ xv_4:   ld hl,(x_sec)
         call ioerr
         ld a,1
         call z,xv_skip          ; ignored
-        ld a,(x_run)
+xv_9:   ld a,(x_run)
         or a
         ret z
         ld de,(x_sec)

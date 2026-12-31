@@ -12,7 +12,7 @@
 ;   +5 input: how many bytes the buffer has, 0 = 256
 ;   +6 input: where in the buffer the last byte came from; output: how many bytes are there
 ;   +7 80h: a program as SAVE writes it, for BASIC
-;   +8 input: 0: the next byte must still be fetched. It is not fetched too early, for a file may be the keyboard
+;   +8 input: 0: the next byte must still be fetched; else it is at +3. It is not fetched too early, for a file may be the keyboard
 ;   +9 256 bytes: the buffer, or the record that FIELD divides
 
 BK_BUF  equ 9
@@ -212,7 +212,7 @@ fill:   call readblk
         jr z,fl_x
         ld a,(ix+BK_BUF)
 fl_x:   ld (ix+3),a
-        ld (ix+8),1
+        ld (ix+8),a             ; so a 0 that OPEN or EOF looks at is lost, as on the references: they keep the byte alone
         ret
 ; A = the next byte, which stays; Z: it is the end.
 peek:   ld a,(ix+8)
@@ -271,7 +271,7 @@ in_1:   ld iy,8
 ; H.BAKU: the byte C is given back. BASIC goes on behind its own code for that.
 h_baku: push hl
         pop ix
-        ld (ix+8),1
+        ld (ix+8),c
         ld (ix+3),c
         inc hl
         inc hl
@@ -359,6 +359,49 @@ closeblk:
         ld c,45h
         jp dos
 
+; BSAVE and BLOAD open file 0 by BASIC's own routine, for the hooks it calls. E = the mode. The handle goes to CV_H1. Out: IX = the block.
+bopen:  ld hl,(SECBUF)          ; it wants the end of a statement at HL
+        ld d,(hl)
+        inc hl
+        ld a,(hl)
+        cp ':'
+        ld a,d
+        ld d,0
+        jr nz,bo_1
+        and 1Fh
+        ld d,a                  ; the drive of the name, for H.NULO
+bo_1:   ld bc,CV_ZERO - 1
+        add hl,bc
+        xor a
+        ld ix,B_NULOPN
+        call calb
+        ld ix,(PTRFIL)
+        jr ownit
+; File 0, whose handle is in CV_H1, is closed by BASIC's own routine. What BLOAD has read may lie over the block: it stays, but for the mode.
+bclose: ld hl,(NULBUF)
+        ld de,-BK_BUF
+        add hl,de
+        push hl
+        pop ix
+        ld l,(ix+1)
+        ld h,(ix+4)
+        push hl
+        push ix
+        ld a,CV_H1
+        call handle
+        ld (ix+1),b
+        ld (ix+0),4             ; nothing is left to write
+        xor a
+        ld (ix+4),a
+        ld (NLONLY),a
+        ld ix,B_CLOSF
+        call calb
+        pop ix
+        pop hl
+        ld (ix+1),l
+        ld (ix+4),h
+        ret
+
 ; H.EOF: -1 or 0.
 h_eof:  ei
         push hl
@@ -372,17 +415,37 @@ h_eof:  ei
         dec hl
 ef_1:   call 2F99h
         jr fnret
-; H.LOF: the length. H.LOC: the place, or the last record.
-h_lof:  ei
+; IX = the block at HL, which BASIC looks up a second time, for H.GETP.
+again:  ld b,h
+        ld c,l
+        ld hl,(FILTAB)
+        xor a
+ag_1:   ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        ex de,hl
+        or a
+        sbc hl,bc
+        ex de,hl
+        jr z,block
+        inc a
+        jr ag_1
+; IX = the block of file A.
+block:  ld ix,B_FILBLK
+        call calb
         push hl
         pop ix
+        ret
+; H.LOF: the length. H.LOC: the place, or the last record.
+h_lof:  ei
+        call again
         call getsize
 lo_1:   call todouble
 fnret:  ld iy,2
         jp chret
 h_loc:  ei
-        push hl
-        pop ix
+        call again
         call where
         ld a,(ix+0)
         cp 4
@@ -451,8 +514,7 @@ dg_v:
         pop ix
         jr dg_go
 dg_num: inc hl
-        call frmevl
-        call endstmt
+        call frmevl             ; what stands behind it is wrong only when the record is read or written: BASIC sees it then
         push hl                 ; [the text]
         call magnitude
         jp c,overflow
@@ -556,7 +618,7 @@ h_bins: ei
         ld b,(ix+1)
         ld c,49h
         call dos
-        call closeblk
+        call bclose
         pop hl
         jp fnret
 
@@ -707,6 +769,6 @@ bn_2:   ld hl,0
         ld (hl),a
         dec hl
         ld (hl),':'
-        jp stmtend
+        jp loadend
 bn_om:  ld a,X_OM
         jp raise

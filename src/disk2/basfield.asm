@@ -16,16 +16,8 @@ fd_1:   call getbyt
         ld a,X_FNUM
         jp c,raise
         push hl
-        ld e,d
-        ld d,0
-        ld hl,(FILTAB)
-        add hl,de
-        add hl,de
-        ld e,(hl)
-        inc hl
-        ld d,(hl)
-        push de
-        pop ix                  ; the block
+        ld a,d
+        call block
         pop hl
         ld a,(ix+0)
         or a
@@ -51,7 +43,11 @@ fd_1:   call getbyt
         push de                 ; [the end]
 fd_lp:  call blanks
         cp ','
-        jp nz,stmtend
+        jr z,fd_field
+        pop de
+        pop de
+        jp stmtret
+fd_field:
         inc hl
         call getbyt
         push de                 ; [E = the width]
@@ -125,7 +121,7 @@ ls_3:   dec c
         jr nz,ls_2
         call ls_bl
         pop hl
-        jp stmtend
+        jp stmtret
 ls_bl:  inc b
 ls_4:   dec b
         ret z

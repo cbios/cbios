@@ -5,7 +5,7 @@
 ;
 ; What is here: the variable-name scan (var_name_key reads a name and its type
 ; suffix into a two-character key plus a type; is_ident_cont); a statement's target and
-; its stores (ptr_get, tgt_parse, str_target_parse, inp_store); deftbl_lookup;
+; its stores (ptr_get, str_target_parse); deftbl_lookup;
 ; parse_lineno; and the reset (clear_vars).
 ;
 ; The variable table's layout and its search are in basic/varfind.asm and basic/varwalk.inc.
@@ -99,23 +99,12 @@ parse_lineno:
                 include "basic/linerefs.asm"
 
                 include "basic/read.asm"
-CIRCLE_PART     defl    1
-                include "basic/circle.asm"
-; DRAW and PLAY's parts here
-    IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    3
-                include "basic/mcl.asm"
-    ELSE
-MCL_PART        defl    26
-                include "basic/mcl.asm"
-    ENDIF
 ; var_name_key's first instructions, for the room behind the pin
 var_name_key:
                 call    H_PTRG
                 ld      a,(hl)
                 and     $DF                 ; a letter: upper case
-                ld      b,a                 ; name0
-                jr      vnk_rest
+                jp      vnk_rest
                 ds      $4601 - $, $00
 newstt:
                 jp      newstt_go
@@ -123,16 +112,19 @@ newstt:
 ; --- var_name_key: parse a variable name at (HL) -> key in BC ---------------
 ; in:  HL = cursor at the first name char (guaranteed a letter).
 ; out: B = name0 (upcased), C = name1 (upcased letter / digit, or 0). HL is
-;      advanced past the whole name + any type-suffix char. Clobbers A.
+;      advanced past the whole name + any type-suffix char. A = (FACTYP) = the type.
 ; The name may contain spaces at any position; on the no-suffix path HL comes back
 ; past the name's trailing spaces too (the skip in is_ident_cont runs before
-; vnk_more decides the name has ended). Behind a type suffix nothing is skipped, so
-; tgt_parse's own skip_spaces is still needed for `A$ (1)`.
+; vnk_more decides the name has ended), and so does the path with a suffix.
+; Evidence: probes/basic/answers/namespace.bas.
 ; In the crunched stream a name's letters are already upcased and its digits are
 ; kept verbatim (see the tokeniser's identifier path), so this walks plain ASCII.
 vnk_rest:
+                ld      b,a                 ; name0
                 inc     hl
-                ld      c,0                 ; name1 default (single-char name)
+                xor     a
+                ld      (DIMFLG),a          ; a name outside DIM; the published flag, as on the references
+                ld      c,a                 ; name1 default (single-char name)
                 call    is_ident_cont       ; skips spaces first
                 jr      nc,vnk_suffix       ; so `A B` gives name1 = 'B'
                 call    upcase              ; a digit stays as it is
@@ -143,7 +135,7 @@ vnk_more:
                 jr      nc,vnk_suffix       ; and spaces between them
                 inc     hl
                 jr      vnk_more
-; vnk_suffix: resolve the type into (VARTYPE) (sysvars.inc). `%` `!` `#` `$` are eaten;
+; vnk_suffix: resolve the type into (FACTYP), the published VALTYP, and A. So reading a name overwrites the type of a value in hand. `%` `!` `#` `$` are eaten;
 ; with no suffix HL stays on the following char.
 vnk_suffix:
                 ld      a,(hl)
@@ -156,14 +148,16 @@ vnk_suffix:
                 ld      h,high vnk_types
                 ld      a,(hl)
                 pop     hl
-                inc     hl
                 or      a
-                jr      nz,vnk_type
-                dec     hl                  ; a `"` is no suffix
+                jr      z,vnk_default       ; a `"` is no suffix
+                push    af
+                rst     $10                 ; past it and the spaces behind it: `A$ (1)` is an element
+                pop     af
+                jr      vnk_type
 vnk_default:
                 call    deftbl_lookup       ; the DEFtbl default for name0 (B); BC, DE and HL kept
 vnk_type:
-                ld      (VARTYPE),a
+                ld      (FACTYP),a
                 ret
 ; The types of `!`, `"`, `#`, `$`, `%`. `$` gives what a DEFSTR letter has, so every reader handles both the same way.
     IF (low $) > 251
@@ -175,60 +169,46 @@ vnk_types:      db      4,0,8,DEFTBL_STR,2
     ENDIF
 
                 ; CHRGTR ($4666), MS-BASIC's published text walker (MSX2 Technical Handbook, ch.2),
-                ; for code outside BASIC. Body: basic/files.asm.
+                ; for code outside BASIC. Body: cxt, below.
 ; DRAW and PLAY's parts here
     IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    2
+MCL_PART        defl    49
                 include "basic/mcl.asm"
     ELSE
 MCL_PART        defl    28
                 include "basic/mcl.asm"
     ENDIF
                 ds      $4666 - $, $00
-chrgtr_ent:     jp      chrgtr              ; $4666
+chrgtr_ent:     jp      cxt                 ; $4666
 
 ; ===========================================================================
 ; The target of a statement: a variable or an array element, found or made once, before the value is worked out,
 ; as the references do (evidence/progflow_probe.out: PTRGET comes first in LET, FOR, READ, SWAP, MID$). Its address stays
 ; good until the store: working out a value makes no variable, and an array it makes goes behind the others.
 
-; --- ptr_get: the variable or array element named at HL, made if it does not exist ---
-; in:  HL = the name's first letter.
-; out: DE = its value (a string: its descriptor), A = its type, HL past the reference and the blanks behind it.
-; Clobbers BC, IX.
-ptr_get:
-                call    vnk_paren           ; BC = the name, (VARTYPE) = its type; Z: `(` follows
-                jr      z,ptg_ary
-ptg_scalar:                                 ; FOR's, which takes no element: BC, (VARTYPE) as var_name_key leaves them
-                push    hl
-                call    var_alloc_or_find
-                ex      de,hl
-                pop     hl
-                jr      ptg_type
-ptg_ary:
-                call    ary_op0_vt          ; makes the array on its first use
-ptg_type:
-                ld      a,(VARTYPE)
+; dac_below: CF := |DAC| < .nn, A = nn packed
+dac_below:
+                ld      hl,(DAC)            ; L = the lead byte, H = two digits
+                ld      b,a
+                ld      a,l
+                and     $7F
+                cp      64
+                ret     nz                  ; another scale tells
+                ld      a,h
+                cp      b
                 ret
 
-; --- tgt_parse: ptr_get for a target that is filled later: (TGT_ADDR) = its value, (VARTYPE) = its type.
-tgt_parse:
-                call    ptr_get
-                ld      (TGT_ADDR),de
+tap_wordin:                                 ; HL = the next two bytes
+                call    tap_in
+                ld      l,a
+                call    tap_in
+                ld      h,a
                 ret
 
-; --- str_target_parse: tgt_parse for a string target; any other is Type mismatch.
+; --- str_target_parse: ptr_named for a string target; any other is Type mismatch.
 str_target_parse:
-                call    tgt_parse
-                cp      DEFTBL_STR
-                ret     z
-                jp      err_type
-
-; --- inp_store: the number val_read gave (FACTYP; DE or DAC) into (TGT_ADDR), a target of type (VARTYPE).
-inp_store:
-                ld      hl,(TGT_ADDR)
-                ld      a,(VARTYPE)
-                jp      var_store_val
+                call    ptr_named
+                jp      str_only
 
                 include "basic/math-consts.inc"
 
@@ -236,6 +216,28 @@ inp_store:
 ; VALTYP 4. A disk ROM's LOF / LOC (the NMS 1200's) builds a file's size through it (CALBAS).
 ; Measured on the reference: evidence/AE_nmscalbas_ref.out. IX and ARG are kept, as there: the NMS 1200 calls it
 ; twice with one IX (CALBAS's address), and its LOF keeps a product in ARG between the two.
+                ds      $46E6 - $, $00
+con_marks:                                  ; $46E6: cxt
+                db      CON_TOKEN,CONX_TOKEN
+sl_full:                                    ; a line does not fit (basic/linestore.asm; the links are right again before the error)
+                call    relink
+                jp      out_of_memory
+; sav_tokens -- SAVE to a disk: file 0 opened with mode $80, then H.BINS writes and closes it (it drops its return word and returns to
+; the one under it). D = the device, HL = the text, which H.BINS gets as well.
+sav_tokens:
+                ld      e,$80
+                call    file_open0
+                push    hl
+                ld      bc,stk_back
+                push    bc
+                call    H_BINS
+                pop     bc                  ; unclaimed: the continuation is still stacked
+stk_back:
+                ei
+                pop     hl
+                ret
+; (sav_tokens belongs with basic/filestmt.asm; it sits here for room.)
+
                 ds      $46FF - $, $00
 ms_uhl_ent:                                 ; $46FF
                 jp      uhl_sng             ; (basic/float-arith.asm)
@@ -259,14 +261,32 @@ trap_init:
 ; $4756, MS-BASIC's "a number 0..32767" (a disk ROM's OPEN ,LEN=)
 KEY_PART        defl    1
                 include "basic/key.asm"
-; DRAW and PLAY's parts here
-    IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    29
-                include "basic/mcl.asm"
-    ELSE
-MCL_PART        defl    6
-                include "basic/mcl.asm"
-    ENDIF
+; --- gosub_push: a GOSUB frame, for GOSUB and for a trap -----------------------
+; As on the references (docs/control-stack.md): [GOSUB token][trap entry:2][CURLIN:2][where to go on:2], 7 bytes right
+; under the frame before it, on the machine stack.
+;   IN:  HL = where to go on, a `:` or an end byte; CURLIN = the line; DE = the entry of the trap, 0 for GOSUB.
+;   OUT: CF set = no room, nothing done. CF clear = pushed, and the stack starts anew under the frame.
+;        BC kept. Clobbers A, DE, HL, IX.
+gosub_push:
+                push    hl
+                push    de
+                ld      de,GOSUB_ROOM
+                call    frame_room
+                pop     de
+                pop     hl
+                ret     c
+                pop     ix                  ; the way back
+                ld      sp,(SAVSTK)
+                push    hl
+                ld      hl,(CURLIN)
+                push    hl
+                push    de
+                ld      a,GOSUB_TOKEN
+                push    af
+                inc     sp
+                ld      (SAVSTK),sp         ; (CF is still clear)
+                jp      (ix)
+
                 ds      $4756 - $, $00
                 jp      ms_posint
 ; --- usr_fcerr: $475A, the published "Illegal function call" entry ----------------
@@ -286,7 +306,7 @@ ti_fill:
                 ldir
                 ret
 
-; ary_erase: BC = the name, (VARTYPE) = the type. The array goes and the ones after it move down; none by that name
+; ary_erase: BC = the name, (FACTYP) = the type. The array goes and the ones after it move down; none by that name
 ; is Illegal function call. Clobbers A, BC, DE, HL.
 ary_erase:
                 call    ary_find
@@ -337,56 +357,36 @@ deftbl_lookup:
 ; (docs/spec-basic-arrays-slice4c-string-scalar-unification.md §3c).
 ; The type is part of the name, so `A` and `A$` are independent.
 
-; --- str_get_key: BC = key -> HL = descriptor [len][ptr] ---------------------
-; Read-only: op=4 (SCALAR_FIND) never inserts, so a read never creates an unset
-; variable. Returns HL -> STR_EMPTY (a len-0 descriptor) on a miss, so the
-; caller always has a printable/copyable value. Clobbers A, B, C, D, E, H, L.
-str_get_key:
-                call    var_find_typed      ; CF and HL = the descriptor, or unset
-                ret     c
-                ld      hl,STR_EMPTY        ; len-0 descriptor (uninitialised = "")
-                ret
-
 ; --- clear_vars: empty the numeric AND string tables (called at INIT / RUN) --
 ; Resets the control-flow frames, event traps, DEFtbl, RND state and string heap.
 ; The variables go too: it ends in vars_reset.
 ; Clobbers A, BC, HL.
 clear_vars:
-                call    H_CLEA
-                ; Disarm the event traps too: an armed ON INTERVAL trap does not
-                ; fire after CLEAR on the VG-8020. trap_init already runs on cold boot and RUN, so this adds NEW
-                ; and CLEAR and is idempotent on the others.
-                ; Evidence: evidence/clrarm_probe.py.
+                call    clear_1
+clear_end:                                  ; no FOR and no GOSUB, no variables
+                call    lpt_flush           ; an unfinished line on the printer ends here
+                call    ctl_reset
+                call    vars_reset
+                call    hstke
+                jp      H_FINP
+clear_2:                                    ; MAXFILES has closed the files by then, and does not call H.CLEA
+                ; An armed ON INTERVAL trap does not fire after CLEAR.
+                ; Evidence: evidence/clrarm_probe.py@75c35e018.
                 call    trap_init
-                ; Evidence: docs/spec-basic-direct-ctrl.md §4.
-                ; Empty the FOR and GOSUB frame stacks. There are exactly four
-                ; call sites (cold boot in interp.asm init, RUN, NEW, CLEAR) and
-                ; the VG-8020 resets on all four: a live direct-mode FOR frame
-                ; does not survive NEW or CLEAR but does survive the end of the
-                ; typed line. One call empties the whole pool from STKTOP
-                ; down, which CLEAR has moved before it comes here
-                ; (docs/control-stack.md §1).
-                call    ctl_reset           ; HL = 0
-                ; CLEAR in direct mode, then CONT, is `Can't CONTINUE` on the
-                ; VG-8020 and the CF-3300. Every caller ends the CONT resume
-                ; point, so it is dropped here once (NEW keeps its own store
-                ; because LOAD reaches new_prog without passing through here).
+                ; CLEAR in direct mode, then CONT, is `Can't CONTINUE`.
+                ld      hl,0
                 ld      (OLDTXT),hl
-                ld      hl,DEFTBL           ; reset every letter's default type
-                ld      b,26                ; to DOUBLE (8) -- DEFINT/SNG/DBL/STR are
+                ld      hl,DEFTBL           ; every letter's type is double (8) again; the program's DEFINT and
+                ld      b,26                ; the others run after this
                 call    H_LOPD
-                ld      a,8                 ; re-established by re-running their statements
-cv_deftbl:                                  ; (RUN clears here first, then the program's
-                ld      (hl),a              ;  DEF lines run); consulted by var_name_key
-                inc     hl                  ;  at every variable reference
+                ld      a,8
+cv_deftbl:
+                ld      (hl),a
+                inc     hl
                 djnz    cv_deftbl
                 ld      hl,RND_S0_PACKED    ; RND begins again
                 ld      de,RND_SEED
-                ld      bc,7
-                ldir
-                ; ERR and ERL stay: NEW, CLEAR and RUN leave them as the references do.
-                ; At the start VARTAB is not set yet; new_prog sets it and comes back to vars_reset.
-                jp      vars_reset
+                jp      move_7              ; ERR and ERL stay, as on the references
 
 ; --- RND_S0_PACKED: the RND power-on/reset seed -------------------------------
 ; (recovered black-box from the VG-8020, §15.1.)

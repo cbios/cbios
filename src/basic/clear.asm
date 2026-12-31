@@ -12,7 +12,7 @@
 ; <string-space> is range-checked as an int16 (negative is Illegal function
 ; call), <memory-top> by clr_chk, and both must leave room above the program
 ; (mem_fit), else Out of memory. An accepted CLEAR wipes the variables, closes
-; every open file (cls_all) and starts the stack anew under STKTOP. A rejected one leaves the variables, the files and the layout.
+; every open file and starts the stack anew under STKTOP. A rejected one leaves the variables, the files and the layout.
 ;
 ; Each argument passes through the checked evaluators (docs/spec-basic-evalchk.md), so a malformed
 ; expression is not swallowed; trailing garbage falls through to `err_syntax`
@@ -44,8 +44,7 @@ ex_clear:
                 push    af                  ; a word as the references hold: FRE(0) in the argument counts the stack
                 call    eval_int16_checked  ; DE = int16, or aborts
                 pop     af
-                bit     7,d                 ; sign bit, tested in place
-                jp      nz,err_illegal       ; negative -> ERR 5
+                call    de_posint
                 push    de                  ; [new]: the string space, stored when CLEAR is accepted
                 call    skip_comma          ; a second (memory-top) arg?
                 jr      z,clr_himem         ; yes -> the memory-top arm
@@ -69,7 +68,7 @@ ex_clear:
                 ; differs between the machines, yet raising it back up works).
                 ; The low edge is a range, not a sign test: &H9000 has bit 15 set like
                 ; -1 yet is accepted.
-                ; Evidence: evidence/himdom_probe.py.
+                ; Evidence: evidence/himdom_probe.py@75c35e018.
 clr_himem:
                 call    eval_addr
 clr_chk:                                    ; both arms: [new] stacked, HL = cursor
@@ -92,19 +91,27 @@ clr_chk:                                    ; both arms: [new] stacked, HL = cur
                 call    mem_layout
                 ld      bc,CLR_ROOM
                 call    mem_fit
-                push    hl
+                pop     bc
+                ex      (sp),hl
                 push    de
-                call    cls_all           ; they close where they still are: FILTAB is the old one
+                push    bc
+                push    hl                  ; [STKTOP][MEMSIZ][ceiling][cursor]
+                call    clear_1
+                pop     bc
+                pop     hl
+                ld      (HIMEM),hl
                 pop     de
                 pop     hl
                 call    mem_set
+                call    lay_files
+                push    bc
+                jr      clr_text
+clr_done:                                   ; a bare CLEAR
+                push    hl
+                call    clear_1
+clr_text:
                 pop     hl
-                ld      (HIMEM),hl
-                pop     hl
-                jr      clr_wipe
-clr_done:                                   ; a bare CLEAR: nothing moved yet
-                call    cls_all
-clr_wipe:                                   ; HL = the text behind the statement
+clr_restart:                                ; HL = the text behind the statement
                 ; Every FOR and GOSUB ends and STKTOP may have moved, so the stack starts anew there. It goes first:
                 ; what is wiped below may be where it was.
                 ex      de,hl
@@ -113,10 +120,8 @@ clr_wipe:                                   ; HL = the text behind the statement
                 dec     hl
                 ld      sp,hl
                 push    de
-                call    hstke
-                call    clear_vars
-                call    fch_zero            ; the blocks may stand somewhere new: every mode 0, closed
-                                            ; Evidence: evidence/clearmode_ref.out.
+                call    clear_end
                 pop     hl
+                ld      (TEMP),hl           ; as on the references
                 jp      exec_stmt           ; the word a handler's `ret` uses went with the old stack
 

@@ -53,23 +53,20 @@
 ; statement; continues the line.
 ; Evidence: probes/basic/basic_probe_deffn.py.
 ex_deffn:
-                ; Direct mode is `Illegal direct` (ERR 12), for DEF FN only:
-                ; `DEF USR=&HC000` and a bare `A=1` at the prompt are both OK on
-                ; both references.
-                call    is_direct
-                jr      nz,exdf_run
-                ld      a,12                ; Illegal direct
-                jp      raise_error
-exdf_run:
                 inc     hl                  ; past the FN token
-                call    req_letter          ; the one thing a DEF validates: `DEF FN1(X)` /
+                call    req_name            ; the one thing a DEF validates: `DEF FN1(X)` /
                                             ; `DEF FN(X` -> ERR 2
-                call    var_name_key        ; BC = key, HL past the name + suffix
+                                            ; BC = key, HL past the name + suffix
                                             ; FNA / FNA% / FNA! / FNA$ are four distinct
                                             ; functions, as for variables
                 push    hl                  ; [defptr] -- the body starts HERE
+                call    is_direct           ; a name that is none is a Syntax error first, as on the references. Not for DEF USR
+                ld      a,12                ; Illegal direct
+                jp      z,raise_error
                 set     7,b                 ; the FN namespace
+                push    hl                  ; a word as the references hold: it counts for Out of memory
                 call    var_alloc_or_find   ; HL = the entry (created if new)
+                pop     de
                 pop     de                  ; DE = the text pointer to record
                 ld      (hl),e
                 inc     hl
@@ -96,24 +93,49 @@ exdf_run:
                 jr      nz,dfv_done         ; `DEF FNA=..`: no list
 dfv_next:
                 inc     hl
-                call    req_letter
-                call    ptr_get
+                call    ptr_named
                 ld      a,(hl)
                 cp      ','
                 jr      z,dfv_next
                 jr      dfv_close
 ; $54F7: where MS-BASIC turns the program's line addresses into numbers for a tokenised save; a disk ROM's SAVE calls it.
 ; Ours has done that before H.BINS.
-; DRAW and PLAY's parts here
-    IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    22
-                include "basic/mcl.asm"
-MCL_PART        defl    51
-                include "basic/mcl.asm"
-    ELSE
-MCL_PART        defl    34
-                include "basic/mcl.asm"
-    ENDIF
+; HL = a descriptor: if its bytes lie between DE and BC it is the best so far. HL ends behind it.
+sgc_see:
+                ld      a,(hl)
+                inc     hl
+                or      a
+                ld      a,(hl)
+                inc     hl
+                jr      z,sgcs_next          ; an empty one has no bytes
+                push    hl
+                ld      h,(hl)
+                ld      l,a
+                rst     $20
+                jr      c,sgcs_no
+                push    hl
+                or      a
+                sbc     hl,bc
+                pop     hl
+                jr      nc,sgcs_no
+                ex      de,hl
+                pop     ix
+                push    ix
+sgcs_no:
+                pop     hl
+sgcs_next:
+                inc     hl
+                ret
+
+; out_of_memory: every Out of memory a statement or an expression runs into, as on the
+; VG-8020: the stack of FOR, GOSUB and trap records is emptied, so a trapped one leaves the
+; handler room to work in, and a RETURN there is `RETURN without GOSUB`. A typed ERROR 7 and
+; Out of string space empty nothing. Evidence: probes/basic/basic_probe_memedge.py.
+out_of_memory:
+                call    ctl_reset
+                ld      a,ERRNO_OOM
+                jp      raise_error
+
                 ds      $54F7 - $, $00
                 ret
 dfv_close:
@@ -149,21 +171,22 @@ dfv_done:
 ; The first fault wins: an undefined name, then per argument its own faults, its type, a tenth
 ; argument, and the punctuation of the two lists.
 ev_fn:
-                rst     $10                 ; past the FN token
-                call    var_name_key
+                inc     hl                  ; past the FN token
+                call    req_name
                 push    hl                  ; [the call, past the name]
-                ld      a,(VARTYPE)
                 ld      hl,(TEMPPT)
                 ld      h,a
                 ex      (sp),hl             ; [the function's type, TEMPPT's low byte]
                 push    hl
                 set     7,b                 ; the name as DEF FN stored it
-                call    var_find_typed
-                ld      a,18                ; Undefined user function
-                jp      nc,raise_error
+                call    var_alloc_or_find   ; a call makes the name too, as on the references
                 ld      e,(hl)
                 inc     hl
                 ld      d,(hl)              ; DE = the definition, past its name
+                ld      a,d
+                or      a
+                ld      a,18                ; Undefined user function
+                jp      z,raise_error
                 pop     hl                  ; HL = the call
                 ld      b,0                 ; B = the arguments read so far
                 ld      a,(de)
@@ -183,7 +206,12 @@ fn_formal:
                 ex      (sp),hl             ; [the call], HL = the formal
                 push    de                  ; [an integer]
                 call    req_letter
+                ld      a,(FACTYP)
+                push    af                  ; [its type]
                 call    var_name_key
+                ex      af,af'              ; A' = the formal's type
+                pop     af
+                ld      (FACTYP),a          ; the argument's again
                 pop     de
                 pop     af                  ; the call
                 push    af                  ; the entry's other bytes
@@ -193,28 +221,77 @@ fn_formal:
                 push    hl                  ; [the definition]
                 ld      hl,4
                 add     hl,sp               ; HL = the entry
-                ld      a,(VARTYPE)
+                ex      af,af'
                 ld      (hl),a
                 inc     hl
                 ld      (hl),b
                 inc     hl
                 ld      (hl),c
                 inc     hl
+                ld      c,a
                 call    fn_match
                 jr      z,fn_arg_str
-                ld      a,(VARTYPE)
+                ld      a,c
                 call    var_store_val
                 jr      fn_arg_done
 
 ; $5597, MS-BASIC's GETYPR: the type in VALTYP as flags (a disk ROM's FIELD, LSET, RSET and MKI$ family)
-CIRCLE_PART     defl    4
-                include "basic/circle.asm"
+; exec_stmt's: a STOP or CTRL-STOP was pressed
+es_bl:
+                call    skipsp_test         ; CONT goes on at the separator, past the blanks before it
+                call    iscntc
+                jp      es_next             ; no trap test at this boundary
+
+hook_jp:        jp      (hl)
+; arl_getbyte -- the next byte of the file in use, whose block it is, on
+; tape or on disk (or a cartridge's), as MS-BASIC finds it. A = the byte, CF clear; CF set = the end. Keeps nothing.
+arl_getbyte:
+                ld      hl,(PTRFIL)
+arl_file:                                   ; HL = the block
+; The next byte of the file whose block is at HL: A, CF clear; at the end A = $1A, CF set. A disk's: H.INDS in
+; BASIC's frame, HL = the block; BASIC's HL, DE and BC pushed, which the handler takes off when it returns past our call.
+                ld      a,8
+                call    blk_ext
+                jp      c,ext_call
+                bit     2,(hl)              ; a RANDOM file: 61, and only now, behind every check of the statement's text
+                jp      nz,gp_bfm           ; Evidence: probes/basic/answers/readmode.bas
+                call    din_inds
+                ei                          ; a hook is a CALLF
+                ret
+
+; prg_next: a comma, then as prg_num.
+prg_next:
+                cp      ','
+                ret     nz
+                rst     $10
+; prg_num: A = the character at HL. A line number, or `.` for the last line listed, stored or refused: CF set, DE = it, HL and A
+; behind it. Else CF clear and nothing changed.
+prg_num:
+                cp      '.'
+                jr      nz,prn_token
+                ld      de,(DOT)
+                jr      prn_yes
+prn_token:
+                cp      LINENO_TOKEN
+                jr      z,prn_num
+                or      a
+                ret
+prn_num:
+                inc     hl
+                ld      e,(hl)
+                inc     hl
+                ld      d,(hl)
+prn_yes:
+                rst     $10
+                scf
+                ret
+
                 ds      $5597 - $, $00
                 rst     $28
                 ret
 fn_arg_str:
                 push    hl
-                call    str_own             ; HL = its temporary
+                call    str_own_ref         ; HL = its temporary; a text in the program is not copied
                 ex      de,hl
                 pop     hl
                 ld      (hl),e
@@ -247,10 +324,8 @@ fn_body:
                 ex      de,hl
                 dec     hl
                 rst     $10
-                cp      EQ_TOKEN
-                jr      nz,fn_noeq          ; a definition without `=` works
-                inc     hl
-fn_noeq:
+                rst     $08                 ; the DEF does not miss the `=`, the call does: Syntax error
+                db      EQ_TOKEN
                 push    de                  ; [the call]
                 push    hl                  ; [the body]
                 ld      hl,4
@@ -328,6 +403,7 @@ fn_bind_next:
                 inc     c
                 inc     c
                 ldir
+                ld      (PRMLN2),bc         ; 0: PARM2 is free again
                 exx
                 push    hl
                 exx
@@ -336,8 +412,11 @@ fn_bind_next:
                 call    stmt_must_end       ; Syntax error in the call
                 rst     $28
                 jr      nz,fn_leave
-                call    str_own             ; a formal's string is gone in a moment
-                ex      de,hl               ; DE = its temporary
+                ld      hl,(STRPTR)
+                ld      de,PARM1
+                rst     $20
+                call    nc,str_own          ; a formal is gone in a moment: a temporary with a copy of its string
+                ex      de,hl               ; DE = the result, that temporary or a variable
 fn_leave:
                 push    de
                 ld      hl,2
@@ -362,8 +441,13 @@ fn_leave:
                 ld      a,c
                 call    fn_match
                 jr      nz,fn_result_num
-                ld      (STRPTR),hl
                 ex      de,hl
+                ld      (STRPTR),hl
+                push    de
+                call    str_is_temp
+                pop     de
+                ret     nc                  ; a variable: whoever takes it copies it if need be
+                ld      (STRPTR),de
                 ld      bc,3
                 ldir                        ; the result is the only temporary left
                 ld      (TEMPPT),de
@@ -373,13 +457,9 @@ fn_result_num:                              ; A = the result's own type
                 cp      c
                 ret     z
                 ld      a,c
-                ld      hl,PARM2            ; free from here on
-                push    hl
-                push    af
-                call    var_store_val
-                pop     af
-                pop     hl
-                jp      vlf_value
+                cp      2
+                jp      z,fac_to_int_strict
+                jp      vsf_float_coerce
 
 ; --- fn_match: a number for a numeric type A, a string for type 3, or Type mismatch --
 ; out: Z for a string, NZ for a number. Keeps BC, DE, HL.

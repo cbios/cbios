@@ -30,15 +30,11 @@ frame_room:
                 ld      hl,(SAVSTK)
                 rst     $20
                 ret
-; desc_in_text -- Z iff the descriptor at HL has a length and its bytes lie below
-; VARTAB, i.e. in the program text (mid_own uses the same rule). Such a string costs
+; desc_in_text -- DE = the bytes of the descriptor at HL; Z iff they lie, an empty string's too, below VARTAB, i.e. in the program text (mid_own uses the same rule). Such a string costs
 ; the string space nothing when assigned, as on the VG-8020: the rule is where the
 ; bytes are, not what kind of operand it was.
 ;   in: HL = a descriptor. Clobbers A, DE, HL.
 desc_in_text:
-                ld      a,(hl)
-                or      a
-                jr      z,dit_no            ; "" is never stored by reference
                 inc     hl
                 ld      e,(hl)
                 inc     hl
@@ -53,7 +49,7 @@ dit_no:
                 or      1                   ; NZ
                 ret
 
-; --- the string stores: the text in BUF, or A bytes at HL, into (TGT_ADDR); the string in hand (STRPTR) into HL ---
+; --- the string stores: the text in BUF, or A bytes at HL, into the target at DE; the string in hand (STRPTR) into HL ---
 ; Bytes that lie in the program text are stored by reference and cost no string space, as on the VG-8020 (a literal, a
 ; DATA item); an edit, NEW or LOAD clears the variables, so no reference can dangle. Any other string is copied.
 ; Evidence: probes/basic/basic_probe_litref.py, probes/basic/basic_probe_readref.py.
@@ -61,8 +57,8 @@ buf_string:                                 ; the text in BUF, up to its 0
                 ld      hl,BUF
                 call    text_len
 buf_store:                                  ; A bytes at HL
-                call    mk_rvdesc
-                ld      hl,(TGT_ADDR)
+                call    mk_rvdesc           ; (DE is kept)
+                ex      de,hl
 let_ref_at:
                 push    hl                  ; [the target]
                 ld      hl,(STRPTR)
@@ -70,17 +66,21 @@ let_ref_at:
                 call    desc_in_text        ; Z: the bytes are in the program text
                 pop     hl
                 pop     de
+                push    hl
                 jr      nz,lra_copy
                 ld      bc,3
                 ldir
-                ret
+                jr      lra_drop
 lra_copy:
-                ld      bc,(TEMPPT)
-                push    bc
                 call    str_store
                 pop     hl
-                ld      (TEMPPT),hl         ; the string's temporary goes
-                ret
+                jp      c,str_drop          ; a temporary's bytes went over to the variable
+                call    str_drop
+                ld      de,RVDESC           ; a copy was made: the references free its descriptor too
+                jp      H_FRET
+lra_drop:
+                pop     hl
+                jp      str_drop            ; the string's temporary goes
 
 ; ===========================================================================
 ; Shared low-region helpers. Page 1 reaches them by ordinary in-slot call (page 1 and
@@ -130,10 +130,9 @@ sel_close_q:
 sel_close:
                 ; HL = cursor past the operand
                 ld      a,b                 ; A = length
-                pop     de                  ; DE = literal start (RVDESC.ptr target)
+                pop     de                  ; DE = the literal's bytes
                 push    hl                  ; guard the advanced cursor
-                ex      de,hl               ; HL = literal start (mk_rvdesc's body)
-                call    mk_rvdesc           ; RVDESC := [len][ptr]; HL = RVDESC
+                call    str_push            ; a temporary, as on the references: eleven of them open are too many
                 jp      sfi_done
 
 
@@ -141,7 +140,7 @@ sel_close:
 ; print.asm / printusing reach it by in-slot call.
 ; Clobbers A, B, HL.
 print_strval:
-                ld      hl,(STRPTR)
+                call    fn_str
                 ld      b,(hl)              ; B = length
                 ld      a,b
                 or      a
@@ -150,6 +149,8 @@ print_strval:
 psv_lp:
                 ld      a,(hl)
                 rst     $18                 ; screen, printer or file; preserves all
+                cp      13
+                call    z,cr_col
                 inc     hl
                 djnz    psv_lp
                 ret
@@ -183,20 +184,12 @@ curlin_direct:
                 ld      hl,ENDPRG
                 ld      (SAVTXT),hl
                 ret
-; skipsp_test -- skip spaces at (HL); A = the first non-space char, Z iff it is the terminator.
-skipsp_test:
-                dec     hl
-                rst     $10
-                or      a
-                ret
-
 
 ; --- str_hold / str_resolve: a string operand kept while more is evaluated ----
 ; str_hold: (STRPTR) = the operand -> HL = the one word to keep. A scalar or a temp
 ; stays put, so the word is its descriptor's address. An array element moves when a
 ; new scalar shifts the arrays, but never within them: the word is its distance from
-; ARYTAB, below $8000. A literal's descriptor (RVDESC) is every literal's, so it goes
-; on the temp stack, pointing at the program text: no copy. Anything else is copied.
+; ARYTAB, below $8000. A literal is a temporary. Anything else is copied.
 ; Clobbers A, BC, DE; a copy clobbers everything.
 ; str_resolve: that word -> HL = the descriptor now. Clobbers flags.
 str_hold:
@@ -217,21 +210,12 @@ str_hold:
                 rst     $20
                 pop     hl
                 ret     c                   ; an element
-shl_other:                                  ; a temp or a work cell
                 ld      hl,(STRPTR)
-                call    desc_in_text
-                jp      nz,str_own
-                ld      de,(TEMPPT)
-                ld      hl,TEMPBASE-3
-                rst     $20
-                jp      c,err_formula
-                ld      hl,(STRPTR)
-                ld      bc,3
-                push    de                  ; the slot
-                ldir
-                ld      (TEMPPT),de
-                pop     hl
-                ret
+                ld      de,PARM1
+                rst     $20                 ; above the temporaries lie only a running call's formals: a call
+                ret     nc                  ; inside it puts them back in their place
+shl_other:
+                jp      str_own             ; a temp stays, a work cell is copied
 str_resolve:
                 bit     7,h
                 ret     nz
@@ -260,18 +244,13 @@ fn_str:
                 call    str_only
                 ld      hl,(STRPTR)
                 jp      str_release_top     ; keeps HL
-fn_len:
-                call    fn_str
-                ld      a,(hl)
-                jp      ev_ret_e
 fn_asc:
                 call    fn_first
                 jp      ev_ret_e
 fn_first:                                   ; A = the string's first character; none is Illegal function call
                 call    fn_str
                 ld      a,(hl)
-                or      a
-                jp      z,err_illegal
+                call    err_ill_0
                 call    pu_deref_body
                 ld      a,(hl)
                 ret
@@ -311,18 +290,20 @@ fn_chr:
                 jp      shx_fill            ; E = the character
 
 ; STR$(n): the decimal text of n as PRINT shows it, without the blank behind it.
-; Evidence: evidence/strflt_probe.py.
+; Evidence: evidence/strflt_probe.py@75c35e018.
 fn_strd:
                 call    num_text
 fn_text:                                    ; the text at HL, up to its 0, as a new string
-                call    text_len
-                push    hl
-                call    str_temp_alloc      ; DE = its bytes
-                pop     hl
-                ld      c,a
-                ld      b,0
-                ldir
+                call    str_text            ; a temporary for it where it is, and one with a copy
+                ld      e,a
+                ld      d,0
+                call    str_piece
                 jp      str_is
+; str_text: the text at HL, up to its 0 -> HL = a temporary for it, A = its length
+str_text:
+                call    text_len
+                ex      de,hl
+                jp      str_push
 ; text_len: A = the length of the text at HL, up to its 0. Clobbers BC; HL is kept.
 text_len:
                 push    hl
@@ -368,7 +349,7 @@ ev_optab:
                 dw      fn_hex              ; $9B HEX$
                 dw      fn_lpos             ; $9C LPOS
                 dw      fn_bin              ; $9D BIN$
-                dw      fac_to_int_strict_reset ; $9E CINT
+                dw      fac_to_int_strict ; $9E CINT
                 dw      fac_to_sng          ; $9F CSNG
                 dw      fac_to_dbl          ; $A0 CDBL
                 dw      fn_fix              ; $A1 FIX
@@ -451,54 +432,13 @@ maxf_set:
                 ld      b,h
                 ld      c,l
                 ld      de,(HIMEM)
-                pop     af
-                push    af
                 call    mem_layout
                 ld      bc,MAXF_ROOM
                 call    mem_fit
-                call    mem_set
                 pop     af
                 ld      (MAXF),a
+                call    mem_set
                 pop     hl
-                ret
-
-; heap_cells: the cells that follow from MEMSIZ: FRETOP = MEMSIZ (nothing in the string space), FILTAB = MEMSIZ + 2 and
-; the table there, a word for each file's block, the first right behind the table and FCH_BLKSZ from one to the next,
-; as the CF-3300 has it after MAXFILES=2; NULBUF = 9 into file 0's block. A disk ROM finds the blocks here.
-; Clobbers A, B, C, H, L.
-; Evidence: evidence/AE_bfiles_tab.out.
-heap_cells:
-                push    de
-                ld      hl,(MEMSIZ)
-                ld      (FRETOP),hl
-                inc     hl
-                inc     hl
-                ld      (FILTAB),hl
-                ld      a,(MAXF)
-                inc     a
-                ld      b,a                 ; B = how many files, file 0 too
-                add     a,a
-                ld      e,a
-                ld      d,0
-                push    hl
-                add     hl,de
-                ex      de,hl               ; DE = file 0's block
-                ld      hl,9
-                add     hl,de
-                ld      (FILTAB+2),hl       ; NULBUF
-                pop     hl
-ftf_lp:
-                ld      (hl),e
-                inc     hl
-                ld      (hl),d
-                inc     hl
-                push    hl
-                ld      hl,FCH_BLKSZ
-                add     hl,de
-                ex      de,hl               ; DE = the next block
-                pop     hl
-                djnz    ftf_lp
-                pop     de
                 ret
 
 ; mxf_require_end: MAXFILES's operand must be the last thing in the statement.
@@ -510,7 +450,7 @@ ftf_lp:
 
 ; msg_redo: data, read by `ld hl,msg_redo` only (basic/input.asm).
 ; Evidence: tools/pin_plan.py.
-msg_redo:       db      "?Redo from start",0
+msg_redo:       db      "?Redo from start",13,10,0
 ; rn_undefined -- RENUM's report text.
 rn_undefined:   db      "Undefined line ",0
 
@@ -531,21 +471,54 @@ flt_neg:
 ; CVD use $2F08, its MKI$ / MKS$ / MKD$ $2F10 and $2EF3). Each copies VALTYP bytes; "DAC" is DAC+2 for
 ; VALTYP 2 or 3 and DAC for 4 or 8. Measured on the reference: out HL and DE past the bytes, B = 0,
 ; C kept, A the last byte (evidence/mathpack_bb.py, evidence/AE_nmscalbas_ref.out).
+lg_and:         and     e
+                ret
+
 ; DRAW and PLAY's parts here
     IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    1
-                include "basic/mcl.asm"
-MCL_PART        defl    6
-                include "basic/mcl.asm"
-MCL_PART        defl    10
-                include "basic/mcl.asm"
-    ELSE
-MCL_PART        defl    13
-                include "basic/mcl.asm"
+CIRCLE_PART     defl    9
+                include "basic/circle.asm"
     ENDIF
 ; The descriptor of every string that was never set: its length, 0. In page 0, as the references have theirs, where a
 ; cartridge in page 1 can read it.
 STR_EMPTY:      db      0
+; --- neg_de: DE = -DE (two's complement). Clobbers A. ----------------------
+; Below $4000: IMULT and IDIV need it, which games call with their own memory in page 1.
+neg_de:
+                xor     a
+                sub     e
+                ld      e,a
+                sbc     a,a                 ; the borrow
+                sub     d
+                ld      d,a
+                ret
+; --- a ,R program that loads a BASIC program ---------------------------------
+; Such a program is machine code that loads its BASIC program itself and sets the
+; published VARTAB to the program's end. ARYTAB would still sit at the old end, inside
+; the new program's text, so when it lies below VARTAB there are no variables and no
+; arrays. (On the VG-8020 the variables are unusable after such a move too, until the
+; RUN resets them.) The $6CF3 pin comes here too (it jumps to lh_back).
+lh_adopt:                                   ; HL = the statement cursor
+                push    hl
+                ld      hl,(ARYTAB)
+                ld      de,(VARTAB)
+                rst     $20
+                call    c,vars_empty
+                pop     hl
+                ret
+; comma_addr -- a comma and an address, BSAVE's (basic/tapefile.asm)
+comma_addr:
+                rst     $08
+                db      ','
+                jp      eval_addr
+    IF DEFINED MSX2_BASIC
+; exr_go -- a function of the sub-ROM's RAM disk (basic/extdev.asm): H.GEND is called for it too, as for GRP:, CRT:, LPT: and CAS:
+exr_go:
+                call    H_GEND
+                ld      ix,SUB_MEMDEV
+                ld      iy,(EXBRSA - 1)     ; IYh = its slot
+                jp      CALSLT
+    ENDIF
                 ds      $2EF3 - $, $00
 ms_vmove:                                   ; $2EF3: (DE) to (HL)
                 ld      a,(VALTYP_PUB)
@@ -559,6 +532,10 @@ mvm_dac:
                 inc     hl
                 inc     hl                  ; an integer or a descriptor: DAC+2
                 ret
+fmk_back:
+                ei                          ; a CALLF returns DI
+                jp      usr_value
+
                 ds      $2F08 - $, $00
 ms_movfm:                                   ; $2F08: (HL) to "DAC"
                 ex      de,hl
@@ -578,40 +555,14 @@ mvm_lp:
                 inc     hl
                 djnz    mvm_lp
                 ret
-; --- ex_wait: WAIT port,mask[,xor] -------------------------------------------
-; Spin until `(INP(port) XOR xor) AND mask` is non-zero.
-; `mask = 0` never terminates, on the reference too: that is the documented
-; behaviour (WAIT blocks on a hardware line), not a bug to guard.
-; Registers in the loop: D = mask, E = xor, C = port.
-;   in:  HL -> the WAIT token (the stmt_table contract, as for ex_out)
-ex_wait:
-                call    eval_addr           ; DE = port (checked, as OUT's is)
-                call    vdp_comma_byte      ; BC = the port, DE = the mask
-                push    bc                  ; wt_go pops it after the optional xor
-                                            ; (the mask is NOT optional)
-                                            ; DE = mask, 0..255: the byte check
-                                            ; matches the VG-8020, which raises 5 for
-                                            ; `WAIT 1,256` and 6 for `WAIT 256*256,1`
-                                            ; Evidence: evidence/t6enum_b9.out.
-                ld      d,e                 ; D = mask
-                ld      e,0                 ; E = xor, defaulted
-                call    skip_comma
-                jr      nz,wt_go            ; two-argument form
-                push    de                  ; guard mask+default across the eval
-                call    eval_byte_arg   ; DE = xor, 0..255 (`WAIT 1,1,256` is 5)
-                ld      a,e
-                pop     de
-                ld      e,a                 ; E = the given xor
-wt_go:
-                pop     bc                  ; BC = port (C = the port number)
-                                            ; Overflow, exactly as do_out treats it
-wt_lp:
-                in      a,(c)
-                xor     e
-                and     d
-                jr      z,wt_lp             ; still masked off -> keep waiting
-                ret                         ; `in` preserves HL, so no guard is
-                                            ; needed (as in do_out below)
+; CKCNTC ($00BD): ISCNTC (basic/biosfnk.asm), and after a break there is nowhere for CONT to go on. WAIT and INPUT$ use it. In page 0.
+; Evidence: evidence/brkcont_probe.out.
+ckcntc:
+                push    hl
+                ld      hl,0
+                call    iscntc
+                pop     hl
+                ret
 
 ; --- ex_copy: COPY "src" TO "dst" ---------------------------------------------
 ; Calls the hook the way MS-BASIC does: HL = the text past the token, A = its first
@@ -644,15 +595,87 @@ ms_strini:
                 call    sst_put
                 pop     hl
                 ret
-CIRCLE_PART     defl    3
-                include "basic/circle.asm"
+; exc_tape -- exc_hook's for the tape: B = the function, HL = the block, C = the byte to write.
+exc_tape:
+                ld      a,b
+                cp      8
+                jp      z,cas_get           ; the next byte
+                cp      6
+                jp      z,cas_wbyte_c
+                cp      14
+                jp      z,ext_eof2
+                cp      2
+                jp      z,ext_close
+                jp      err_illegal         ; LOC, LOF, FPOS
+
 ; DRAW and PLAY's parts here
     IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    40
+MCL_PART        defl    7
                 include "basic/mcl.asm"
     ENDIF
+                ds      $2F5C - $, $00
+; XDCOMP ($2F5C), the math pack's: DAC against ARG, both doubles. A = $FF with S and carry, 0 with Z, or 1. Evidence: evidence/dblentry_probe.py.
+                call    fp_cmp
+                sub     2
+                ret     z
+                ret     c
+                dec     a
+                ret
+; --- PDL(n) / PAD(n): analog input devices ------------------------------
+; Evidence: docs/spec-basic-input-devices.md §9.
+; Thin wrappers over C-BIOS's GTPDL ($00DE) / GTPAD ($00DB), which keep no register.
+fn_pdl:                                     ; PDL(n): 0..255 paddle dial position
+                ld      b,13                ; 1..12
+                call    fn_max
+                call    err_ill_0
+                call    GTPDL
+                jp      ev_ret_e
+
+; --- new_prog: clear the stored program (NEW) --------------------------------
+; Empty program = a $0000 link word at the text base. Clobbers everything.
+; Every open file is closed first, but not file 0, from which LOAD reads. The cold boot's early reset enters at new_prog_quiet, without the hooks.
+new_prog:
+                call    new_prog_quiet
+                call    hrunc
+                jp      clear_vars
+
+; mid_own: a READ string is in the DATA text, below the variables. MID$ does not write there, as on the VG-8020: a second READ
+; gives the old text, and LIST shows it. So such a string gets a copy in the string space first (no room: Out of string space).
+; DE = the string. Keeps HL.
+mid_own:
+                push    hl
+                push    de
+                ex      de,hl
+                call    desc_in_text
+                pop     de
+                ld      h,d
+                ld      l,e
+                call    z,str_store
+                pop     hl
+                ret
+; ===========================================================================
+; String functions: HEX$/OCT$/SPACE$ (Group A, $FF-
+; prefixed), STRING$ ($E3, Group B) and INSTR ($E5, Group C), per
+; docs/spec-basic-string-functions.md. Group A mirrors CHR$/STR$ above; Group B/C
+; are single-byte reserved-word tokens. All are reached through ev_optab.
+;
+; Clean-room: original code. Verb semantics (unsigned-16 HEX$/OCT$ text, STRING$
+; numeric-code-vs-string-first-byte dual form, INSTR 1-based search) are from the
+; public MSX-BASIC language reference, checked black-box on the Philips VG-8020.
+; The STRMAX clamp / negative-length error are zerobas's own design. No
+; disassembly.
+; ===========================================================================
+
+                ds      $2F8A - $, $00
+                jp      ms_frcint           ; $2F8A: FRCINT (basic/pubent-math.inc)
 ; RND's multiplier (basic/math-rnd.asm), MSD first, as a double, whose lead byte nothing reads
 RND_A:          db      $40,$21,$13,$24,$86,$54,$05,$19
+; --- eval_any: eval for a caller that takes either type ---------------------
+; out: as eval; FACTYP = 3 for a string, and then STRPTR -> its descriptor.
+eval_any:
+                call    ev_arg              ; (a call: the stack is as deep as on the references, FRE(0) shows it)
+                ret
+
                 ds      $2F99 - $, $00
 makint:                                     ; $2F99
 ; MAKINT ($2F99), a published entry (MSX2 Technical Handbook): DAC := the integer HL. A disk ROM's EOF
@@ -685,7 +708,7 @@ ms_makint:
 ; (basic/program.asm) has already consumed it. Clobbers A, BC, DE, HL.
 ;
 ; A$ and B$ are [len:1][ptr:2] descriptors. The write target is A$'s current body
-; (dereferenced from (TGT_ADDR), +n-1 for the 1-based position); the overwrite is in
+; (dereferenced from its descriptor, +n-1 for the 1-based position); the overwrite is in
 ; place inside A$'s own heap body, so no realloc is needed.
 ; Evidence: evidence/midextra_run.out.
                                             ; (`MID$(5,1)="X"` is 2 on the VG-8020)
@@ -697,16 +720,21 @@ ms_makint:
 ex_mid_stmt:                                ; HL behind the token, from ex_ff_stmt
                 rst     $08
                 db      '('
-                call    req_letter          ; a target that is not a name is Syntax error
-                call    str_target_parse    ; it exists from here on, whatever fails below
-                rst     $08
-                db      ','
-                call    eval_pos_arg        ; DE = n, 1..255 (or aborts)
-                push    de                  ; [n]
+                call    ptr_named           ; the variable exists from here on, whatever fails below; called from here, not through
+                call    str_only            ; str_target_parse: FRE(0) in a subscript counts the stack
+                push    de                  ; [the target]
+                call    mid_own             ; a string in the program's text gets a copy first, whatever fails below
+                call    comma_byte       ; DE = n, 0..255 (or aborts)
+                call    err_ill_0
+                push    de                  ; [the target][n]
+                push    de                  ; a word as the references hold: FRE(0) in m counts the stack
                 call    skip_comma
                 ld      e,$FF               ; no m: 255
                 call    z,eval_byte_arg     ; DE = m, 0..255 (or aborts)
-                push    de                  ; [n][m]
+                pop     bc
+                pop     bc
+                ld      b,e
+                push    bc                  ; [the target][m and n]
                 rst     $08
                 db      ')'
                 rst     $08
@@ -714,13 +742,16 @@ ex_mid_stmt:                                ; HL behind the token, from ex_ff_st
                 call    str_eval            ; STRPTR -> the new text
                                             ; B$; HL = post-B$ cursor, CF=ok
                 ; n characters in, as many as m, the rest of A$ and B$ allow are written over A$'s bytes; its length stays.
-                pop     bc                  ; C = m
-                pop     de                  ; E = n
-                push    hl                  ; [the cursor]
-                ld      hl,(TGT_ADDR)
+                pop     de
+                ex      (sp),hl             ; [the cursor], HL = the target
+                ld      a,d
+                ld      c,a                 ; C = m, E = n
+                or      a
+                jr      z,ems_end           ; m = 0: nothing is done, wherever n is
+                push    hl
                 ld      a,(hl)
                 sub     e
-                jp      c,err_illegal        ; n is behind A$'s end
+                jp      c,ems_bad            ; n is behind A$'s end
                 inc     a                   ; the characters from n on
                 cp      c
                 jr      nc,ems_cap
@@ -732,14 +763,11 @@ ems_cap:
                 jr      nc,ems_count
                 ld      c,a
 ems_count:                                  ; C = how many
-                push    hl                  ; [B$]
+                ex      (sp),hl             ; [B$], HL = the target
                 push    bc
                 dec     e
                 push    de                  ; [B$][how many][n-1]
-                ld      hl,(TGT_ADDR)
-                call    mid_own             ; a string in the program's text gets a copy first
-                ld      hl,(TGT_ADDR)
-                call    pu_deref_body
+                call    pu_deref_body       ; HL = its bytes
                 pop     de
                 ld      d,0
                 add     hl,de
@@ -749,62 +777,114 @@ ems_count:                                  ; C = how many
                 ld      a,c
                 or      a
                 call    nz,str_copy_n
-                jp      pop_exec
+ems_end:
+                call    fn_str              ; B$'s temporary goes
+                pop     hl
+                ret
 
 
 ; $3042, a math-pack entry a disk ROM calls directly (the NMS 1200's LOF / LOC): DAC to a double.
 ; The body is basic/pubent-math.inc's; 
-CIRCLE_PART     defl    6
-                include "basic/circle.asm"
+evabs_float:
+                ld      a,(FAC)
+                and     $7F
+                ld      (FAC),a
+                ret
+
+; --- gfx_mode_gate: a drawing statement needs SCREEN 2 or 3 -----------------
+; (docs/spec-basic-lineerr.md.) The ordering rule:
+;
+;   a graphics statement moves the work area to the point its mandatory
+;   arguments resolve to, and refuses a wrong SCREEN mode immediately after
+;   that -- after every fault the mandatory arguments can raise, and before the
+;   first optional argument is looked at.
+;
+; Measured on the VG-8020 and the CF-3300 at all five verbs that have a precheck:
+; in SCREEN 0 `PSET((Q$<5),21)` is ERR 13 and `PSET(20,21),0*(1/0)` is ERR 5, so
+; the gate lies strictly between the coordinate and the colour; the second also
+; leaves GRPACX/GRPACY and GXPOS/GYPOS on (20,21), so the work-area write lies
+; before the gate. The same holds for LINE, for CIRCLE across its two mandatory
+; arguments (a bad radius is ERR 13, a bad colour ERR 5) and for PAINT.
+;
+; parse_coord and coord_first (basic/pubent-coord.inc) move the work area; the gate is called behind them, and for
+; CIRCLE behind the radius. That site gates on every int request, not just the first: gating twice is the same as
+; gating once (the second test can only pass).
+;
+; BC, DE and HL are all preserved --
+; every caller still holds the cursor in HL, and PSET's caller still needs the
+; point in BC/DE for its own range test. Clobbers A only.
+gfx_mode_gate:
+                call    text_mode               ; carry: SCREEN 0/1
+                ret     nc
+                jp      err_illegal            ; SCREEN 0/1 -> Illegal function call
+
+; --- ptr_get: the variable or array element named at HL, made if it does not exist ---
+; in:  HL = the name's first letter.
+; out: DE = its value (a string: its descriptor), A = its type, HL past the reference and the blanks behind it.
+; Clobbers BC, IX.
+ptr_get:
+                call    vnk_paren           ; BC = the name, (FACTYP) = its type; Z: `(` follows
+                jr      z,ptg_ary
+ptg_scalar:                                 ; FOR's, which takes no element: BC, (FACTYP) as var_name_key leaves them
+                push    hl
+                call    var_alloc_or_find
+                ex      de,hl
+                pop     hl
+                jr      ptg_type
+ptg_ary:
+                call    ary_op0_vt          ; makes the array on its first use
+ptg_type:
+                ld      a,(FACTYP)
+                ret
+
+; --- skip_stmt_tail: advance HL to this statement's ':' or EOL --------------
+; `GOSUB <line> ZZ` is accepted and the tail is never executed; the resume point is
+; after the statement (not after the line): `GOSUB 100 ZZ:A=A+10` still runs the
+; `:` statement.
+; It preserves BC because BC is the branch target (req_lineno returns
+; the target line there), and tok_skip_to takes its terminator in C.
+;   in:  HL -> the rest of the statement.   out: HL on ':' or the 0 terminator.
+;   clobbers A (tok_skip's own; HL is the point).
+; Evidence: `GOSUB <line> ZZ` is accepted on both references.
+skip_stmt_tail:
+                push    bc
+                ld      c,COLON
+                call    tok_skip_to
+                pop     bc
+                ret
+
                 ds      $3042 - $, $00
 ms_todbl_ent:                               ; $3042
                 jp      ms_todbl
 
-; mid_own: a READ string is in the DATA text, below the variables. MID$ does not write there, as on the VG-8020: a second READ
-; gives the old text, and LIST shows it. So such a string gets a copy in the string space first (no room: Out of string space).
-; HL = the string. Clobbers everything.
-mid_own:
-                push    hl
-                call    desc_in_text
-                pop     hl
-                ret     nz
-                ld      d,h
-                ld      e,l
-                jp      str_store
-; ===========================================================================
-; String functions: HEX$/OCT$/SPACE$ (Group A, $FF-
-; prefixed), STRING$ ($E3, Group B) and INSTR ($E5, Group C), per
-; docs/spec-basic-string-functions.md. Group A mirrors CHR$/STR$ above; Group B/C
-; are single-byte reserved-word tokens. All are reached through ev_optab.
-;
-; Clean-room: original code. Verb semantics (unsigned-16 HEX$/OCT$ text, STRING$
-; numeric-code-vs-string-first-byte dual form, INSTR 1-based search) are from the
-; public MSX-BASIC language reference, checked black-box on the Philips VG-8020.
-; The STRMAX clamp / negative-length error are zerobas's own design. No
-; disassembly.
-; ===========================================================================
-
-; --- fn_hex / fn_oct / fn_bin: the radix-text family -------------
-; HEX$(n) / OCT$(n) / BIN$(n) -> text of n viewed as an unsigned 16-bit value,
-; base 16 / 8 / 2, no leading zeros, always >=1 digit (HEX$(0)="0",
-; HEX$(-1)="FFFF"). One body, three entries: the only parameter is the mask of a
-; digit's bits, kept across `eval` on the stack.
-fn_hex:
-                ld      c,$0F
-                jr      fn_radix
-fn_oct:
-                ld      c,$07
-                jr      fn_radix
-fn_bin:
-                ld      c,$01
-fn_radix:                                   ; C = the mask
-                push    bc
-                call    fac_to_int_addr     ; DE = n: the address domain
+; The colour's byte at HL: the bits in C stay, those in B are set. Then the text's cursor comes from below the return address
+; and the place goes there. Out: Z iff a comma follows, HL on it.
+psp_merge:
+                call    RDVRM
+                and     c
+                or      b
+                call    WRTVRM
+                ex      de,hl
                 pop     bc
-                ex      de,hl
-                call    radix_text
-                ex      de,hl
-                jp      fn_text
+                pop     hl
+                push    de
+                push    bc
+                ld      a,(hl)
+                cp      ','
+                ret
+
+; DRAW and PLAY's parts here
+    IF NOT DEFINED MSX2_BASIC
+MCL_PART        defl    21
+                include "basic/mcl.asm"
+MCL_PART        defl    25
+                include "basic/mcl.asm"
+    ELSE
+MCL_PART        defl    17
+                include "basic/mcl.asm"
+MCL_PART        defl    47
+                include "basic/mcl.asm"
+    ENDIF
 ; radix_text: HL in base C+1 (C = 1, 7 or 15) -> DE = its digits, which end at FOUTBUF+16 with a 0 behind them.
 ; Clobbers A, B, HL.
 radix_text:
@@ -874,8 +954,25 @@ str_fill:                                   ; shx_fill, and HL is kept
                 pop     hl
                 ret
 
-; STRING$(n,c) / STRING$(n,x$) -> n copies of a character, given as its code or as a string's first character. An empty
-; string is Illegal function call, after the test for the `)`. Entered with HL on the token.
+; $30D1, the math pack's INT behind its test of the type: DAC := the largest whole number that is not above it. A disk ROM calls it
+; with its own code in page 1, so all of it is in page 0. fp_trunc cuts toward 0; a negative number that lost digits by it is one
+; less, and a double. Clobbers A, BC, DE, HL. Evidence: evidence/dbldiv_probe.py.
+                ds      $30D1 - $, $00
+ms_int:
+                call    dac_dbl
+                ld      de,(DAC)            ; E bit 7 = the sign; fp_trunc keeps DE
+                call    fp_trunc            ; CF: a fraction was dropped
+                ret     nc
+                bit     7,e
+                ret     z
+                ld      hl,ARG
+                ld      de,1
+                xor     a
+                call    dbl_uint
+                jp      fp_sub
+
+; STRING$(n,c) / STRING$(n,x$) -> n copies of a character, given as its code or as a string's first character. The `)` is
+; looked for before the character: a code above 255 or an empty string is Illegal function call after that. Entered with HL on the token.
 ; Evidence: evidence/stringempty_run.out.
 str_fn_string:
                 rst     $10
@@ -886,20 +983,18 @@ str_fn_string:
                 rst     $08
                 db      ','
                 call    ev_arg
-                rst     $28
-                jr      z,sfg_str
-                call    get_byte_arg        ; E = the character
-                rst     $08
-                db      ')'
-                jr      sfg_fill
-sfg_str:
                 rst     $08
                 db      ')'
                 push    hl
+                rst     $28
+                jr      z,sfg_str
+                call    get_byte_arg
+                jr      sfg_fill
+sfg_str:
                 call    fn_first
-                pop     hl
                 ld      e,a
-sfg_fill:
+sfg_fill:                                   ; E = the character
+                pop     hl
                 pop     af
                 jr      str_fill
 
@@ -908,69 +1003,11 @@ ev_byte:
                 call    ev_arg
                 jp      get_byte_arg
 
-; INSTR([p,]a$,b$) -> the 1-based place of b$ in a$, from place p (1) on; 0 if it is not there. The first argument's
-; type tells the forms apart. a$ is held as one word (str_hold) while b$ is evaluated. Entered with HL on the token.
-ev_f_instr:
-                rst     $10
-                rst     $08
-                db      '('
-                call    ev_logic
-                rst     $28
-                jr      nz,efi_place
-                ld      de,1
-                push    de                  ; [p]
-                jr      efi_have_a
-efi_place:
-                call    get_byte_arg
-                or      a
-                jp      z,err_illegal
-                push    de                  ; [p]
-                rst     $08
-                db      ','
-                call    ev_arg
-                call    str_only
-efi_have_a:
-                push    hl
-                call    str_hold            ; HL = the word that keeps a$
-                ex      (sp),hl             ; [p][a$]
-                rst     $08
-                db      ','
-                call    ev_arg
-                call    str_only
-                rst     $08
-                db      ')'
-                ; Nothing is evaluated after b$, so its descriptor is used where it is.
-                ex      (sp),hl
-                call    str_resolve         ; HL = a$'s descriptor, where it is now
-                pop     de                  ; the text
-                pop     bc                  ; C = p
-                push    de
-                ld      de,(STRPTR)         ; DE = b$'s
-                call    instr_search        ; HL = the 1-based match, or 0
-                ex      de,hl
-                pop     hl
-                jp      set_factyp2
-
-; ===========================================================================
-; String compare: the six relational operators on two string
-; operands (spec-basic-string-compare.md). ev_rel (expr.asm) factors a comparison
-; into "requested bits" (relop_bit + the compound-form merge) AND'd against an
-; "actual bit" (1=less/2=equal/4=greater) from the two operands, as cmp16_bits
-; does. This substitutes one thing: an unsigned-byte string comparator
-; (str_cmp_bits) producing that same 1/2/4 encoding, plus a type-mismatch signal
-; when a string meets a non-string.
-;
-; Clean-room: original code. Comparison semantics (unsigned byte-by-byte,
-; shorter-is-less, case-sensitive, §2) are the standard MSX-BASIC string-ordering
-; contract (public language reference), checked black-box on the Philips VG-8020
-; (probes/basic/basic_probe_str_cmp.py). The relation-bit encoding is zerobas's own
-; (matches cmp16_bits, expr.asm). No disassembly.
-; ===========================================================================
-
-; --- DSKO$ d,s: write the sector buffer to sector s --------------------------
-; (docs/spec-basic-dskio.md.)
-; H.DSKO is called as MS-BASIC calls it (HL past DSKO$, A = its byte): the disk ROM
-; parses, writes and leaves through NEWSTT, as KILL (ex_kill). Unclaimed (no disk
-; ROM): Illegal function call, before any argument is read.
-                ; Evidence: evidence/AE_sliceB_hooks.out.
-
+; DRAW and PLAY's parts here
+    IF NOT DEFINED MSX2_BASIC
+MCL_PART        defl    22
+                include "basic/mcl.asm"
+    ELSE
+MCL_PART        defl    38
+                include "basic/mcl.asm"
+    ENDIF

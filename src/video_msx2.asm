@@ -69,6 +69,7 @@ setmlt:
 clrspr:
                 ld      l,$F5
                 ld      h,0
+sub_hl:                                 ; the sub-ROM's entry HL
                 push    ix
                 push    hl
                 pop     ix
@@ -203,16 +204,17 @@ init_vdp:
 ; Input:   BAKCLR,
 ;          Z set: the main ROM's CLS does nothing with Z clear; the sub
 ;          ROM's CLS ignores the Z flag.
-; Changes: AF, BC, DE
+; Changes: AF, DE
 ; The sub-ROM's CLS draws the function key line again when it is on.
 cls_z:
                 ret     nz
+                or      a               ; NC: the call, not BASIC's statement
 cls:
                 push    hl
-                push    ix
-                ld      ix,$0115        ; CLS in the sub-ROM, with the function key line
-                call    extrom
-                pop     ix
+                push    bc
+                ld      hl,$0115        ; CLS in the sub-ROM, with the function key line
+                call    sub_hl
+                pop     bc
                 pop     hl
                 ret
 
@@ -336,7 +338,7 @@ tupc:
                 and     7
                 jr      nz,upc          ; not the cell's top row
                 call    gc_row
-                jp      z,gc_edge       ; the top cell row
+                jr      z,gc_edge       ; the top cell row
                                         ; else on into UPC
 
 ;--------------------------------
@@ -563,7 +565,7 @@ readc_bg:
 ;                 SCREEN 10: 0
 ; Registers: AF; SCREEN 5-8: HL = CLOC
 ; Remark   : SCREEN 3 and 10: the sub-ROM's SETC. SCREEN 5-8 here, with the
-;            VDP's PSET. LOGOPR is not used.
+;            VDP's PSET. LOGOPR is not used; SCREEN 10 sets it to 0.
 ;            SCREEN 2 and 4 hold two colours per 8 pixels: the bit of a pixel
 ;            in the pattern byte picks the colour byte's foreground (set) or
 ;            background (clear). SETC clears the bit if ATRBYT is the
@@ -651,15 +653,9 @@ setc_bitmap:
         IF VDP = V9958
                 call    yae_check       ; SCREEN 10: the sub-ROM's
                 jr      nz,setc_pset
-                push    hl
-                ld      hl,LOGOPR
-                ld      a,(hl)
-                ld      (hl),0
-                push    af
+                xor     a
+                ld      (LOGOPR),a      ; and stays 0, as on the FS-A1WSX
                 call    setc_multi
-                pop     af
-                ld      (hl),a
-                pop     hl
                 xor     a
                 ret
 setc_pset:

@@ -22,6 +22,11 @@ B_PTRGET  equ 5EA4h
 B_STRINI  equ 6627h
 B_FRESTR  equ 67D0h
 B_LINKER  equ 4253h             ; the lines' links from DE on
+B_NULOPN  equ 6AFAh             ; opens file A, D = the device, E = the mode
+B_FILBLK  equ 6A6Dh             ; HL = the block of file A
+B_CLOSF   equ 6B24h             ; closes file A
+B_FINPRT  equ 4AFFh             ; output goes to the screen again
+B_CRDO    equ 7328h             ; a new line
 B_CLSALL  equ 6C1Ch             ; closes every file
 B_VERSION equ 7D31h             ; prints BASIC's own first lines
 B_RUNLINE equ 4173h             ; runs the text behind HL as a typed line
@@ -35,14 +40,14 @@ LDIRVM  equ 005Ch
 ERAFNK  equ 00CCh
 TOTEXT  equ 00D2h
 KILBUF  equ 0156h
-RDPRIM  equ 0F380h
 LPTPOS  equ 0F415h
 CURLIN  equ 0F41Ch
-BUF     equ 0F55Eh
 VALTYP  equ 0F663h
 TEMPPT  equ 0F678h
 DSCTMP  equ 0F698h
 STREND  equ 0F6C6h
+ARYTAB  equ 0F6C4h
+NLONLY  equ 0F87Ch             ; not 0 while BASIC reads a program: then it does not close file 0
 VARTAB  equ 0F6C2h
 DAC     equ 0F7F6h
 ARG     equ 0F847h
@@ -109,28 +114,39 @@ X_DRIVE   equ 62
 
 ; --- the ways back to BASIC ---
 
-; A statement is done: HL = the text behind it.
-stmtend:
-        ld sp,(SAVSTK)
-        ld de,B_NEWSTT
-        push de
-        ei
-; BASIC's ROM in page 1, by RDPRIM of page 3, whose RET goes to what is on the stack. Keeps HL.
-tobasic:
-        in a,(PSL)
-        and 0F3h
-        ld d,a
-        jp RDPRIM
+; Every one returns through the inter-slot call that came here, so that the subslot register is as the caller had it: a program that wants RAM
+; in all four pages sets it itself (evidence/subslot_probe.py). SP is as at the start, unless a line says otherwise.
 
-; A function's value is in DAC. The inter-slot call's frame and BASIC's own return word go. DE = BASIC's HL.
-fnend:  call frame
-        add a,2
+; The end of a CALL statement: HL = the text behind it, no carry.
+stmtend:
+        or a
+binend: ei                      ; BSAVE's and BLOAD's too: their hooks have no word of BASIC's on the stack
+        ret
+
+; LOAD's end: BASIC goes on with the text in BUF, a RUN or a CLEAR, which set the stack anew.
+loadend:
+        ei
+        call frame
         ld l,a
         ld h,0
         add hl,sp
-        ld sp,hl
+        dec hl                  ; the inter-slot call's return word
+        ld (hl),high B_NEWSTT
+        dec hl
+        ld (hl),low B_NEWSTT
+        ld hl,BUF
+        ret
+
+; A statement's hook is done: HL = the text behind the statement. It goes back to whoever called the statement: BASIC's loop, or a program's
+; own machine code (evidence/stmtcall_probe.out). BASIC's own return word goes.
+finret: call finprt
+stmtret:
         ex de,hl
-        jr tobasic
+        ei
+; A function's value is in DAC. DE = BASIC's HL.
+fnend:  ex de,hl
+        ld iy,2
+        jr chret
 
 ; A = the bytes the hook's inter-slot call has on the stack: 6, 14 when this ROM's slot is expanded. Changes F.
 frame:  ld a,(MASTER)
@@ -227,7 +243,7 @@ co_1:   inc b
 ; A call of the kernel that must succeed; dosq gives the error in A, NZ, and after a disk error the disk's.
 dos:    call dosq
         ret z
-        call basicerr
+dos_e:  call basicerr
         jr raise
 dosq:   call SYSTEM
         or a
@@ -258,7 +274,7 @@ be_2:   ld a,c
         pop hl
         ret
 errtab: db E_NOFIL,53, E_FOPEN,64, E_EOF,55, E_IFNM,56, E_IPATH,56, E_PLONG,56, E_IDRV,62, E_DUPF,65, E_FILEX,65, E_DIRNE,65, E_DKFUL,66, E_DRFUL,67
-        db E_WPROT,68, E_NCOMP,69, E_WRERR,69, E_DISK,69, E_DATA,69, E_RNF,69, E_UFORM,69, E_SEEK,69, E_NDOS,60, E_BADFAT,60, E_NRDY,70, E_WDISK,70, E_WFILE,70
+        db E_WPROT,68, E_NCOMP,69, E_WRERR,69, E_DISK,69, E_DATA,69, E_RNF,69, E_UFORM,69, E_SEEK,69, E_NDOS,69, E_BADFAT,60, E_NRDY,70, E_WDISK,70, E_WFILE,70
         db E_FILRO,72, E_DIRX,73, E_NODIR,74, E_RAMDX,75, E_NHAND,67, E_NOPEN,59, E_IHAND,59, E_HDEAD,59, E_NORAM,7, E_DOT,56, E_IATTR,56, E_ACCV,61, 0
 
 ; --- BASIC's routines ---
@@ -277,6 +293,8 @@ frmqnt: ld ix,B_FRMQNT
 getbyt: ld ix,B_GETBYT
         jr calb
 frestr: ld ix,B_FRESTR
+        jr calb
+finprt: ld ix,B_FINPRT
         jr calb
 
 ; A = the character at HL that is no blank. Changes HL.
@@ -325,170 +343,217 @@ strexp: call frmevl
         pop hl
         or a
         ret
-; The same for a file name, which goes to (SECBUF). An empty one is an error.
+; A file name at HL, by BASIC's own routine, which calls H.PARD: h_pard puts it in (SECBUF). Out: HL behind it. A device's name is an error.
 nameexp:
-        call strexp
-        call devname
-; DE = a name, A = its length: to (SECBUF), with a 0 behind it; by putname: to IY. Blanks at its end go; without a directory, blanks in it are a point, as if the
-; name lay in the 8 and 3 places of a directory entry. The kernel refuses what is still wrong then. Keeps HL.
-setname:
-        push hl
-        ex de,hl
-        ld de,(SECBUF)
-        ld c,a
-        ld b,0
-        jr z,sn_bad
-        cp 64
-        jr nc,sn_bad
-        push de
-        ldir
-        xor a
-        ld (de),a
-        pop hl
-        push de
-        pop bc                  ; BC = its end
-        push hl
-sn_1:   dec bc
-        ld a,(bc)
-        cp ' '
-        jr nz,sn_2
-        xor a
-        ld (bc),a
-        or a
-        sbc hl,bc
-        add hl,bc
-        jr nz,sn_1
-sn_2:   pop hl
-        push hl
-        inc bc                  ; a 0 in it?
-        sbc hl,bc
-        ex de,hl
-        pop hl
-        push hl
-sn_3:   ld a,(hl)
-        or a
-        jr z,sn_4
-        cp '\'
-        jr z,sn_x
-        inc hl
-        jr sn_3
-sn_4:   sbc hl,bc
-        jr nz,sn_bad
-        pop hl
-        push hl
-sn_5:   ld a,(hl)               ; the first blanks
-        inc hl
-        or a
-        jr z,sn_9
-        cp ' '
-        jr nz,sn_5
-        dec hl
-        ld (hl),'.'
-        inc hl
-        ld d,h
-        ld e,l
-        call blanks
-sn_6:   ld a,(hl)
-        ld (de),a
-        inc hl
-        inc de
-        or a
-        jr nz,sn_6
-sn_x:   pop hl
-        pop hl
-        ret
-sn_9:   pop hl                  ; no blanks, no directory: what is longer than 8 goes on behind the point
-        push hl
-        inc hl
-        ld a,(hl)
-        dec hl
-        cp ':'
-        jr nz,sn_10
-        inc hl
-        inc hl
-sn_10:  ld b,8
-sn_11:  ld a,(hl)
-        or a
-        jr z,sn_x
-        cp '.'
-        jr z,sn_x
-        inc hl
-        djnz sn_11
-        ld a,(hl)
-        or a
-        jr z,sn_x
-        ld c,'.'
-        cp c
-        jr z,sn_x
-sn_12:  ld a,(hl)
-        ld (hl),c
-        inc hl
-        ld c,a
-        or a
-        jr nz,sn_12
-        ld (hl),a
-        jr sn_x
-sn_bad: jp nameerr
-
-; What is before a colon must be one letter, and there is no second colon. Otherwise the name of a device BASIC knows is "Bad drive name", and all else
-; "Bad file name", whatever is in the drive (evidence/diskdevname_probe.out). DE = the name, A = its length. Keeps A, DE, HL and Z.
-devname:
-        or a
-        ret z
-        push hl
-        push af
-        push de
-        ld b,a
-        ld c,1
-dn_1:   ld a,(de)
-        cp ':'
-        jr z,dn_2
-        inc de
-        dec c
-        djnz dn_1
-        jr dn_ok
-dn_2:   ld a,c
-        or a
-        jr nz,dn_dev
-        dec de
-        ld a,(de)
-        inc de
-        and 0DFh
-        sub 'A'
-        cp 26
-        jr nc,sn_bad
-dn_3:   dec b
-        jr z,dn_ok
-        inc de
-        ld a,(de)
-        cp ':'
-        jr nz,dn_3
-        jr sn_bad
-dn_ok:  pop de
-        pop af
-        pop hl
-        ret
-dn_dev: pop hl                  ; BASIC's own routine wants it as program text
-        pop bc
-        ld de,(SECBUF)
-        push de
-        ld a,'"'
-        ld (de),a
-        inc de
-        ld c,b
-        ld b,0
-        ldir
-        ld (de),a
-        inc de
-        xor a
-        ld (de),a
-        pop hl
         ld ix,B_FILEVL
         call calb
+        ld a,d
         cp 9
-        jr c,sn_bad
+        ret c
         ld a,X_DRIVE
         jp raise
+; DE = a name, A = its length, Z: 0. To (SECBUF), with a 0 behind it. It is read as the 8 and 3 places of a directory entry: blanks behind a short name,
+; or a point, end the name; blanks at the end go. Behind a full extension the kernels differ, see sn_9 (evidence/dos2names_probe.out). What
+; does not read so is an error, but with a directory in it, or as . and .., it goes to the kernel as it is, without blanks. Keeps HL.
+setname:
+        push hl
+        jp z,nameerr
+        cp 64
+        jp nc,nameerr
+        ld c,a
+        ld b,0
+        push bc
+        push de
+        ld h,d
+        ld l,e
+        xor a
+        cpir                    ; a 0 in it?
+        pop hl
+        pop bc
+        jp z,nameerr
+        push bc
+        push hl
+        ld de,(SECBUF)
+        ld b,c                  ; B = the characters left
+        ld c,8
+        ld a,b
+        dec a
+        jr z,sn_1
+        inc hl
+        ld a,(hl)
+        dec hl
+        cp ':'
+        jr nz,sn_1
+        dec b
+        ld a,(hl)
+        call sn_put
+        ld a,(hl)
+        call sn_put
+        inc b                   ; the letter and the colon are two of them, and do not count for the 8
+        ld c,8
+        ld a,b
+        or a
+        jp z,sn_ok              ; a drive alone
+sn_1:   ld a,b                  ; the name
+        or a
+        jp z,sn_ok
+        ld a,(hl)
+        cp '.'
+        jr z,sn_4
+        cp ' '
+        jr z,sn_2
+        call sn_chr
+        jr nz,sn_1
+sn_8th: ld a,b                  ; the 8 places are full
+        or a
+        jr z,sn_ok
+        ld a,(hl)
+        cp '.'
+        jr z,sn_5
+        jr sn_6
+sn_2:   ld a,c                  ; the blanks behind it: they are places too
+        cp 8
+        jr z,sn_raw
+sn_3:   inc hl
+        dec b
+        jr z,sn_ok
+        dec c
+        jr z,sn_8th
+        ld a,(hl)
+        cp ' '
+        jr z,sn_3
+        cp '.'
+        jr nz,sn_6
+sn_4:   ld a,c
+        cp 8
+        jr z,sn_raw             ; no name before it
+sn_5:   inc hl
+        dec b
+sn_6:   ld a,'.'
+        ld (de),a
+        inc de
+        ld c,3
+sn_7:   ld a,b                  ; the extension
+        or a
+        jr z,sn_ok
+        ld a,(hl)
+        cp ' '
+        jr z,sn_8
+        cp '.'
+        jr z,sn_raw
+        call sn_chr
+        jr nz,sn_7
+        jr sn_9
+sn_8:   inc hl                  ; behind a blank only blanks
+        dec b
+        jr z,sn_ok
+        dec c
+        jr z,sn_10
+        ld a,(hl)
+        cp ' '
+        jr z,sn_8
+        jr sn_raw
+sn_9:   ld a,b                  ; behind a full extension
+        or a
+        jr z,sn_ok
+        ld a,(hl)
+        cp ' '
+        jr z,sn_11
+        ld a,(MSXVER)
+        cp 3
+        jr z,sn_raw             ; more letters: the turbo R's kernel refuses them, kernel 2.20 cuts them off
+        ld a,(hl)
+        call sn_chr
+        jr sn_9
+sn_10:  ld a,b                  ; behind one with blanks in it
+        or a
+        jr z,sn_ok
+        ld a,(hl)
+        cp ' '
+        jr nz,sn_raw
+sn_11:  ld a,(MSXVER)
+        cp 3
+        jr z,sn_ok              ; a blank: on the turbo R it ends it all, on 2.20 only blanks may follow
+sn_12:  inc hl
+        dec b
+        jr z,sn_ok
+        ld a,(hl)
+        cp ' '
+        jr z,sn_12
+        jr sn_raw
+sn_ok:  pop hl
+        pop hl
+        jr sn_end
+sn_raw: pop de                  ; not 8 and 3
+        pop bc
+        ld h,d
+        ld l,e
+        ld a,c
+        cp 3
+        jr c,sn_r1
+        inc hl
+        ld a,(hl)
+        inc hl
+        cp ':'
+        jr z,sn_r1
+        ld h,d
+        ld l,e
+sn_r1:  ld a,(hl)
+        cp '.'
+        ld h,d
+        ld l,e
+        push bc
+        ld a,'\'
+        jr z,sn_r2
+        cpir
+sn_r2:  pop bc
+        jp nz,nameerr
+        ld h,d
+        ld l,e
+        push bc
+        ld a,' '
+        cpir
+        pop bc
+        jp z,nameerr
+        ex de,hl
+        ld de,(SECBUF)
+        ldir
+; The kernel's "parse pathname" looks at it before any drive is touched: what it leaves over is no name.
+sn_end: xor a
+        ld (de),a
+        push bc
+        ld de,(SECBUF)
+        ld bc,5Bh
+        call dos
+        ld a,(de)
+        or a
+        jp nz,nameerr
+        ld a,b                  ; bit 0 something, 1 a directory, 3 a main name
+        and 0Bh
+        dec a
+        jr nz,sn_good
+        ld a,c                  ; .DAT alone; a drive that is not there comes first
+        call needdrive
+        jp nameerr
+sn_good:
+        pop bc
+        pop hl
+        xor a
+        ret
+; A = a character of the name: to DE. Z: the last place. It does not come back for a \ or a colon.
+sn_chr: cp '\'
+        jr z,sn_no
+        cp ':'
+        jr z,sn_no
+sn_put: ld (de),a
+        inc de
+        inc hl
+        dec b
+        dec c
+        ret
+sn_no:  pop af
+        jr sn_raw
+sn_bad: jp nameerr
 
 ; ( a file name ) and the statement's end, for the CALL statements.
 nameparen:

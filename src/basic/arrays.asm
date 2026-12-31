@@ -29,14 +29,19 @@ fre_abort_low:
                 ; reference then reports "RESUME without error in <line>" from
                 ; inside the CONTinued handler). Raisers that never set the flag
                 ; store an already-0 value, a no-op.
-                xor     a
-                ld      (ONEFLG),a
+                call    oneflg_0
                 ; The line named is ERRLIN, not the current one: a bad DATA item is reported in the DATA
                 ; line, and a re-raise (`ON ERROR GOTO 0`) names the original one. $FFFF = a typed line,
                 ; which is not named.
                 ; Evidence: evidence/readerl_run.out.
-                call    out_scr             ; the screen, on a new line, before the hooks: a disk ROM prints its text at H.ERRP
+                call    out_scr             ; to the screen, on a new line, before the hooks
                 call    ms_crdonz
+                ld      a,(ERRFLG)
+                ld      e,a
+                xor     a
+                ld      d,a
+                ld      hl,err_texts
+                call    H_ERRP
                 call    err_text
                 ld      de,(ERRLIN)
 ; --- say_in_line: HL = a message, DE = a line ($FFFF: none) -> " in <line>" behind it, and back to the prompt ---
@@ -47,6 +52,9 @@ fre_abort_low:
 say_in_line:
                 push    de
                 call    H_ERRF              ; its handler may put another text in HL, as on the references
+                push    hl
+                call    txt_mode            ; only now: at the hooks a graphics screen is still up. Evidence: evidence/errmode_probe.out.
+                pop     hl
     IF NOT DEFINED MSX2_BASIC
                 ld      a,7
                 rst     $18
@@ -61,7 +69,7 @@ say_in_line:
                 jp      repl
 
 
-; --- ary_parse_call: BC = the name, D = the type, E = the op (0 use, 1 DIM), HL at the '(' ---
+; --- ary_parse_call: BC = the name, D = the type, E = the op (0 use, else DIM), HL at the '(' ---
 ; Evaluates the subscript list and applies it (ary_apply, basic/files.asm): out as there.
 ; Each subscript is stored as `\` and MOD convert theirs (rounded toward zero; past an integer is
 ; Overflow), and a negative one is Illegal function call at once, before the next is read, as on the
@@ -71,8 +79,8 @@ say_in_line:
 ; Stack between two subscripts: [count], the values with the last on top, [name], [type:op], [return].
 ; Clobbers A, BC, IX.
 ; Evidence: evidence/vartab_run.out.
-ary_op0_vt:                                 ; an element of the array BC of type (VARTYPE), HL on the `(`
-                ld      a,(VARTYPE)
+ary_op0_vt:                                 ; an element of the array BC of type (FACTYP), HL on the `(`
+                ld      a,(FACTYP)
                 ld      d,a
                 ld      e,0                 ; not DIM: makes the array on its first use
 ary_parse_call:
@@ -83,55 +91,83 @@ ary_parse_call:
                 inc     hl                      ; past the '('
 apsub_lp:
                 call    eval_int16_checked  ; DE = the subscript
-                bit     7,d
-                jp      nz,err_illegal
+                call    de_posint           ; (not ms_posint: FRE in a subscript counts the stack)
                 pop     bc
                 push    de
                 inc     b                   ; (a line holds far fewer than 256)
                 push    bc
                 call    skip_comma
                 jr      z,apsub_lp
+                cp      ']'
+                jr      z,apsub_end
                 rst     $08
                 db      ')'
+                db      $FE                 ; cp n: past the rst
+apsub_end:
+                rst     $10
                 ex      de,hl               ; DE = the text cursor
                 pop     bc
                 jp      ary_apply
 
-; --- vnk_paren: var_name_key, then skip_spaces / cp '(' ------------------------
-; DIM, ERASE and tgt_parse (vars.asm) all ask "is a `(` next, spaces aside?"
-; right after the name. Out: as var_name_key (BC = key, VARTYPE) + A = the
+; --- vnk_paren: var_name_key, then cp '(' ------------------------
+; DIM and ptr_get (vars.asm) all ask "is a `(` next, spaces aside?"
+; right after the name. Out: as var_name_key (BC = key, FACTYP) + A = the
 ; first non-space, HL on it, Z iff '('. No stack use, no error exit.
+req_name_p:                                 ; a letter must be next
+                call    req_letter
 vnk_paren:
                 call    var_name_key
-                call    skip_spaces
+arr_at:                                     ; the same for the character at HL
+                ld      a,(hl)
+; Z: A opens a list of subscripts, `(` or `[`; its end is `)` or `]`, whichever it began with. Evidence: evidence/arrbracket_probe.out.
                 cp      '('
+                ret     z
+                cp      '['
                 ret
-; --- ex_dim: DIM statement. HL enters on the DIM token. ---------------------
-; For each comma-separated NAME[(b0[,b1...])]: parse the name (a `$` string name
-; is live: docs/spec-basic-arrays-slice3-strings.md §5.2), then the bound
-; list via ary_parse_call (a DIM bound list has the same shape as a subscript
-; list), which also makes the array. Loops on ','.
-; An item with no `(` is accepted and ignored: it creates nothing, so
-; `DIM A:DIM A(2)` reports no Redimensioned array (as both references;
-; docs/spec-basic-dimbare.md). Only
-; the missing bound list is tolerated: `DIM A,`, a bare `DIM`, `DIM 1` and
-; `DIM $` still raise a syntax error and `DIM A(` still raises ERR 24.
-;
-ex_dim:
-                call    req_letter          ; a name, or Syntax error
-                call    vnk_paren           ; BC = the name, (VARTYPE) = its type
-                jr      nz,ed_next          ; no bound list: nothing is made
-                ld      a,(VARTYPE)
-                ld      d,a
-                ld      e,1                 ; op = DIM
-                push    de                  ; a word as the references hold: FRE(0) in a bound counts the stack
-                call    ary_parse_call
-                pop     de
-ed_next:                                    ; also behind a name with no bound list
-                call    skip_comma
-                jr      z,ex_dim
-                ret
+; Evidence: evidence/uplus_probe.py@75c35e018.
+ev_f_neg:
+                inc     hl
+                call    ev_pw               ; DE = operand (`^` binds tighter
+                                            ; than unary minus: -2^2=-4 and
+                                            ; 2^-3^2=2^-(3^2) fall out)
+                push    hl
+                ld      bc,fn_back
+                push    bc                  ; HL comes back there
+                call    neg_de_hl           ; HL = 0 - operand. P/V is set only for
+                                            ; the int16 operand $8000, which is its
+                                            ; own negation: 0-(-32768) = +32768 is
+                                            ; out of range
+                push    af                  ; carry P/V across the FACTYP read --
+                                            ; `cp 2` overwrites it with parity
+                ex      de,hl
+                rst     $28
+                jp      z,err_type
+                jp      p,evfn_flt
+                pop     af
+                ret     po                  ; int, no overflow -> DE is the answer
+                jp      sng_32768           ; int $8000: the true value is +32768,
+                                            ; which fits no int16: a single
+                                            ; (measured: docs/fixpoint8000-msx1-sweep.md §4.6)
 
+; inp_redo: ?Redo from start, then the WHOLE statement again, its prompt
+; included (the VG-8020 shows `P1? ` after the ?Redo). SAVTXT is this statement's
+; untouched start (exec_stmt captures it on entry), so re-executing it prints the
+; prompt as the first time. A bad field on a `??` line comes here too, and starts
+; over from the first variable. go_stmt sets the stack.
+inp_redo:
+                ld      hl,msg_redo
+                call    print_string        ; "?Redo from start"
+                ld      hl,(SAVTXT)
+                jp      go_stmt
+
+; DRAW and PLAY's parts here
+    IF NOT DEFINED MSX2_BASIC
+MCL_PART        defl    4
+                include "basic/mcl.asm"
+    ELSE
+MCL_PART        defl    44
+                include "basic/mcl.asm"
+    ENDIF
 ; --- ex_erase: ERASE statement. HL enters on the ERASE token. --------------
 ; docs/spec-basic-arrays-slice2-erase.md §4.1.
 ; For each comma-separated bare NAME (no bound/subscript list): parse the
@@ -142,12 +178,12 @@ ed_next:                                    ; also behind a name with no bound l
 ; Left to right, first bad name wins: names already processed stay erased.
 ;
 ex_erase:
-                call    req_letter          ; CF set = letter. This one peek covers
+                call    req_name            ; CF set = letter. This one peek covers
                                             ; every Tier-A "no name where a name is
                                             ; expected" case: bare ERASE (EOL), a
                                             ; leading/trailing/double comma, and a
                                             ; numeric argument (digit)
-                call    var_name_key        ; BC=key, HL past name; (VARTYPE) = 2/4/8, or
+                                            ; BC=key, HL past name; (FACTYP) = 2/4/8, or
                                             ; DEFTBL_STR for a `$` name and a DEFSTR-bare
                                             ; one alike
                 push    hl
@@ -156,31 +192,6 @@ ex_erase:
                 call    skip_comma
                 jr      z,ex_erase          ; next name
                 ret
-
-; --- ev_f_arr: array-element rvalue  A(i[,j...])  --------------------------
-; BC=key, (VARTYPE)=type, HL=cursor at '(' on entry (reached from ev_f_name,
-; expr.asm, right after var_name_key; ev_f reaches that only for a plain
-; letter, never a function token, so a '(' after a plain name is a subscript).
-; Resolves via ary_op0_vt (op=RESOLVE, auto-dim on read), then loads
-; FACTYP and FAC or DE like var_load_fac's value-field read.
-; An error in a subscript or in the resolve raises and does not return here.
-ev_f_arr:
-                call    ary_op0_vt     ; HL=cursor, DE=elem_addr
-                push    hl
-                ex      de,hl               ; HL = elem addr = the value field (DE dead)
-                ld      a,(VARTYPE)
-                call    vlf_value           ; var_load_fac's value-field read:
-                pop     hl                  ; FACTYP, then DE = int16 or FAC
-                ret
-
-; =============================================================================
-; String arrays (docs/spec-basic-arrays-slice3-strings.md).
-; A string element is a 3-byte descriptor, stored like a string variable's. What is
-; here is the glue at the two dispatch sites, reached from page-1 call sites through a
-; `$`-name-followed-by-`(` peek (interp.asm's ex_let_str, basic/strvar.asm's
-; ev_f_svar), both built on ary_op0_vt.
-; =============================================================================
-
 
 ; --- str_eval_arr: a string array element as an operand ---------------------
 ; BC = key, HL = the cursor at `(` (from ev_f_svar, basic/strvar.asm). STRPTR := the element,

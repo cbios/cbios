@@ -13,9 +13,9 @@ SYSTEM          equ     $F37D   ; SYSTEM sysvar: BDOS entry-point word
 ; page 0). MSX2 TH work area; that INIT populates them is confirmed by a
 ; black-box differential (provider-oracle-scope.md §8.8/§8.16). EXPTBL flags which
 ; primary slots are expanded (also declared in basic/sysvars.inc, same address).
-DOS_SIG         equ     'S'*256+'D' ; in BASENT_REQ, 'D','S' = MSX-DOS was booted (MSXDOS.SYS's $50A9 call sets it; the DOS -> BASIC restart keeps it); CALL SYSTEM refuses (5) without it
+DOS_SIG         equ     'S'*256+'D' ; in BASENT_REQ, 'D','S' = MSX-DOS was booted (MSXDOS.SYS's $50A9 call sets it)
 DOS_TRY         equ     'T'*256+'D' ; in BASENT_REQ, 'D','T' = a boot code is being run (dos_handoff), MSX-DOS not yet; a $4022 now is the boot loader's fallback, not A>BASIC
-BASENT_REQ      equ     $F33D   ; 'B','A' while BASENT restarts BASIC from MSX-DOS, 'B','D' from a boot loader's fallback: disk INIT then keeps the DOS date and skips the DOS boot; 'BA' leaves DOS_SIG in it, 'BD' asks the date and leaves 0 (2 B; a signature, so power-on RAM cannot match)
+BASENT_REQ      equ     $F33D   ; 'B','S' while BASENT restarts BASIC from MSX-DOS, 'B','T' from a boot loader's fallback, 'B','B' from a program: disk INIT then keeps the DOS date and skips the DOS boot; 'BT' asks the date and leaves 0 in the first byte, and so does hrunc_tail in the end (2 B; a signature, so power-on RAM cannot match)
 DATE_DAYS       equ     $F33B   ; the DOS date: a day count since 1980-01-01, where the CF-3300 keeps it (1461 = 1984-01-01 from boot) (2 B)
 DOS_F340        equ     $F340   ; disk work-area flag the kernel reads at init (§8.33); $00 = ok (1 B)
 DOS_F346        equ     $F346   ; disk work area: MSX-DOS has been booted -- CALL SYSTEM's gate (1 B)
@@ -32,8 +32,7 @@ JIFFY           equ     $FC9E   ; MSX software clock, bumped by the timer ISR (M
 ; Under MSX-DOS page 0 is RAM and lstout_body has to page the BIOS in (disk/kernel.asm).
 LPTOUT          equ     $00A5   ; MSX BIOS: send the character in A to the list
                                 ; device (MSX2 TH; same class as CHPUT $00A2)
-CSRX           equ     $F3DD   ; cursor column, 1-based (MSX standard work area;
-                                ; same address basic/sysvars.inc declares)
+TTYPOS          equ     $F661   ; the column, from 0 (MSX standard work area)
 LINLEN          equ     $F3B0   ; current line length = the active width (ditto)
 ; --- D-DISKVERB: the call-back route out of this ROM into main PAGE 1 -------
 ; CALSLT is the BIOS's own inter-slot call (MSX2 TH). Page 0 is never swapped
@@ -47,7 +46,6 @@ CALSLT          equ     $001C   ; inter-slot call: IX = target, IYh = slot id
 ; polices these).
 DISKOP_SEL_KILL equ     0       ; dirverb: KILL's fat_delete loop (sysvars.inc)
 DISKOP_SEL_NAME_STAMP equ 1     ; dirverb: NAME's read+overwrite+write (sysvars.inc)
-DISKOP_SEL_COPYSTASH equ 6      ; dirverb: COPY's DISK_FCB_NAME -> COPY_SRC (sysvars.inc)
 DISKOP_SEL_COPY equ     7       ; dirverb: COPY's body, sector by sector (sysvars.inc)
 ; TO_TOKEN is the crunched `TO`, which the VG-8020 produces inside a COPY line
 ; too. Read straight out of the program text here, as NAME reads `AS`.
@@ -58,8 +56,6 @@ TO_TOKEN        equ     $D9     ; basic/sysvars.inc
 FILES_TOKEN     equ     $B7
 LFILES_TOKEN    equ     $BB
 COLON           equ     $3A     ; ':' statement separator (basic/sysvars.inc)
-DISKOP_SEL_FILES equ    $FF     ; dirverb: FILES  -> screen, packed rows (sysvars.inc)
-DISKOP_SEL_LFILES equ   0       ; dirverb: LFILES -> printer, one per line (sysvars.inc)
 
 ; --- Standard hook + entry addresses (disk/PROVENANCE.md §INIT) -------------
 ; HPHYD is the standard PHYDIO hook a disk ROM installs so a host's physical disk
@@ -82,6 +78,8 @@ DSKIO_ENTRY     equ     $4010   ; our DSKIO ($4000 + $10)
 ; The conversion and verb hooks below are among those 35 slots; the hookrow table
 ; (disk/kernel-rdblk.asm) lists everything this ROM claims.
 ; Evidence: probes/basic/basic_probe_nodisk.py, disk/docs/overview/basic-hooks.md.
+SLTATR          equ     $FCC9               ; MSX2 TH work area: a byte for each page of each slot
+H_STKE          equ     $FEDA   ; BASIC's start-up is over, and each reset of its stack
 H_DSKF          equ     $FE12   ; DSKF
 H_MKI           equ     $FE30   ; MKI$
 H_MKS           equ     $FE35   ; MKS$
@@ -103,7 +101,7 @@ H_COPY          equ     $FE08   ; COPY
 H_ERRP          equ     $FEFD   ; error-print hook: this ROM prints ERR 60..71
 DISKVE          equ     $F323   ; word -> a cell holding the disk-error handler's address
 BREAKV          equ     $F325   ; word -> a cell holding the Ctrl-C break handler's address (MSX-DOS sets both)
-KEY_GETPNT      equ     $F3FA   ; MSX work area GETPNT: the key buffer's get pointer (word); co_ctl reads the
+KEY_GETPNT      equ     $F3FA   ; MSX work area GETPNT: the key buffer's get pointer (word); con_chk reads the
                                 ; pending key through it without taking it
 PRN_ECHO        equ     $F23B   ; (1 B) the printer-echo flag: Ctrl-P 1, Ctrl-N 0
 ED_LINE         equ     $F459   ; BUFIN builds the line here (in KBUF, idle under MSX-DOS), as the CF-3300 (evidence/AE_buftmpl_watch.out); 255 B max, to BUF $F55E
@@ -160,6 +158,9 @@ H_FILO          equ     $FE85   ; MS-BASIC: one byte to an output file (the byte
 H_NOFO          equ     $FE58   ; MS-BASIC: OPEN's mode known (C), the text after `AS n` at HL
 SAVEND          equ     $F87D   ; PUBLISHED: BSAVE / BLOAD's end address
 SAVENT          equ     $FCBF   ; PUBLISHED: BSAVE / BLOAD's execution address
+NLONLY          equ     $F87C   ; PUBLISHED: not 0 while a program is loaded
+FLBMEM          equ     $FCAE   ; PUBLISHED: 0 at a BLOAD, and at a BSAVE from RAM
+RUNBNF          equ     $FCBE   ; PUBLISHED: BLOAD's ,R: its letter, else 0
 H_PARD          equ     $FEB2   ; MS-BASIC: a file name's device prefix
 H_BINS          equ     $FE71   ; MS-BASIC: SAVE of the program, tokenised
 H_LOC           equ     $FE99   ; MS-BASIC: LOC(n), the block at HL
@@ -193,10 +194,18 @@ SAVSTK          equ     $F6B1   ; PUBLISHED: BASIC's saved stack pointer
 FILTAB          equ     $F860   ; PUBLISHED: -> the file pointer table (its next word: NULBUF)
 MAXFIL          equ     $F85F   ; PUBLISHED: the highest file number (MAXFILES)
 NULBUF          equ     $F862   ; PUBLISHED: -> file #0's buffer
+PRTFLG          equ     $F416   ; PUBLISHED: OUTDO prints on the printer (not 0) or the screen
 PTRFIL          equ     $F864   ; PUBLISHED: -> the block of the file in use, 0 = none
 FILNAM          equ     $F866   ; PUBLISHED: the 11-byte name BASIC parsed (8.3, blank-padded)
 VARTAB          equ     $F6C2   ; PUBLISHED: the program text's end, the simple variables' start
 BUF             equ     $F55E   ; PUBLISHED: BASIC's line buffer
+; The file blocks of a disk statement in BUF, where six reference machines have them (evidence/diskbasic_cells_ref.out).
+; The typed name's own block is DISK_FCB_NAME - 1, $F568 (basic/sysvars.inc).
+NAM_NEW         equ     $F578   ; MEASURED: NAME's new name, drive first: +16 of the old name's block (12 B)
+REC_NEW         equ     $F576   ; OPEN's LEN=, from H.NOFO to H.NULO: +14, the record size, of the name's block (2 B)
+COPY_DST        equ     $F58D   ; MEASURED: COPY's destination as typed, drive first (12 B)
+FND_FCB         equ     $F5B2   ; MEASURED: the entry a search found; COPY's source FCB (37 B)
+COPY_DFCB       equ     $F5D7   ; MEASURED: COPY's destination FCB (37 B)
 SLTWRK          equ     $FD09   ; PUBLISHED: 2 B per slot x page, a ROM's work-area pointer (MSX2 TH work area)
 ; Our slot's page-1 entry holds the work-area base the references publish
 ; there: the CF-3300 $F1BF (3-1), the HBD-F1 $F1C0 (1-0), each = its INIT
@@ -235,53 +244,47 @@ CLK_HOUR        equ     5       ; NOT-A-CELL: hour 5 / 4, minute 3 / 2, second 1
 DSK_CURDRV      equ     $F33F   ; the logical drive the one physical drive holds now -- 0 A:, 1 B: (1 B)
                                 ; the CF-3300's own current-drive cell -- 00 -> 01 -> 00
                                 ; with its A: / B: prompts
-; The FDC block sits in $F314-$F31A -- in 16 B the CF-3300 clears at INIT and never writes in any measured scenario,
-; zero at every step (the CF's RET-stub table is $F24E-$F2B7, not here)
-; Evidence: evidence/drvswap_probe.py.
+; A transfer's state (dskio, disk/pageenv.asm) has no cells, as on the references: it is in a frame on the stack, at IX. FORMAT,
+; whose IX is its work area, has DF_IFF there.
+DF_MEDIA        equ     0       ; NOT-A-CELL: the media ID it seats sectors by (bit 0 two sides, bit 1 8 a track) (byte)
+DF_CNT          equ     1       ; NOT-A-CELL: the sectors left (byte)
+DF_LSEC         equ     2       ; NOT-A-CELL: the logical sector (word)
+DF_DEST         equ     4       ; NOT-A-CELL: its buffer (word)
+DF_DIR          equ     6       ; NOT-A-CELL: bit 0 set: a write (byte)
+DF_IFF          equ     7       ; NOT-A-CELL: 0 the caller had interrupts off, 1 on, more: windows spent (fdc_xfer) (byte)
 DBUF_TAG        equ     $F23F   ; the logical sector SECTOR_BUF holds, set only by SEQREAD's
                                 ; own load; $FFxx = nothing -- the CF-3300's data-buffer tag cell (2 B)
-DSK_MEDIA       equ     $F2F0   ; the media ID DSKIO seats sectors by (bit 0 two sides, bit 1 8 a track) (1 B)
-                                ; the references keep the ID in the DPB (+1) and pass it in C; both write this
-                                ; byte, a kernel working cell, while files are used
 DOSVER          equ     $F313   ; PUBLISHED: the version of an MSX-DOS 2 kernel, 0 without one (1 B)
                                 ; programs read it to know whether they have MSX-DOS 2. Evidence: evidence/filecells_probe.py.
-FDC_IFF         equ     $F314   ; saved caller IFF2 across a sector op (1 = was EI) (1 B)
-FDC_CNT         equ     $F315   ; remaining sector count (1 B)
-FDC_LSEC        equ     $F316   ; current logical sector (word)
-FDC_DEST        equ     $F318   ; current transfer address (word)
-FDC_TRY         equ     $F31A   ; read attempt counter (1 B)
 
 ; Sector buffer (512 bytes), the data sector. It is main's FSECTOR_BUF, and WBUF below is main's
 ; FWBUF; why sharing them is safe: disk/docs/overview/ram-sharing.md. disk.asm asserts both
 ; equalities at build time. Placed at the CF-3300's file-data buffer (its DRVTBL +7).
-; Evidence: evidence/bufaudit.py.
+; Evidence: evidence/bufaudit.py@75c35e018.
 SECTOR_BUF      equ     $ED95   ; 512-byte sector buffer ($ED95..$EF94) = main FSECTOR_BUF
 
 ; --- FAT12 geometry + iterator state (disk/PROVENANCE.md §Scratch RAM) ------
 ; DIR_LAST is the CF-3300's own cell for it: the directory index where the last search stopped, carried between
 ; calls (a device FCB's +25 is it), $FF after a failed mount (evidence/DLOC_run.out, evidence/MSTATE_cf.out).
-; The geometry cells after it are the engine's decoded copy, re-derived by fat_mount at the start of every file
-; operation -- per-call cells, among the references' kernel working cells. Sectors per cluster has no
-; cell: the DPB's cluster mask holds it, as on the CF-3300 (spc_a). Filled by fat_mount from the on-disk BPB;
-; the file iterator walks the cluster chain using them.
+; The disk's layout has no cells: it is read from the drive's DPB (dpb_w), as on the references. fat_mount fills the DPB in
+; from the media ID; the file iterator walks the cluster chain with it.
 DIR_LAST        equ     $F2B8   ; the carried directory index (byte)
-FAT_FATSTART    equ     $F2FB   ; first FAT sector (= reserved sectors) (word)
-FAT_FIRSTROOT   equ     $F2FD   ; first root-directory sector (word)
-FAT_TOTCLUS     equ     $F2F7   ; total clusters + 2, from fat_mount (word)
-FAT_FIRSTDATA   equ     $F2FF   ; first data sector (word)
+; DIR_FREE, the references' own cell too: the first free entry a search passed, for FMAKE; $FF = none.
+; Evidence: evidence/doscells.out.
+DIR_FREE        equ     $F2FE   ; its index (byte)
+; The offsets of the published DPB that dpb_w is given.
+DPB_MEDIA       equ     1       ; NOT-A-CELL: the media ID (byte)
+DPB_CLUMSK      equ     6       ; NOT-A-CELL: sectors per cluster - 1 (byte)
+DPB_FIRFAT      equ     8       ; NOT-A-CELL: the first FAT sector (word)
+DPB_FATCNT      equ     10      ; NOT-A-CELL: the number of FAT copies (byte)
+DPB_FIRREC      equ     12      ; NOT-A-CELL: the first data sector (word)
+DPB_MAXCLUS     equ     14      ; NOT-A-CELL: clusters + 1 (word)
+DPB_FATSIZ      equ     16      ; NOT-A-CELL: sectors per FAT copy (byte)
+DPB_FIRDIR      equ     17      ; NOT-A-CELL: the first sector of the root directory (word)
 ; Both where the references keep the same (evidence/diskcells_list.md).
 FAT_CURCLUS     equ     $F2EC   ; current cluster in the open file's chain (word)
 FAT_CLUSSEC     equ     $F2DD   ; sector index within current cluster (byte)
-; FAT_FIRSTCLUS + FAT_FILESIZE (6 B, contiguous: asserted at fat_found's copy) live in
-; the CF-3300's kernel working cells $F31D-$F322 -- measured 0 at every CF step,
-; outside the FDC cells ($F314-$F31A). Per call (every BDOS
-; path reloads them from its FCB or the directory).
-FAT_FIRSTCLUS   equ     $F31D   ; first cluster of the found file (word)
-FAT_FILESIZE    equ     $F31F   ; file size in bytes (4-byte LE)
-; numFATs / secPerFAT cached at mount so the write path can sync every FAT copy
-; without re-reading the boot sector (which would clobber SECTOR_BUF mid-flush).
-FAT_NUMFATS     equ     $F301   ; number of FAT copies (byte; from BPB +16) (1 B)
-FAT_SECPERFAT   equ     $F302   ; sectors per FAT copy (word; from BPB +22)
+; The file's first cluster and size have no cells, as on the references: they are in the FCB (+26, +16) and the directory entry.
 ; This ROM's own slot byte, captured from A at INIT entry (disk/PROVENANCE.md
 ; §INIT) and used to build the HPHYD CALLF operand, H.RUNC's and the $F37D
 ; bridge's inter-slot calls. It lies inside the RAM INIT claims ($F195 up,
@@ -311,14 +314,14 @@ DPBLIST         equ     $F355   ; (2 B) the published DPB-pointer list's drive-A
 ; SFIRST ($11) / SNEXT ($12) dir-search entries. Absolute 0-based
 ; index of the NEXT root-dir entry to examine: SFIRST sets it to (first-match+1),
 ; each SNEXT resumes there and updates it to (its-match+1). SNEXT reconstructs the
-; sector cursor from this index alone (>>4 = sector, &15 = entry-in-sector) so it
-; never persists FAT_DIRSEC across calls (those alias the loader
-; fat_find/fmk_dir path). Word (rootEnts <= 254; a word keeps the >>4
+; sector cursor from this index alone (>>4 = sector, &15 = entry-in-sector) so no
+; sector number is kept between calls. Word (rootEnts <= 254; a word keeps the >>4
 ; sector math clean).
 ; DOS-phase-only (dead during BASIC/loader); SFIRST always seeds it before any
 ; SNEXT reads it, so no init-time build is needed. See disk/PROVENANCE.md §BDOS.
 ; Where the references keep it, and with their value (evidence/diskcells_list.md).
 ; Evidence: evidence/AE_drvswap.out.
+SRCH_FCB        equ     $F307   ; word -> the FCB of the last SFIRST through $F37D, the search SNEXT goes on with (2 B)
 BDOS_SRCHIDX    equ     $F30B   ; the directory index where SFIRST / SNEXT stopped; the next one goes on behind it ($FF: from the start) (1 B)
 ; The runtime DTA base (where SFIRST/SNEXT write the found 32-byte dir image) is
 ; the disk work-area's current-DTA cache at the fixed address $F23D. The stock
@@ -329,7 +332,6 @@ BDOS_SRCHIDX    equ     $F30B   ; the directory index where SFIRST / SNEXT stopp
 ; docs/tier2-m19-spec.md.
 DOS_DTAPTR      equ     $F23D   ; disk work-area current-DTA cache (word, LE)
 ; FAT12 working scratch (transient within a single call)
-FAT_PARITY      equ     $F2EA   ; nonzero = odd cluster, 0 = even (FAT12 nibble pack; fat_write_fat_entry's) (1 B)
 ; An FAT entry is addressed in the image, FAT_IMG + cluster * 3 / 2; $F2EF is free.
 ; DIR_TAG -- the logical sector FAT_MBUF holds as read from the disk, so a root-directory read of the same
 ; sector is skipped, as both references skip it; $FFxx = none. Set by rs_mbuf; cleared by every other
@@ -358,7 +360,6 @@ FAT_IMG_B       equ     $DF94   ; drive B's FAT image ($DF94..$E593, 1536 B): th
 ; dirty image is never read over and a failed write-back is tried again.
 IMG_ST          equ     $E594   ; FAT image state: bit 0 = the current drive's image loaded and valid, bit 7 = dirty (1 B)
 SRCH_NAME       equ     $F2B9   ; the 8.3 name a directory search looks for (11 B)
-FAT_DIRSEC      equ     $F2CB   ; current root-dir sector being scanned (word)
 
 ; --- BDOS / FCB layer (disk/PROVENANCE.md §BDOS interface) ------------------
 ; CP/M-compatible FCB file access reached through the SYSTEM-sysvar vector
@@ -388,43 +389,11 @@ RECSIZE         equ     128     ; sequential-read record size (MSX2 TH, FCB seq 
 ; compatibility. Where the references keep the running address (evidence/diskcells_list.md).
 ; See disk/PROVENANCE.md §BDOS interface.
 BDOS_DTA        equ     $F2E2   ; the running transfer address, from DOS_DTAPTR at each transfer (word)
-; Bytes of the open file still undelivered, seeded from FAT_FILESIZE by Open and
-; decremented one record (up to RECSIZE) per Sequential Read. Bounds the partial
-; final record and the EOF point by the true file size (own choice for the
-; variable location: free page-3 RAM clear of basic-core's DISK_DTA buffer
-; $E4C2..$E541 and of every other disk and basic region). 4-byte LE.
-; See disk/PROVENANCE.md §BDOS interface + §Scratch RAM.
-BDOS_BYTESLEFT  equ     $F2C4   ; bytes of the open file not yet delivered (4-byte LE); per call
 
 ; --- D-FATENG: the FAT engine's BUFFER BASES, held in RAM ---------------------
 ; One FAT12 engine serves BDOS and Disk BASIC with different buffers (the owner's
 ; ruling (b), disk/docs/overview/fat-engine.md); the bases are bound per ROM by
 ; equate (FAT_DBUF / FAT_MBUF below), not held in a RAM pointer.
-
-; --- BDOS / FAT12 WRITE-back scratch (disk/PROVENANCE.md §Scratch RAM) -------
-; The write side mirrors the read side's "single open file" model: at most one
-; file is open for write at a time, and its position lives in these vars. The
-; FCB bookkeeping POSITION fields (+12 EX, +28/29 current cluster, +30 cluster
-; index, +32 CR) are a maintained mirror (tier2-m33-m32-fcb-position-
-; spec.md §0/§2): wrseq_body's read branch writes them back after every
-; delivered RDSEQ record so the user FCB tracks true file position byte-for-
-; byte (bar +25 dirloc, out of scope); the other FCB fields
-; (+14/15/16/17/24/25/26/27/31) remain untouched.
-; Own-choice free page-3 RAM, clear of SECTOR_BUF / FAT_* / every basic-core
-; region. See disk/PROVENANCE.md §Scratch RAM.
-; Every one of these is per call: each entry seeds them before it reads them, and
-; SAVE ,A reloads its cursor from FCB #0 at every crossing. So they overlay the
-; per-call RDBLK block $F2CD-$F2DB (disk/init.asm, reordered for it), the 11 B run kept
-; contiguous. No call holds both live; DIRSEC / DIROFF
-; lie behind the counters, DIRSEC over RDBLK_DONE (disk/disk.asm asserts).
-; Evidence: evidence/copyslow_s6e_overlay.md.
-BDOS_WRCLUS     equ     $F2CD   ; chain-tail cluster currently being filled (word)
-BDOS_WRFIRST    equ     $F2CF   ; file's first cluster, 0 until first allocated (word)
-BDOS_WRSECIDX   equ     $F2D1   ; sector index within the current cluster (byte)
-BDOS_WRBUFLEN   equ     $F2D2   ; bytes of the current sector in SECTOR_BUF (word, 0..512); a SEQWRITE file's are on disk already
-BDOS_WRBYTES    equ     $F2D4   ; total bytes written so far = final file size, $F2D4..$F2D7
-BDOS_DIRSEC     equ     $F2D8   ; logical sector holding the open file's dir entry (word)
-BDOS_DIROFF     equ     $F2DA   ; byte offset of that dir entry within its sector (word)
 
 ; --- the shared FAT body's names, bound to THIS ROM's cells -
 ; disk/docs/overview/fat-engine.md. The FAT bodies under basic/ spell their
@@ -438,13 +407,6 @@ BDOS_DIROFF     equ     $F2DA   ; byte offset of that dir entry within its secto
 ; FAT_DBUF / FAT_MBUF, and each ROM binds those to its own cells.
 FAT_DBUF        equ     SECTOR_BUF      ; the body's data/sector buffer
 FAT_MBUF        equ     WBUF            ; the body's FAT/dir metadata buffer
-FWR_CLUS        equ     BDOS_WRCLUS     ; chain-tail cluster being filled
-FWR_FIRST       equ     BDOS_WRFIRST    ; file's first cluster
-FWR_SECIDX      equ     BDOS_WRSECIDX   ; sector index within the cluster
-FWR_BUFLEN      equ     BDOS_WRBUFLEN   ; bytes buffered
-FWR_BYTES       equ     BDOS_WRBYTES    ; total bytes written
-FWR_DIRSEC      equ     BDOS_DIRSEC     ; dir entry's sector
-FWR_DIROFF      equ     BDOS_DIROFF     ; dir entry's offset within it
 
 ; A SECOND 512-byte sector buffer used by the WRITE-BACK FAT/dir helpers. The
 ; data being accumulated for a Sequential Write lives in SECTOR_BUF; allocating a
@@ -466,14 +428,12 @@ WBUF            equ     $EB95   ; write-back FAT/dir sector buffer ($EB95..$ED94
 ; and $50A9 clear DBUF_HELD.
 ; Evidence: evidence/AE_wpfile_flushpts.out.
 DBUF_DRV        equ     $F241   ; (1 B) the drive of the sector DBUF_TAG names
-DBUF_HELD       equ     $F242   ; (1 B) 1 = held unwritten; $FF = WRSEQ asks ffds_haveclus to hold; else 0
+DBUF_HELD       equ     $F242   ; (1 B) 1 = held unwritten, 2 = its write failed, 0 = nothing held
 ; BSAVE / BLOAD (disk/kernel-binio.asm): H.PARD sends the statement back to this ROM after the name.
-BSV_DRV         equ     $EFF2   ; the drive, 0 = the default (1 B)
-BSV_FL          equ     $EFF3   ; bit 0 = ,R; bit 1 = ,S; bit 7 = BSAVE, else BLOAD (1 B)
-BSV_STUB        equ     $EFF4   ; the CALLF stub to bsv_go the name's parse returns through, later BLOAD
-                                ; ,R's `pop hl / ret` back to the statement's end; BSV_ARG's cells (6 B)
-BSV_ARG         equ     $EFF4   ; over the spent stub: the addresses as given -- BSAVE start, end, exec;
-                                ; BLOAD offset (6 B)
+; Both cells are spent when the statement's own work begins: its addresses go on the stack and into SAVEND / SAVENT.
+BSV_STUB        equ     $F5B2   ; the CALLF stub to bsv_go the name's parse returns through (5 B), in BUF
+BSV_VERB        equ     $F5B7   ; bit 7 = BSAVE, else BLOAD (1 B), in BUF
+BSV_DRV         equ     $F5B8   ; the drive (1 B), in BUF. Not yet in the name's block: the statement's text may stand there
 
 ; Random-record ($21/$22) positioning scratch — transient within a single
 ; rrnd_position / rrnd_sector call (no cross-call lifetime, no init needed).
@@ -487,16 +447,12 @@ BSV_ARG         equ     $EFF4   ; over the spent stub: the addresses as given --
 ; CONIN's own buffer state is dead whenever a BDOS FCB call (WRBLK included) is
 ; running, the same lifetime-disjoint reuse as RRND_RECSEC/RRND_CLUSSEC above.
 ; The disk ROM's per-call cells (WRBLK_* / RDBLK_* here and in disk/init.asm, the FAT
-; engine's transients, P1_DEST, BOOT_SV_*, BDOS_DTA) sit in
+; engine's transients, BOOT_SV_*, BDOS_DTA) sit in
 ; the CF-3300's kernel working cells $F2C4-$F2FC; the DPSAVE_SP alias is kept.
 ; $F2C4-$F2EB is below INIT's SP ($F2EC): none of these is live during INIT.
 ; Evidence: evidence/copyslow_overlay_plan.md.
 WRBLK_REC       equ     $F2F4   ; the 24-bit BYTE offset of the next write (3 bytes)
 WRBLK_RECSEC    equ     $F2DC   ; wrblk_seek's sector-in-cluster (1 B)
-; COPY_SRCDRV / COPY_DSTDRV -- Disk BASIC COPY: the drive codes as named, around the source's name (COPY_SRC).
-COPY_SRCDRV     equ     $EFD5   ; DISK-ONLY: the source's drive code (1 B)
-COPY_DSTDRV     equ     $EFE5   ; DISK-ONLY: the destination's drive code (1 B)
-WRBLK_RS        equ     $F2C8   ; resolved record size (FCB+14..15, 0 -> 128) (word)
 WRBLK_CNT       equ     $F2DE   ; BYTES still to write this call (word, counts down to 0)
 WRBLK_REQ       equ     $F2E8   ; the ORIGINAL requested count (word; WRBLK returns HL = requested,
                                 ; not actual)
@@ -505,17 +461,14 @@ WRBLK_PREVCLUS  equ     $F2E0   ; cluster before the current step's advance/allo
                                 ; last-good cluster (fat_advance may leave FAT_CURCLUS on a
                                 ; stale EOC/free value once the chain is exhausted)
 WRBLK_KEEPCNT   equ     $F2E6   ; shrink path: clusters-to-keep walk countdown (word)
-WRBLK_NEXTCLUS  equ     $F2E4   ; shrink path: next cluster to free, saved across the
-                                ; fat_write_fat_entry call that frees the CURRENT one (word)
 ; Incremental position cursor (tier2-m29-wrblk-position-cursor-spec.md) --
 ; persists wrblk_position_ext's iterator ACROSS calls within one wrblk_body loop
 ; (WRBLK_REC is strictly non-decreasing, kernel-wrblk.asm `wrblk_loop`) so a same-sector or
-; next-sector call can skip the from-head fat_open+re-walk. Cross-call lifetime
-; WITHIN a single wrblk_body invocation only -- wrblk_body clears CURVALID once
+; next-sector call can skip the walk from the head. Cross-call lifetime
+; WITHIN a single wrblk_body invocation only -- wrblk_body sets CURSEC to $FFFF once
 ; before wrblk_loop.
-WRBLK_CURVALID  equ     $F2CA   ; byte: 0 = iterator not yet positioned this call (1 B)
 WRBLK_CURSEC    equ     $F2EE   ; word: sector-in-file the iterator currently sits
-                                ; on (meaningful only when CURVALID=1)
+                                ; on; $FFFF = none yet in this call
 ; FAT allocator: allocation starts from the caller's last cluster, as the CF-3300's,
 ; so there is no allocation-hint cell (fat_alloc_cluster is reached from
 ; WRBLK/WRSEQ/create-then-write).
@@ -564,10 +517,9 @@ CTRL_MOTOR      equ     $08     ; motor on
 ; index cannot take a mask), so only the error-mask bits below need symbols.
 ST_LOST         equ     $04     ; lost data (Type II)
 ST_TRACK0       equ     $04     ; the head is at track 0 (Type I)
-; Type II attempts that may wait for their FIRST DRQ with interrupt
-; windows (when the caller had interrupts on); the attempt after them waits masked.
-; FDC_IFF counts them: 1 + 2 x windowed retries used.
-FDC_WINMAX      equ     1
+; An MSX1's interrupt windows, 4.4 ms each, while a re-issued Type II command waits for its first DRQ: 140 ms of the 200 that a
+; turn of the disk takes. DF_IFF: 0 a masked caller, 1 windows, 3 re-issued.
+FDC_REWIN       equ     32
 ST_CRC          equ     $08     ; CRC error
 ST_RNF          equ     $10     ; record not found (Type II)
 ST_WP           equ     $40     ; write protect / write fault

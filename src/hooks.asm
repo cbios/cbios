@@ -242,6 +242,9 @@ H_CRDO:         equ     $FEE9
 ; BASIC interpreter hook
 H_DSKC:         equ     $FEEE
 
+; called before a line of DRAW is drawn
+H_DOGR:         equ     $FEF3
+
 ; called at the end of a BASIC program
 H_PRGE:         equ     $FEF8
 

@@ -22,13 +22,11 @@ GR_DOWNC        equ     $0108
 ; LINE [(x,y)]-(x,y)[,colour][,B|BF]. HL = behind the token.
 gr_line:
                 call    coord_first
-                call    gr_screen
-                push    de                  ; [the first point]
+                push    bc                  ; [the first point]
+                push    de
                 rst     $08
                 db      MINUS_TOKEN
-                call    parse_coord         ; the second point is the last point from here on: GRPACX, GRPACY
-                call    gr_screen
-                push    de                  ; [the second one]
+                call    parse_coord         ; the second point is the last point from here on: GRPACX, GRPACY, and GXPOS, GYPOS
                 call    gr_colour
                 ld      c,0
                 cp      ','
@@ -45,13 +43,13 @@ gr_line:
 gr_ln_end:
                 call    stmt_must_end
 gr_ln_go:
+                ld      a,c
                 pop     de
-                ex      (sp),hl             ; [the text]
-                ex      de,hl
-                push    hl
-                ld      hl,pop_exec
-                ex      (sp),hl
-                dec     c
+                pop     bc
+                jp      de_line             ; basic/drawentry.asm
+; A = 0: the line from DE to HL, 1: the box, 2: the box filled.
+gr_draw:
+                dec     a
                 jp      m,gr_seg
                 jp      nz,gr_fill
 ; The box's outline: top, bottom, left and right, each a whole side.

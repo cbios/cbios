@@ -38,15 +38,15 @@ chput:
         ELSE
                 call    H_CHPU                  ; call hook
         ENDIF
-                ld      a,(SCRMOD)              ; this only works in
-                cp      2                       ; screen modes 0 and 1
-                jr      nc,chput_exit
-                pop     af                      ; restore char to put in A
-                push    af
+; Programs that write text in SCREEN 2 come back from H.CHPU five bytes
+; further on, behind this test.
+                call    text_mode               ; this only works in
+                jr      nc,chput_exit           ; screen modes 0 and 1
                 call    chput_remove_cursor
                 pop     af                      ; restore char to put in A
                 push    af
                 call    chput_decode_char
+chput_shown:
                 call    chput_restore_cursor
                 ld      a,(CSRX)
                 dec     a
@@ -93,20 +93,13 @@ chput_advance:
                 ld      a,(LINLEN)
                 inc     h
                 cp      h
-                jr      c,chput_continue_line
-                ld      (CSRY),hl
-                ret
-
+                jr      nc,chput_set_csr
 chput_continue_line:
-                ld      de,LINTTB-1             ; make logical line continue
-                ld      h,0
-                add     hl,de
-                xor     a
-                ld      (hl),a
-
-                ld      hl,(CSRY)               ; move cursor to start of
+                ld      a,l                     ; make logical line continue
+                call    inlin_linttb
+                ld      (hl),0                  ; move cursor to start of
                 call    chput_ctrl_cr           ; new line
-                jp      chput_ctrl_lf
+                jr      chput_ctrl_lf
 
 ; -- Handle control code
 chput_ctrl_search:
@@ -119,8 +112,8 @@ chput_ctrl_tab:
                 ld      a,$20
                 call    chput_putchar
                 ld      a,(CSRX)
+                dec     a
                 and     7
-                cp      1
                 jr      nz,chput_ctrl_tab
                 ret
 
@@ -132,15 +125,28 @@ chput_ctrl_lf:
                 jp      kt_scroll               ; on the bottom row
         ENDIF
                 ld      hl,(CSRY)               ; on the bottom row: scroll
+chput_scroll:
                 push    hl
                 call    chput_ctrl_home
                 call    chput_esc_m             ; delete the top row
                 jr      chput_esc_jj_done       ; the cursor stays
 
+        IF VDP = TMS99X8
+; DSPFNK with the cursor on the key line's row (DE = the cursor, CNSDFG = $FF): the rows above the key line scroll up, and
+; the cursor goes up with its row and shows there when it is on. Evidence: probes/basic/answers/keyoncursor.out
+dspfnk_scroll:
+                ld      hl,chput_restore_cursor
+                push    hl
+                ex      de,hl
+                dec     l
+                jr      chput_scroll
+        ENDIF
+
 ; -- Home cursor
 chput_ctrl_home:
 chput_esc_h:
                 ld      hl,$0101
+chput_set_csr:                          ; the cursor to column H, row L
                 ld      (CSRY),hl
                 ret
 
@@ -169,14 +175,12 @@ chput_esc_l:
                 call    chput_esc_k
 chput_esc_jj_done:
                 pop     hl                      ; restore cursor pos
-                ld      (CSRY),hl
-                ret
+                jr      chput_set_csr
                 
 ; -- Carriage return
 chput_ctrl_cr:
                 ld      a,1
-                ld      (CSRX),a
-                ret
+                jr      chput_right_left_ok
 
 ; -- Escape
 chput_ctrl_esc:
@@ -186,13 +190,8 @@ chput_ctrl_esc:
 
 ; -- Cursor right
 chput_ctrl_right:
-                ld      a,(CSRX)
-                ld      hl,LINLEN
-                cp      (hl)
-                jr      nc,chput_ctrl_right_next
-                inc     a
-                jr      chput_right_left_ok
-chput_ctrl_right_next:
+                call    chput_esc_c             ; C: moved
+                ret     c
                 call    chput_esc_b
                 ret     z                       ; on the bottom row: stays
                 jr      chput_ctrl_cr           ; else column 1 of the next
@@ -200,18 +199,31 @@ chput_ctrl_right_next:
 ; -- Cursor left
 chput_ctrl_bs:
 chput_ctrl_left:
-                ld      a,(CSRX)
-                dec     a
-                jr      nz,chput_right_left_ok
-                ld      a,(CSRY)
-                dec     a
+                call    chput_esc_d             ; NZ: moved
+                ret     nz
+                call    chput_esc_a             ; the row above
                 ret     z
-                ld      (CSRY),a
                 ld      a,(LINLEN)
 chput_right_left_ok:
                 ld      (CSRX),a
                 ret
                 
+; -- Cursor right, no wrap
+chput_esc_c:
+                ld      a,(CSRX)
+                ld      hl,LINLEN
+                cp      (hl)
+                ret     nc
+                inc     a
+                jr      chput_right_left_ok
+
+; -- Cursor left, no wrap
+chput_esc_d:
+                ld      a,(CSRX)
+                dec     a
+                ret     z
+                jr      chput_right_left_ok
+
 ; -- Cursor up
 chput_ctrl_up:
 chput_esc_a:
@@ -224,21 +236,20 @@ chput_esc_a:
 ; -- Cursor down
 chput_ctrl_down:
 chput_esc_b:
-                ; Output: C on the bottom row (Z), or below it (NZ: the cursor
-                ; put on the function key line's row): then onto the bottom
-                ; row; NC and NZ when it moved down a row
+                ; Output: NC and NZ when it moved down a row; C on the bottom row
+                ; (Z), where it stays, or below it: then it moves up a row
                 call    text_bottom
                 ld      hl,CSRY
-                dec     a
                 cp      (hl)
-                inc     a
-                jr      c,chput_esc_b_bottom
-                inc     (hl)                    ; NC, NZ
-                ret
-chput_esc_b_bottom:
-                cp      (hl)                    ; Z: on the bottom row
-                ld      (hl),a
+                jr      c,chput_esc_b_below
                 scf
+                ret     z
+                inc     (hl)
+                or      a                       ; NC, NZ
+                ret
+chput_esc_b_below:
+                dec     (hl)
+                sbc     a,a                     ; C and NZ, with row 0 too
                 ret
 
 ; -- Handle ESC mode (ESCCNT in A and != 0)
@@ -268,28 +279,25 @@ chput_escape_2: ; ----------------------------
                 ld      c,1                     ; CSTYLE/CSRSW := 1
 
 chput_esc_xy:
+                ld      hl,CSTYLE
                 cp      '4'
-                jr      z,chput_esc_xy_4
+                jr      z,chput_esc_xy_set
+                dec     hl                      ; CSRSW
                 cp      '5'
-                jr      z,chput_esc_xy_5
+                jr      nz,chput_escape_reset
+chput_esc_xy_set:
+                ld      (hl),c
                 jr      chput_escape_reset
-chput_esc_xy_4:
-                ld      a,c
-                ld      (CSTYLE),a
-                jr      chput_escape_reset
-chput_esc_xy_5:
-                ld      a,c
-                ld      (CSRSW),a
-                jr      chput_escape_reset
-
 chput_escape_3: ; ----------------------------
                 djnz    chput_escape_4
 
                 ; -- ESCCNT == 3: 'ESC Y <n> <m>', the column
                 sub     $1F
                 ld      h,a
-                call    posit                   ; out of range: clamped as by POSIT
-                jr      chput_escape_reset
+                call    set_cursor
+chput_escape_reset:
+                xor     a
+                jr      chput_escape_set
 
 chput_escape_4: ; ----------------------------
                 djnz    chput_escape_reset
@@ -297,56 +305,54 @@ chput_escape_4: ; ----------------------------
                 ; -- ESCCNT == 4: 'ESC Y <n>', the row
                 sub     $1F
                 ld      l,a
-                call    posit                   ; out of range: clamped as by POSIT
+                call    set_cursor
                 ld      a,3
                 jr      chput_escape_set
 
-; -- ESCCNT := 1
+; -- the cursor to column H, row L
+; A column of 0 or past LINLEN becomes LINLEN, a row of 0 or past
+; CRTCNT + CNSDFG (mod 256) becomes that sum: with the function key line
+; on (CNSDFG = $FF) the cursor stays off its row.
+set_cursor:
+                ld      de,(LINLEN)             ; E = LINLEN, D = CRTCNT
+                ld      a,(CNSDFG)
+                add     a,d
+                ld      d,a                     ; D = the row limit
+                ld      a,h
+                dec     a
+                cp      e                       ; Cy: 1 <= column <= LINLEN
+                jr      c,set_cursor_x
+                ld      h,e
+set_cursor_x:   ld      a,l
+                dec     a
+                cp      d                       ; Cy: 1 <= row <= the limit
+                jr      c,set_cursor_y
+                ld      l,d
+set_cursor_y:   jp      chput_set_csr
+
+; -- C: a text screen (SCRMOD 0 or 1). Changes A
+text_mode:
+                ld      a,(SCRMOD)
+                cp      2
+                ret
+
+; -- ESCCNT := 1, 2 or 4
 chput_esc_x:
                 ld      a,1
-                jr      chput_escape_set
-
-; -- ESCCNT := 2
+                db      $21                     ; LD HL,nn: skips the next LD A
 chput_esc_y:
                 ld      a,2
-                jr      chput_escape_set
-
-; -- ESCCNT := 4
+                db      $21
 chput_esc_yy:
                 ld      a,4
-                jr      chput_escape_set
-
-chput_escape_reset:
-                xor     a
 chput_escape_set:
                 ld      (ESCCNT),a
                 ret
 
-; -- Cursor right, no wrap
-chput_esc_c:
-                ld      a,(CSRX)
-                ld      hl,LINLEN
-                cp      (hl)
-                ret     nc
-                inc     a
-                ld      (CSRX),a
-                ret
-
-; -- Cursor left, no wrap
-chput_esc_d:
-                ld      a,(CSRX)
-                dec     a
-                ret     z
-                ld      (CSRX),a
-                ret
-
 ; -- Clear till end of line
 chput_esc_k:
-                ld      hl,LINTTB-1             ; update LINTTB
                 ld      a,(CSRY)
-                ld      e,a
-                ld      d,0
-                add     hl,de
+                call    inlin_linttb            ; update LINTTB
                 ld      (hl),$AF                ; a blanked row: not linked
 ; Blanks the cursor's row from the cursor to the end of the line; HL = the
 ; cursor's VRAM address. Also the function key line's span (fnk_span).
@@ -427,7 +433,7 @@ chput_esc_ll_loop_end:
 
                 pop     hl                      ; restore cursor position
                 ld      (CSRY),hl
-                jp      chput_esc_k
+                jr      chput_esc_k
 
 ; -- Delete line (and scroll rest up)
 chput_esc_m:
@@ -443,8 +449,7 @@ chput_esc_m:
                 ; Move LINTTB up as well. One entry more than needed is
                 ; moved, into the bottom line's entry, which chput_esc_k
                 ; rewrites when it clears that line.
-chput_esc_m_rows:                               ; A rows from row L; the
-                ld      c,a                     ; cursor to restore stacked
+                ld      c,a
                 ld      b,0
                 ld      h,b
                 ld      de,LINTTB-1             ; DE := LINTTB + (CSRY) - 1
@@ -469,9 +474,7 @@ chput_esc_m_loop_end:
 
                 call    chput_esc_k             ; clear till end of line
 chput_esc_m_none:
-                pop     hl                      ; restore cursor position
-                ld      (CSRY),hl
-                ret
+                jp      chput_esc_jj_done       ; restore cursor position
 
 ; Output   : A = the bottom text row: CRTCNT, or one less while the function
 ;            key line is on (CNSDFG $FF)
@@ -482,20 +485,6 @@ text_bottom:
                 ld      a,(CRTCNT)
                 sbc     a,0
                 ret
-
-        IF VDP = TMS99X8
-; DSPFNK with the cursor on the key line's row (A = CRTCNT, DE = the cursor):
-; the rows above the key line scroll up as ESC M on row 1 does, and the
-; cursor goes up with its row.
-dspfnk_scroll:
-                dec     e
-                push    de                      ; chput_esc_m restores it
-                dec     a                       ; rows 1 to CRTCNT - 1
-                ld      hl,FSTPOS
-                dec     (hl)                    ; INLIN's start row moves up too
-                call    chput_ctrl_home         ; HL = $0101; A kept
-                jr      chput_esc_m_rows
-        ENDIF
 
         IF DEFINED KANJI_SCREEN
 chput_copy_line: equ    kt_copy_line
@@ -560,15 +549,14 @@ chput_erase:
 ; -- disable cursor
 chput_remove_cursor:
                 ld      a,(CSRSW)               ; Cursor visible?
-                cp      1
+                dec     a
                 ret     nz
 chput_undraw_cursor:
         IF DEFINED KANJI_SCREEN
                 jp      kt_undraw_cursor
         ELSE
                 call    H_ERAC
-                ld      a,(SCRMOD)              ; Are we in text mode?
-                cp      2
+                call    text_mode
                 ret     nc
 
                 ld      a,(CURSAV)              ; get saved character
@@ -580,75 +568,53 @@ chput_write_cursor:
 ; -- enable cursor
 chput_restore_cursor:
                 ld      a,(CSRSW)               ; Cursor visible?
-                cp      1
+                dec     a
                 ret     nz
 chput_draw_cursor:
         IF DEFINED KANJI_SCREEN
                 jp      kt_draw_cursor
         ELSE
                 call    H_DSPC
-                ld      a,(SCRMOD)
-                cp      2
+                call    text_mode
                 ret     nc
 
-                call    curs2hl                 ; get character at cursor
-                call    rdvrm                   ; and store at CURSAV
+                call    rd_curs                 ; the character at the cursor goes to CURSAV
                 ld      (CURSAV),a
                 
-                and     a                       ; reset carry
-                ld      d,0                     ; de := 8 * a
-                ld      e,a
-                rl      e
-                rl      d
-                rl      e
-                rl      d
-                rl      e
-                rl      d
-                xor     a                       ; get pattern table address
-                ld      hl,SCRMOD
-                cp      (hl)
-                jr      nz,chput_restore_cursor_t32
-
-                ld      hl,(TXTCGP)
-                jr      chput_restore_cursor_getpattern
-
-chput_restore_cursor_t32:
-                ld      hl,(T32CGP)
-
-chput_restore_cursor_getpattern:
-                push    hl
-                add     hl,de                   ; add offset of character
+                ld      l,a                     ; its pattern: CGPBAS + 8 * A
+                ld      h,0
+                add     hl,hl
+                add     hl,hl
+                add     hl,hl
+                ld      de,(CGPBAS)
+                push    de
+                add     hl,de
                 ld      de,LINWRK               ; copy pattern to LINWRK
                 ld      bc,8
+                push    bc
                 call    ldirmv
-
-                ld      a,(CSTYLE)              ; depending on CSTYLE
-                cp      0
-                jr      nz,chput_restore_cursor_ins
                 ld      hl,LINWRK               ; invert the complete pattern
-                ld      b,8
-                jr      chput_restore_cursor_invert
-chput_restore_cursor_ins:
-                ld      hl,LINWRK+6             ; or only the lower 2 lines
-                ld      b,2
-
+                ld      a,(CSTYLE)
+                or      a
+                jr      z,chput_restore_cursor_invert
+                ld      l,LINWRK % 256 + 6      ; or only the lower 2 lines
 chput_restore_cursor_invert:
                 ld      a,(hl)                  ; invert!
                 cpl
                 ld      (hl),a
-                inc     hl
-                djnz    chput_restore_cursor_invert
-                pop     hl                      ; copy inverted pattern to
-                ld      de,255*8                ; pattern 255
+                inc     l
+                bit     5,l                     ; LINWRK is $FC18: set behind the eighth line
+                jr      z,chput_restore_cursor_invert
+                pop     bc                      ; copy inverted pattern to
+                pop     hl                      ; pattern 255
+                ld      de,255*8
                 add     hl,de
                 ex      de,hl
                 ld      hl,LINWRK
-                ld      bc,8
                 call    ldirvm
-
                 call    curs2hl                 ; place char 255 at cursor pos
                 ld      a,255
-                jp      wrtvrm
+jp      wrtvrm
         ENDIF
 
 ; -- Control character search table

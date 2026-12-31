@@ -16,7 +16,7 @@
 ; leading zeros, and a trailing space (public MSX-BASIC language reference).
 ; Their text is num_text's (basic/numtext.asm), for all three types. String items may be literals, string variables
 ; or string expressions; temporaries are released after printing
-; (print_strval_rel).
+; (print_strval).
 ;
 ; The file also holds the output path: pchar (one character to the current sink:
 ; screen, printer, or a file channel), print_crlf, the tab and zone helpers (exp_tab,
@@ -84,7 +84,7 @@ exp_loop:
                 push    hl                  ; the token cursor
                 rst     $28
                 jr      nz,exp_num
-                call    print_strval_rel    ; print, then pop the item's temp
+                call    print_strval
                 pop     hl
                 jr      exp_loop
 exp_num:
@@ -117,13 +117,6 @@ exp_comma:
                 inc     hl
                 jr      exp_stmt_end
 
-pch_scr:
-                ld      a,c
-                call    CHPUT
-                jr      pch_done
-pch_out:
-                call    bios_outdlp         ; the printer: a TAB as spaces, LPTPOS counted, a failure raised
-                jr      pch_done
 pch_ext:
                 call    ext_call            ; GRP:, CRT:, LPT: or a cartridge's; the byte in C
                 jr      pch_done
@@ -145,18 +138,21 @@ pch_done:
                 pop     de
                 pop     hl
                 ret
-pch_filo:
-                push    hl
-                push    de
-                push    bc
-                push    af                  ; the byte, in the high half
-                call    H_FILO
-                pop     af                  ; unclaimed (no disk ROM, so no disk file is open):
-                pop     bc                  ; the four words are still stacked
-                pop     de
-                pop     hl
-                ret
+; --- list_num: DE as a line number, without blanks. ln_div_entry: the same for HL.
+ln_div_entry:
+                ex      de,hl
+list_num:
+                call    line_text
+                jp      print_string
 
+; DRAW and PLAY's parts here
+    IF NOT DEFINED MSX2_BASIC
+SCREEN_PART     defl    5
+                include "basic/screenmsx1.asm"
+    ELSE
+MCL_PART        defl    36
+                include "basic/mcl.asm"
+    ENDIF
 ; cas_say -- "Found:" or "Skip :", the text at HL, and the name of the file found on the tape, for a typed line only.
 cas_say:
                 ld      a,(CURLIN+1)
@@ -171,112 +167,27 @@ print_crlf:
                 ld      a,13
                 rst     $18
                 ld      a,10
-                ; ...and falls through into pchar
+                rst     $18
+; --- cr_col: a CR was printed. ISFLIO, for its hook; and on the screen the column is 0, on a graphics screen too, where the
+; BIOS leaves it alone. Clobbers AF. Evidence: probes/basic/answers/crcolumn.out.
+cr_col:
+                call    isflio
+                ret     nz                  ; a file
+                ld      a,(PRTFLG)
+                or      a
+                ret     nz                  ; the printer
+                ld      (TTYPOS),a
+                ret
 
-; pchar -- emit the byte in A: to the printer when PRTFLG is set, to the file whose block PTRFIL names, else to
-; the screen. Every register is kept, so it stands in for `call CHPUT`.
+; pchar -- OUTDO's byte in A, for the file whose block PTRFIL names. Every register is kept.
 pchar:
                 push    hl
                 push    de
                 push    bc
                 push    af
                 ld      c,a
-                ld      a,(PRTFLG)
-                or      a
-                ld      a,c
-                jr      nz,pch_out
                 ld      hl,(PTRFIL)
-                ld      a,h
-                or      l
-                jr      z,pch_scr
-                call    blk_dev
-                cp      3
-                jr      nz,pch_disk         ; not the tape
-                ld      a,c
-                call    cas_wbyte
-                jr      pch_done
+                jr      pch_disk
                 include "basic/pubent-coord.inc"
+                include "basic/drawentry.asm"
 
-; a PRINT item (ems_print): print it, then release it
-print_strval_rel:
-                call    print_strval
-                jp      str_release_top
-
-; --- print_comma_zone: pad with spaces to the next 14-column tab zone -------
-; MSX PRINT comma zones are 14 characters (public language reference). Reads the
-; current column from the active sink (sink_col). Clobbers A, B, C.
-; Measured on the VG-8020 (docs/cursor-vg8020-characterization.md §5): it wraps to a
-; new line rather than advancing when the next zone would not fit entirely -- the
-; rule is `next_zone + 14 <= width`, not `next_zone < width`. Confirmed at WIDTH 28
-; (advances) vs 27 (wraps). A three-item row cannot tell the candidate rules apart
-; (zone 3 starts at 28 and 28+14 exceeds every legal SCREEN 0 width); the two-item
-; row settles it.
-print_comma_zone:
-                call    sink_col            ; A = the active sink's 0-based column
-                ld      c,a                 ; C = current column (for the fit test
-pcz_mod:
-                cp      14
-                jr      c,pcz_have
-                sub     14
-                jr      pcz_mod
-pcz_have:
-                ld      b,a                 ; column within the zone (0..13)
-                ld      a,14
-                sub     b                   ; spaces to the next zone (1..14)
-                ld      b,a
-                add     a,c                 ; A = the NEXT zone's absolute column
-                add     a,14                ; ... and the column just past that zone
-                ld      c,a
-                ld      a,(LINLEN)
-                cp      c                   ; width < zone end -> the zone does not fit
-                jp      c,print_crlf        ; -> newline instead of padding
-pcz_pad:
-                ld      a,' '
-                rst     $18                 ; screen, printer or file; preserves BC
-                djnz    pcz_pad
-                ret
-
-; --- sink_col: A = the 0-based column of the sink PRINT is writing to --------
-; Shared by the comma zones and TAB. Clobbers A and F only.
-sink_col:
-                ; The column is the active sink's, not the screen cursor's: printing
-                ; to the printer moves neither CSRX nor LINLEN, and `LPRINT"A","B"`
-                ; pads 13 spaces on both references (the printer head is at 1).
-                ld      a,(PRTFLG)
-                or      a
-                jr      nz,pcz_lpt
-                push    hl
-                ld      hl,(PTRFIL)
-                ld      a,h
-                or      l
-                jr      z,pcz_pop
-                call    blk_dev
-                jr      nc,pcz_file
-                ; On a GRP: or CRT: file the column stays 0, wherever the cursor is, as on the VG-8020 (other references differ:
-                ; evidence/devtab_probe.out).
-                cp      2
-                ld      a,0
-                jr      c,pcz_ret
-                jr      nz,pcz_pop          ; CAS:
-                pop     hl
-pcz_lpt:
-                ld      a,(LPTPOS)          ; already 0-based
-                ret
-pcz_file:                                   ; a disk's file keeps CSRX; a cartridge's has its own column, +8
-                cp      (16 + 1) * 4 + 4
-                jr      c,pcz_pop
-                ld      a,8
-                add     a,l
-                ld      l,a
-                jr      nc,pcz_nc
-                inc     h
-pcz_nc:
-                ld      a,(hl)
-pcz_ret:
-                pop     hl
-                ret
-pcz_pop:
-                pop     hl
-                ld      a,(CSRX)
-                dec     a                   ; 0-based column
-                ret

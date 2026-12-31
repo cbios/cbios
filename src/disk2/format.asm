@@ -229,6 +229,8 @@ pc_5:   add hl,bc
         jr nz,pc_1
         ld bc,(fm_siz)
         ld hl,(fm_adr)
+; HL = an address: out: A = its page, and HL = where it is with that page's memory in page 2.
+page2hl:
         ld a,h
         rlca
         rlca
@@ -249,13 +251,16 @@ fmtdrv: ld (BOUNCE + 6),hl
         ld d,(iy+D_UNIT)
         ld e,0
         ld (BOUNCE + 4),de
+        ld hl,DSKFMT
+; The entry HL of drive IY's driver, with the registers in BOUNCE, and in page 2 what the caller has in page B. Out: AF as the driver gives it, and
+; BOUNCE + 3 = its B. Keeps IY.
+drvpage:
+        ld (BOUNCE + 10),hl
         ld a,(iy+D_SLOT)
         ld (BOUNCE + 8),a
         push bc
         call page1
         ld (BOUNCE + 9),a
-        ld hl,DSKFMT
-        ld (BOUNCE + 10),hl
         pop bc
         ld hl,(sv_psl)          ; and sv_ssl
         push hl
@@ -270,10 +275,7 @@ fmtdrv: ld (BOUNCE + 6),hl
         add hl,de
         ld a,(hl)
         ld (seg2),a
-        ld hl,sv_psl            ; the slot of page 3 in page 2 as well
-        call ff_slot
-        ld hl,sv_ssl
-        call ff_slot
+        call slot2
 ff_go:  call dio
         pop bc
         ld c,a
@@ -283,15 +285,4 @@ ff_go:  call dio
         pop hl
         ld (sv_psl),hl
         ld iy,(u_ptr)
-        ret
-ff_slot:
-        ld a,(hl)
-        and 0C0h
-        rrca
-        rrca
-        ld c,a
-        ld a,(hl)
-        and 0CFh
-        or c
-        ld (hl),a
         ret

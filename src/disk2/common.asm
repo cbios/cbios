@@ -58,8 +58,8 @@ e_slot: ld a,(MASTER)
 e_place:
         push af
         push de
-        ld hl,(DOSLOW)
-        ld de,b_state - SLOTS
+        ld hl,(ROMPAGE1 + 1)
+        ld de,b_state - rompage1
         add hl,de
         xor a
         ld (hl),a
@@ -106,10 +106,12 @@ H_BIN   equ HOOKN + 2           ; and of what follows the name in BSAVE and BLOA
 e_start:
         call to0
         jp t_start
-; The boot sector's program, with bank 3 in page 1: there are the addresses MSX-DOS 1 calls. The carry goes with it. Bank 0 afterwards.
+; The boot sector's program, with bank 3 in page 1: there are the addresses MSX-DOS 1 calls. The carry goes with it, and A = 0: with 2 or
+; 3 there a disk without a system says "Boot error" and does not go to BASIC (evidence/dos2k_boot_probe.out). Bank 0 afterwards.
 bootsec:
         ld a,3
         ld (BANKSEL),a
+        ld a,0                  ; keeps the carry
         ld de,0F368h
         ld hl,DISKVECT
         call BOOTSEC + 1Eh

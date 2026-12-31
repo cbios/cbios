@@ -26,12 +26,9 @@
 ex_vpoke:
                 call    eval
                 call    get_vram_arg        ; >int16 is ERR 6, 16384.. is ERR 5
-                call    vdp_comma_byte      ; BC = the address, DE = the byte value
-                                            ; (checked inside; see vdp_comma_byte)
-                ld      a,e                 ; A = low byte of value
-                push    hl                  ; save the executor's cursor
-                ld      h,b
-                ld      l,c                 ; HL = VRAM address (WRTVRM wants it here)
+                push    de
+                call    comma_byte       ; not vdp_comma_byte: FRE(0) in it counts the stack
+                ex      (sp),hl             ; HL = the address, [the text]
                 call    WRTVRM              ; write A to VRAM[HL]
                 pop     hl
                 ret                         ; run the next statement
@@ -44,14 +41,6 @@ ex_vpoke:
                 ; CF-3300, the port wrapping where the VALUE raises ERR 5.
                 ; Applying the byte domain to both arguments would be a regression
                 ; on the port.
-ex_out:
-                call    eval_addr
-                call    vdp_comma_byte      ; BC = the port, DE = the byte value. No HL
-                                            ; guard around `out (c),a` (out preserves HL).
-                ld      a,e                 ; A = low byte of value
-                out     (c),a               ; raw Z80 port write
-                ret                         ; HL still the cursor (out preserves it)
-
 ; --- vdp_comma_byte: `,<byte>` after a first argument -----
 ; in: DE = the first argument (already checked by the caller's own domain),
 ; HL = the cursor on the comma. out: BC = the first argument, DE = the byte
@@ -63,8 +52,6 @@ ex_out:
 ; before this runs. A missing comma is raised inside req_comma.
 vdp_comma_byte:
                 push    de
-                rst     $08
-                db      ','
-                call    eval_byte_arg
+                call    comma_byte
                 pop     bc
                 ret

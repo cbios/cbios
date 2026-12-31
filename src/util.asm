@@ -33,7 +33,7 @@ jump_table:
                 ld      b,0
                 add     hl,bc
                 add     hl,bc
-                jp      table_jump
+                jr      table_jump
 
 ;----------------------------------
 ; Generic routine that implements a search & jump table

@@ -285,8 +285,7 @@ MODEL_MSX:      equ     MODEL_SUBROM
 
 ; $0105 GETPAT
                 ds      $0105 - $,$C9
-                ei
-                jp      getpat
+                jp      getpat_sub
 
 ; $0109 WRTVRM
                 ds      $0109 - $,$C9
@@ -322,7 +321,7 @@ MODEL_MSX:      equ     MODEL_SUBROM
 
 ; $0125 INSLNO
                 ds      $0125 - $,$C9
-                jp      inslno
+                jp      inslno_sub
 
 ; $0129 PUTVRM
                 ds      $0129 - $,$C9
@@ -331,7 +330,7 @@ MODEL_MSX:      equ     MODEL_SUBROM
 ; $012D WRTVDP Write to VDP register.
                 ds      $012D - $,$C9
                 ei
-                jp      wrtvdp
+                jp      wrtvdp_sub
 
 ; $0131 VDPSTA Read VDP status register.
                 ds      $0131 - $,$C9
@@ -510,9 +509,9 @@ MODEL_MSX:      equ     MODEL_SUBROM
                 ds      $0200 - $,$C9
 
                 include "util.asm"
-                include "slot.asm"
                 include "video_sub.asm"
                 include "video_shared.asm"
+                include "cnvchr.asm"
 
 ; The rest of $0066.
 nmi_sub:
@@ -668,8 +667,9 @@ yae_draw_last:
                 pop     af
                 ld      (LOGOPR),a
                 pop     bc
-                ld      a,c
-                ld      (ATRBYT),a
+                ld      hl,ATRBYT
+                ld      (hl),c
+                and     a
                 pop     ix
                 pop     bc
                 pop     de
@@ -968,8 +968,6 @@ dspfnk_row:
                 call    bigfil
                 pop     hl
                 call    nsetwr
-                xor     a
-                ld      (GRPHED),a      ; the key line ends a graphic header
                 call    dspfnk_labels
                 pop     hl
 dspfnk_ei:
@@ -1002,23 +1000,15 @@ dspfnk_key:
 dspfnk_char:
                 ld      a,(de)
                 or      a
-                jr      z,dspfnk_pad    ; the label's end: spaces after it
+                jr      z,dspfnk_code   ; the label's end: spaces after it
                 inc     de
+dspfnk_code:
+                call    cnvchr          ; a graphic header left from before counts for the first label
+                jr      nc,dspfnk_char  ; a header takes no cell
+                jr      nz,dspfnk_put   ; a graphic character
                 cp      $20
                 jr      nc,dspfnk_put
-                dec     a
-                jr      nz,dspfnk_pad   ; a control code shows as a space
-                ld      a,(de)          ; $01: a graphic character
-                or      a
-                jr      z,dspfnk_pad
-                inc     de
-                sub     $40
-                cp      $20
-                jr      c,dspfnk_put    ; $40-$5F: $00-$1F
-                add     a,$40           ; any other: itself
-                db      $21             ; LD HL,nn: skips the LD A,' '
-dspfnk_pad:
-                ld      a,' '
+                ld      a,' '           ; a control code shows as a space
 dspfnk_put:
                 out     (VDP_DATA),a
 dspfnk_first:
@@ -1681,8 +1671,14 @@ yae_srch:
                 ld      a,(CMASK)
                 ld      h,a
                 call    wait_ce         ; a command may still be drawing
-                call    nsetrd          ; R#14 holds for the row
+                call    nsetrd
 yae_srch_pixel:
+                ld      a,l             ; a read near the end of row 63, 127 or 191
+                cp      $FD             ; moves R#14 on to the next 16 KB
+                jr      c,yae_srch_low
+                call    nsetrd
+                jr      yae_srch_read
+yae_srch_low:
                 di
                 ld      a,l
                 out     (VDP_ADDR),a
@@ -1690,6 +1686,7 @@ yae_srch_pixel:
                 and     $3F
                 out     (VDP_ADDR),a
                 ei
+yae_srch_read:
                 inc     hl              ; time for the VDP
                 dec     hl
                 in      a,(VDP_DATA)
@@ -1836,15 +1833,20 @@ nvbxln_row:
 ;            GXPOS, GYPOS   - X and Y of the opposite one
 ;            ATRBYT, LOGOPR - colour and logical operation
 ; Output   : GXPOS, GYPOS   - clipped by SCALXY
-; Registers: AF, BC, DE, HL, AF'
+; Registers: AF, HL, AF'
 ; Remark   : Both corners are clipped. Returns when the VDP has finished.
 nvbxfl:
+                push    bc
+                push    de
                 ld      a,$80           ; LMMV
                 call    dogrph_cmd
                 call    scalxy_gpos
                 ld      (GXPOS),bc
                 ld      (GYPOS),de
-                jp      wait_ce
+                call    wait_ce
+                pop     de
+                pop     bc
+                ret
 
 ;-------------------------------------
 ; $0115 CLS
@@ -1936,6 +1938,11 @@ dellno:
 ; Input    : L - the row, from 1; ACPAGE (the blank row is always in page 0)
 ; Registers: All
 ; Remark   : Interrupts are on afterwards, but with a V9958 as they were.
+inslno_sub:
+                push    hl
+                call    inslno
+                pop     hl
+                ret
 inslno:
                 call    line_count
                 jr      c,line_none
@@ -2146,16 +2153,54 @@ kyklok_lamp:
                 ret
 
 ;-------------------------------------
+; $0105 GETPAT, which keeps C, and $012D WRTVDP, which keeps B
+getpat_sub:
+                push    bc
+                call    getpat
+                pop     bc
+                ei
+                ret
+
+wrtvdp_sub:
+                push    bc
+                call    wrtvdp
+                pop     bc
+                ret
+
+;-------------------------------------
 ; $0139 PUTCHR
 ; Function : Puts a character in the key buffer, as if it was typed. Does
 ;            nothing outside Japan.
-; Input    : A - the character
-;            Z - put it in as it is; NZ - convert from romaji to kana first
-; Output   : Z - the buffer is full, the character is lost
+; Input    : A  - the character
+;            Z  - put it in as it is
+;            NZ - with bit 0 of MODE set: a letter waits until it makes a
+;                 syllable, which goes in as kana, and a few signs become
+;                 Japanese ones. With that bit clear: as it is.
+; Output   : Z - put in as it is: the buffer is full, the character is lost
 ; Registers: AF, HL
-; TODO     : The conversion: with NZ the character goes in as it is too.
+; Cells    : CHRCNT: how many letters wait; ROMA: which, as capitals;
+;            bit 7 of MODE: the last letter was a capital, so katakana
 putchr:
                 call    japanese_only
+                jr      z,putchr_as_is
+                ld      hl,MODE
+                bit     0,(hl)
+                jr      z,putchr_as_is
+                push    de
+                push    bc
+                call    romaji
+                pop     bc
+                pop     de
+                ei
+                ret
+putchr_as_is:
+                call    putchr_put
+                ei
+                ret
+
+; Puts A in the key buffer. Z: it was full.
+; Registers: AF, HL
+putchr_put:
                 ld      hl,(PUTPNT)
                 ld      (hl),a
                 inc     hl
@@ -2166,15 +2211,320 @@ putchr:
 putchr_next:
                 ld      a,(GETPNT)
                 cp      l
-                jr      z,putchr_full
+                ret     z
                 ld      (PUTPNT),hl
-putchr_full:
-                ei
                 ret
+
+; Puts A in the key buffer: hiragana ($80-$9F, $E0-$FF), which becomes
+; katakana when the last letter was a capital, or a sign ($A0-$DF).
+; Registers: AF
+kana_put:
+                push    hl
+                ld      hl,MODE
+                bit     7,(hl)
+                jr      z,kana_put_it
+                ld      h,a
+                add     a,a
+                xor     h
+                and     $40             ; bits 5 and 6 differ: a sign
+                ld      a,h
+                jr      nz,kana_put_it
+                xor     $20
+kana_put_it:
+                call    putchr_put
+                pop     hl
+                ret
+
+; The character A is typed in Latin letters, to become kana.
+; Registers: AF, BC, DE, HL
+romaji:
+                ld      e,a
+                and     $DF
+                cp      'A'
+                jr      c,romaji_sign
+                cp      'Z' + 1
+                jr      nc,romaji_sign
+                ld      hl,MODE
+                res     7,(hl)
+                bit     5,e
+                jr      nz,romaji_letter
+                set     7,(hl)
+romaji_letter:
+                ld      e,a
+                ld      hl,romaji_vowels
+                ld      bc,5
+                cpir
+                ld      hl,CHRCNT
+                jr      z,romaji_vowel  ; C = 0-4 for A I U E O
+
+                ; A consonant. X is the long vowel sign, whatever waits.
+                cp      'X'
+                jr      z,romaji_long
+                ld      a,(hl)
+                inc     hl              ; ROMA
+                and     a
+                jr      nz,romaji_waits
+                ld      a,e
+                cp      'Q'             ; does not start a syllable
+                ret     z
+                jr      romaji_first
+romaji_waits:
+                dec     a
+                jr      z,romaji_second
+                ; Two wait: the first of them is dropped.
+                inc     hl
+                ld      a,(hl)
+                dec     hl
+                ld      (hl),a
+romaji_second:
+                ld      a,(hl)
+                cp      'N'
+                jr      nz,romaji_not_n
+                ; N without a vowel or Y behind it is a syllable; NN makes one.
+                ld      a,e
+                cp      'Y'
+                jr      z,romaji_two
+                ld      a,$FD
+                call    kana_put
+                ld      a,e
+                cp      'N'
+                jr      nz,romaji_first
+                xor     a
+                ld      (CHRCNT),a
+                ret
+romaji_not_n:
+                cp      e
+                jr      nz,romaji_two
+                ld      a,$8F           ; the same letter twice: the small TU
+                call    kana_put
+romaji_first:
+                ld      (hl),e
+                dec     hl
+                ld      (hl),1
+                ret
+romaji_two:
+                inc     hl
+                ld      (hl),e
+                dec     hl
+                dec     hl
+                ld      (hl),2
+                ret
+romaji_long:
+                ld      (hl),0
+                ld      a,$B0
+                jp      kana_put
+
+; No letter: what waits is dropped.
+romaji_sign:
+                xor     a
+                ld      (CHRCNT),a
+                ld      hl,romaji_signs_jis
+                ld      a,(KANAMD)
+                and     a
+                jr      nz,romaji_sign_get
+                ld      hl,romaji_signs
+romaji_sign_get:
+                ld      a,e
+                ld      bc,8
+                cpir
+                jp      nz,putchr_put
+                ld      c,7
+                add     hl,bc
+                ld      a,(hl)
+                jp      putchr_put
+
+; A vowel: C = 0-4 for A I U E O, HL = CHRCNT. B and E become the letters
+; that wait, 0 for none.
+romaji_vowel:
+                ld      a,(hl)
+                ld      (hl),b          ; B = 0
+                inc     hl
+                ld      e,b
+                and     a
+                jr      z,romaji_pair
+                dec     a
+                jr      z,romaji_one
+                ld      b,(hl)
+                inc     hl
+romaji_one:
+                ld      e,(hl)
+romaji_pair:
+                ; TSU is TU; before the other vowels the T is dropped.
+                ld      a,b
+                cp      'T'
+                jr      nz,romaji_find
+                ld      a,e
+                cp      'S'
+                jr      nz,romaji_find
+                ld      a,c
+                cp      2
+                jr      nz,romaji_find
+                ld      e,'T'
+                ld      b,0
+romaji_find:
+                ld      hl,romaji_pairs
+romaji_find_lp:
+                ld      a,(hl)
+                inc     hl
+                inc     a
+                jr      z,romaji_plain  ; the end of the list: only E counts
+                dec     a
+                cp      b
+                ld      a,(hl)
+                inc     hl
+                jr      nz,romaji_find_no
+                cp      e
+                jr      z,romaji_small_y
+romaji_find_no:
+                inc     hl
+                inc     hl
+                jr      romaji_find_lp
+
+romaji_small_y:
+                ; Another syllable with a small YA, YI, YU, YE or YO behind it.
+                ld      e,(hl)
+                inc     hl
+                ld      d,(hl)          ; its vowel; bit 7: with I it stays alone
+                push    bc
+                ld      a,d
+                and     $7F
+                ld      c,a
+                ld      a,e
+                and     a
+                call    nz,romaji_plain
+                pop     bc
+                ld      a,d
+                add     a,a
+                jr      nc,romaji_small_y_put
+                ld      a,c
+                dec     a
+                ret     z
+romaji_small_y_put:
+                ld      hl,romaji_small
+                ld      b,0
+                add     hl,bc
+                ld      a,(hl)
+                jp      kana_put
+
+; One consonant E (0: none) and the vowel C.
+; Registers: AF, B, HL
+romaji_plain:
+                ld      a,e
+                ld      hl,romaji_y
+                cp      'Y'
+                jr      z,romaji_word
+                ld      hl,romaji_w
+                cp      'W'
+                jr      z,romaji_word
+                cp      'F'
+                ld      a,$EC
+                jr      z,romaji_f
+                ld      a,e
+                cp      'V'
+                jr      z,romaji_v
+                ld      hl,romaji_rows
+                ld      b,ROMAJI_ROWS
+romaji_rows_lp:
+                ld      a,(hl)
+                inc     hl
+                cp      e
+                jr      z,romaji_row
+                inc     hl
+                inc     hl
+                djnz    romaji_rows_lp
+                ret
+romaji_row:
+                ld      a,(hl)
+                add     a,c
+                call    kana_put
+                inc     hl
+romaji_mark:
+                ld      a,(hl)
+                and     a
+                ret     z
+                jp      kana_put
+romaji_word:
+                ld      b,0
+                add     hl,bc
+                add     hl,bc
+                ld      a,(hl)
+                call    kana_put
+                inc     hl
+                jr      romaji_mark
+romaji_v:
+                ld      a,$93
+                call    kana_put
+                ld      a,$DE
+romaji_f:
+                call    kana_put
+                ld      a,c
+                cp      2
+                ret     z               ; U needs no small vowel
+                add     a,$87
+                jp      kana_put
+
+romaji_vowels:  db      "OEUIA"
+; The signs that change, then what they become: for KANAMD other than 0, and 0.
+romaji_signs_jis:
+                db      $40,$5B,$5C,$7B,$7D,$3C,$3E,$3F
+                db      $DE,$DF,$B0,$A2,$A3,$A4,$A1,$A5
+romaji_signs:
+                db      $3A,$5D,$7B,$2A,$7D,$3E,$3F,$5F
+                db      $DE,$A1,$A2,$B0,$A3,$A4,$DF,$A5
+; Two letters (0: one letter only), the syllable that stands for them before
+; the small YA (0: none) and its vowel, bit 7: with I nothing small behind it.
+romaji_pairs:
+                db      0,"JZ",$81
+                db      "CHT",$81
+                db      "SHS",$81
+                db      "THT",3
+                db      "DHD",3
+                db      "BYB",1
+                db      "CYT",1
+                db      "DYD",1
+                db      "FYF",2
+                db      "GYG",1
+                db      "HYH",1
+                db      "JYZ",1
+                db      "KYK",1
+                db      "LY",0,0
+                db      "MYM",1
+                db      "NYN",1
+                db      "PYP",1
+                db      "QYQ",1
+                db      "RYR",1
+                db      "SYS",1
+                db      "TYT",1
+                db      "VYV",1
+                db      "ZYZ",1
+                db      $FF
+romaji_small:   db      $8C,$88,$8D,$8A,$8E
+; A consonant, its kana with A (the other vowels follow) and the mark behind it.
+romaji_rows:
+                db      0,$91,0
+                db      "C",$91,0
+                db      "Q",$91,0
+                db      "K",$96,0
+                db      "G",$96,$DE
+                db      "S",$9B,0
+                db      "Z",$9B,$DE
+                db      "T",$E0,0
+                db      "D",$E0,$DE
+                db      "N",$E5,0
+                db      "H",$EA,0
+                db      "B",$EA,$DE
+                db      "P",$EA,$DF
+                db      "M",$EF,0
+                db      "R",$F7,0
+                db      "L",$87,0
+ROMAJI_ROWS:    equ     ($ - romaji_rows) / 3
+; Y and W with the five vowels.
+romaji_y:       db      $F4,0,$92,0,$F5,0,$92,$8A,$F6,0
+romaji_w:       db      $FC,0,$93,$88,$93,0,$93,$8A,$86,0
 
 ; Returns if the main ROM's character set (the low 4 bits
 ; of $002B) is Japanese; else it returns to the caller's caller.
-; Registers: F; HL if not Japanese
+; Registers: none
 japanese_only:
                 push    hl
                 push    de
@@ -2184,13 +2534,19 @@ japanese_only:
                 ld      a,(EXPTBL)
                 call    rdslt
                 and     $0F
-                pop     bc
-                ld      a,b
+                jr      nz,japanese_only_no
+                pop     af
                 pop     bc
                 pop     de
                 pop     hl
-                ret     z
+                ret
+japanese_only_no:
+                pop     af
+                pop     bc
+                pop     de
                 pop     hl
+                inc     sp              ; the caller's own return address
+                inc     sp
                 ret
 
 ;-------------------------------------
@@ -2199,9 +2555,11 @@ japanese_only:
 ;            registers fit SCRMOD and the page, and sends them all
 ; Input:     DPPAGE, SCRMOD, LINLEN (SCREEN 0: 80 columns above 40), the
 ;            addresses of the mode's tables
-; Registers: AF
+; Output:    A - SCRMOD
+; Registers: A
 ; Remark:    Does nothing with SCRMOD above 8. Interrupts are on afterwards.
 setpag:
+                push    af
                 push    hl
                 push    de
                 push    bc
@@ -2211,6 +2569,8 @@ setpag:
                 pop     bc
                 pop     de
                 pop     hl
+                pop     af
+                ld      a,(SCRMOD)
                 ret
 
 ;-------------------------------------
@@ -2396,6 +2756,14 @@ chgmod_normal:
         IF COMPILE_FONT != NO
                 call    init_font       ; last: it stays whole if tables overlap
         ENDIF
+                ; DE and HL as the MSX2 machines leave them: HL behind the font, E 0,
+                ; D the primary slots the main ROM runs with.
+                ld      hl,(CGPNT+1)
+                ld      de,$0800
+                add     hl,de
+                in      a,(PSL_STAT)
+                and     $FC             ; it is in slot 0
+                ld      d,a
                 jr      chgmod_end
 chgmod_graphic:
                 cp      5
@@ -2408,9 +2776,19 @@ chgmod_graphic:
                 pop     af
                 call    c,chgclr        ; which CHGCLR cuts to 4
                 call    clrspr_tables
+                ld      d,0             ; D, HL as the MSX2 machines leave them
+                ld      a,(SCRMOD)
+                cp      3
+                jr      nz,chgmod_end
+                ld      d,$C0
+; Out: A = 0, F = $40, B = the value of R#1, C = 1. A game that starts in
+; SCREEN 2 with INIGRP uses that 0.
 chgmod_end:
                 call    enascr
                 di
+                ld      b,a
+                xor     a
+                add     a,a
                 ret
 
 ; Fills the name table of SCREEN 2-4: 0-255 three times, in SCREEN 3 each four
@@ -2716,9 +3094,10 @@ setmode_bitmap:                         ; the 0s also end the list above
 ;-------------------------------------
 ; $0141 INIPLT
 ; Function:  Initialises the palette (current palette is saved in VRAM)
-; Registers: AF, BC, DE
+; Registers: AF, B, DE
 iniplt:
                 push    hl
+                push    bc
                 call    palette_vram
                 call    nsetwr
                 ld      bc,16
@@ -2732,7 +3111,12 @@ iniplt_loop:    ld      a,(hl)
                 inc     hl
                 out     (VDP_PALT),a
                 djnz    iniplt_loop
+                pop     bc              ; the registers as the originals leave them: B 0, C kept, DE, A 7, F $11
+                ld      b,0
                 pop     hl
+                ld      de,$1007
+                ld      a,8
+                add     a,$FF
                 ret
 
 ;-------------------------------------
@@ -2847,10 +3231,28 @@ palette_vram_init:
 ; Function:  Plays the beep that SET BEEP stored in the clock chip (block 2,
 ;            register 10: bits 3-2 the sound, bits 1-0 the volume), then
 ;            GICINI
-; Registers: All but IY
+; Registers: AF, BC, IX
 ; Remark:    Interrupts are on during the beep, and on an MSX2 afterwards; on
 ;            an MSX2+ the caller's state comes back, through EXTROM.
 beep:
+                push    hl
+                push    de
+                call    beep_play
+                pop     de
+                pop     hl
+                ret
+
+; H in beep_play: the length of a wait. Bit 2 is 0 for sound 0 alone.
+        IF TURBO_R = YES
+BEEP_LONG:      equ     36              ; in ticks of 3.9 us, six of these waits for 18 * 167, 54 and 240 cycles
+BEEP_SHORT:     equ     12
+BEEP_PLAIN:     equ     51
+        ELSE
+BEEP_LONG:      equ     167
+BEEP_SHORT:     equ     54
+BEEP_PLAIN:     equ     240
+        ENDIF
+beep_play:
                 ld      a,13            ; the clock chip's MODE is put back
                 out     (RTC_ADDR),a
                 in      a,(RTC_DATA)
@@ -2872,12 +3274,12 @@ beep:
                 ld      e,4
                 add     hl,de
                 ld      a,b
-                ld      b,(hl)          ; a volume step lasts B * H * 18 cycles
+                ld      b,(hl)          ; a volume step lasts B waits of length H
                 and     $0C
                 ld      e,a             ; 4 * the sound
                 ld      ix,beep_tones
                 add     ix,de
-                ld      hl,167*256 + $BE ; L = mixer: channel A
+                ld      hl,BEEP_LONG*256 + $BE ; L = mixer: channel A
                 sub     4
                 jr      nz,beep_length
                 ld      l,$B8           ; sound 1 is a chord: A, B and C
@@ -2888,9 +3290,9 @@ beep:
 beep_length:
                 cp      8
                 jr      c,beep_mixer    ; sounds 1 and 2: 365 ms a tone
-                ld      h,54
+                ld      h,BEEP_SHORT
                 jr      z,beep_mixer    ; sound 3: 122 ms
-                ld      h,240           ; sound 0; its bit 2 is 0
+                ld      h,BEEP_PLAIN    ; sound 0; its bit 2 is 0
 beep_mixer:
                 ld      d,7
                 ld      e,l
@@ -2918,6 +3320,35 @@ beep_abc:
                 inc     d
                 call    beep_psg
 beep_wait:
+        IF TURBO_R = YES
+                push    hl              ; B * 6 * H ticks of the system timer, as the
+                push    bc              ; sounds last as long on the R800 as on the Z80
+                ld      l,h
+                ld      h,0
+                add     hl,hl
+                ld      d,h
+                ld      e,l
+                add     hl,hl
+                add     hl,de           ; HL = 6 * H
+                push    hl
+                call    beep_now
+                ex      de,hl
+                pop     hl
+beep_wait_b:
+                ex      de,hl
+                add     hl,de
+                ex      de,hl           ; DE = the moment to wait for
+beep_wait_tick:
+                push    hl
+                call    beep_now
+                or      a
+                sbc     hl,de
+                pop     hl
+                jp      m,beep_wait_tick
+                djnz    beep_wait_b
+                pop     bc
+                pop     hl
+        ELSE
                 ld      d,b
 beep_wait_h:
                 ld      e,h
@@ -2926,6 +3357,7 @@ beep_wait_e:
                 jr      nz,beep_wait_e
                 dec     d
                 jr      nz,beep_wait_h
+        ENDIF
                 dec     c
                 jr      nz,beep_step
                 pop     bc
@@ -2938,6 +3370,19 @@ beep_end:
                 ret
         ELSE
                 jp      call_main
+        ENDIF
+
+        IF TURBO_R = YES
+; HL := the system timer. Changes: AF
+beep_now:
+                in      a,(SYSTIMER+1)
+                ld      h,a
+                in      a,(SYSTIMER)
+                ld      l,a
+                in      a,(SYSTIMER+1)
+                cp      h               ; a carry between the two reads
+                jr      nz,beep_now
+                ret
         ENDIF
 
 ; PSG registers D and D+1, a tone's period := E. Output: A, E = 0
@@ -2971,18 +3416,36 @@ prompt:
                 ld      c,$30
                 call    redclk
                 cp      2
-                ld      hl,prompt_ok
-                jp      nz,print_line
+                jr      nz,prompt_default
                 ld      b,6
 prompt_lp:
                 inc     c
                 call    redclk_byte
                 jr      z,prompt_end
-                call    chput_main
+                call    outdo_main
                 djnz    prompt_lp
 prompt_end:
-                ld      hl,prompt_crlf
-                jp      print_line
+                call    H_CRDO
+                ld      a,13
+                call    outdo_main
+                ld      a,10
+                call    outdo_main
+isflio_main:
+                ld      ix,$014A
+                jp      call_main
+prompt_default:
+                ld      de,TEMPST               ; BASIC prints the Ok as a string, a kept prompt not
+                call    H_FRET
+                ld      hl,prompt_ok            ; and asks after a CR whether it goes to a file
+prompt_ok_lp:
+                ld      a,(hl)
+                or      a
+                ret     z
+                inc     hl
+                call    outdo_main
+                cp      13
+                call    z,isflio_main
+                jr      prompt_ok_lp
 
 ;-------------------------------------
 ; $0185 SDFSCR
@@ -3075,18 +3538,22 @@ print_line:
                 cp      ' '
                 jr      nz,print_line_chr
                 cp      (hl)
-                jp      z,prompt_end
+                jr      z,print_line_end
 print_line_chr:
-                call    chput_main
+                call    outdo_main
                 jr      print_line
+print_line_end:
+                ld      a,13
+                call    outdo_main
+                ld      a,10
+                ; continue with outdo_main
 
-prompt_ok:      db      "Ok"
-prompt_crlf:    db      $0D,$0A,0
-
-; CHPUT in the main ROM. Registers: IX, IY
-chput_main:
-                ld      ix,$00A2
+; OUTDO in the main ROM. Registers: IX, IY
+outdo_main:
+                ld      ix,$0018
                 jp      call_main
+
+prompt_ok:      db      "Ok",$0D,$0A,0
 
 ; A = the byte in the clock chip's memory at C, low half, and C + 1
 ; Output: Z - it is 0. C := C + 1. Changes: E
@@ -3435,11 +3902,15 @@ bltmv_fill:
 ; The calls that copy to and from a disk file. A file name is a quoted string,
 ; "D:NAME.EXT", and a 0. An error goes to H.ERRO with BASIC's number in E: 13 no
 ; quote, 53 not found, 55 the file ends too soon, 56 bad name, 62 bad drive,
-; 66 disk full, 67 directory full. In BUF, after the block, are the FCB and a
-; buffer.
+; 66 disk full, 67 directory full. In BUF, after the block, are the FCB, the
+; place of the buffer and a small buffer. BASIC's COPY takes BASIC's free memory
+; as the buffer when there is enough, as the original machines do: with a small
+; one the disk turns once for every sector.
 BLT_FCB:        equ     SX + 15
-BLT_BUF:        equ     BLT_FCB + 37
-BLT_END:        equ     ENDBUF                  ; less than 256 bytes further
+BLT_TOP:        equ     BLT_FCB + 37            ; the buffer's first byte
+BLT_END:        equ     BLT_TOP + 2             ; the byte behind it: its low byte is that of ENDBUF
+BLT_BUF:        equ     BLT_END + 2             ; the small buffer, up to ENDBUF
+BLT_STACK:      equ     512                     ; free memory left for the stack
 BLT_BDOS:       equ     $23BF                   ; in the main ROM
 BLT_ERROR:      equ     $23C2
 
@@ -3451,6 +3922,8 @@ BLT_ERROR:      equ     $23C2
 ;            C-flag set if NX or NY is 0
 ; Registers: All
 bltvd:
+                call    blt_small
+bltvd_buffer:                                   ; with the buffer of blt_small or blt_free
                 ld      de,(SX)
                 ld      c,$0F
                 call    blt_open
@@ -3461,10 +3934,46 @@ bltvd:
 ; bltvm_byte read C from HL - 1: was that past the buffer?
 blt_in:
                 ld      a,l
-                cp      (BLT_END + 1) & $FF
+                cp      (ENDBUF + 1) & $FF
+                jp      nz,bltvm_dot
+                ld      a,(BLT_END + 1)
+                cp      h
                 jp      nz,bltvm_dot
                 call    blt_fill
                 jp      bltvm_byte
+
+; The buffer: the rest of BUF
+; Registers: AF, HL
+blt_small:
+                ld      hl,BLT_BUF
+                ld      (BLT_TOP),hl
+                ld      hl,ENDBUF
+                ld      (BLT_END),hl
+                ret
+
+; The buffer: BASIC's free memory, in sectors, or the rest of BUF when less than one fits
+; Registers: AF, DE, HL
+blt_free:
+                ld      hl,-(BLT_STACK + 256)
+                add     hl,sp
+                ld      l,ENDBUF & $FF
+                ld      (BLT_END),hl
+                ld      de,(STREND)
+                ld      a,h
+                or      a
+                sbc     hl,de
+                jr      c,blt_small
+                ld      e,a
+                ld      a,h
+                and     $FE
+                jr      z,blt_small
+                ld      h,a
+                ld      a,e
+                sub     h
+                ld      h,a
+                ld      l,ENDBUF & $FF
+                ld      (BLT_TOP),hl
+                ret
 
 ;-------------------------------------
 ; $01A1 BLTDV
@@ -3474,10 +3983,12 @@ blt_in:
 ;            C-flag set if NX or NY is 0
 ; Registers: All
 bltdv:
+                call    blt_small
+bltdv_buffer:                                   ; with the buffer of blt_small or blt_free
                 ld      de,(DX)
                 ld      c,$16
                 call    blt_open
-                ld      hl,BLT_BUF
+                ld      hl,(BLT_TOP)
                 ld      ix,blt_out
                 call    bltmv_to
                 push    af
@@ -3488,7 +3999,10 @@ bltdv:
 
 blt_out:
                 ld      a,l
-                cp      BLT_END & $FF
+                cp      ENDBUF & $FF
+                jp      nz,bltmv_stored
+                ld      a,(BLT_END + 1)
+                cp      h
                 call    z,blt_flush
                 jp      bltmv_stored
 
@@ -3592,22 +4106,37 @@ blt_bdos:
 blt_fill:
                 push    de
                 push    bc
-                ld      hl,BLT_END - BLT_BUF
-                ld      de,BLT_BUF
+                ld      hl,(BLT_END)
+                ld      de,(BLT_TOP)
+                or      a
+                sbc     hl,de
+                push    hl
                 ld      c,$27                   ; random block read
                 call    blt_io
-                ld      b,h
-                ld      c,l
-                ld      hl,BLT_BUF - 1
-                add     hl,bc
-                ld      de,BLT_END - 1
+                pop     bc
+                ld      d,h                     ; DE = how many came
+                ld      e,l
+                ld      h,b
+                ld      l,c
+                or      a
+                sbc     hl,de                   ; HL = how many are missing
+                ld      b,d
+                ld      c,e
+                ex      de,hl
+                ld      hl,(BLT_TOP)
+                jr      z,blt_filled
+                add     hl,bc                   ; the last bytes go to the buffer's end
+                dec     hl
+                ld      de,(BLT_END)
+                dec     de
                 ld      a,b
                 or      c
-                jr      z,blt_filled
+                jr      z,blt_fill_none
                 lddr
-blt_filled:
+blt_fill_none:
                 ex      de,hl
                 inc     hl
+blt_filled:
                 pop     bc
                 pop     de
                 ret
@@ -3619,13 +4148,13 @@ blt_flush:
                 push    de
                 push    bc
                 ld      c,$26                   ; random block write
-                ld      de,BLT_BUF
+                ld      de,(BLT_TOP)
                 or      a
                 sbc     hl,de
                 call    blt_io
                 pop     bc
                 pop     de
-                ld      hl,BLT_BUF
+                ld      hl,(BLT_TOP)
                 ret
 
 ; Reads (C = $27) or writes (C = $26) HL bytes at DE
@@ -3795,9 +4324,9 @@ newpad:
                 ret
 newpad_mouse:
         ENDIF
-                ld      b,a
                 sub     8
                 ret     z               ; 8: no light pen: A = $00
+                ld      b,a             ; bit 3: port 2
                 sub     4
                 jr      z,newpad_fetch  ; 12
                 sub     4
@@ -3821,7 +4350,7 @@ newpad_fetch:
                 and     $80             ; keep the kana lamp
                 or      $0F             ; pins 6 and 7 high, pin 8 low
                 ld      d,$10           ; D = pin 8: R15 bit 4 for port 1
-                bit     4,b
+                bit     3,b
                 jr      z,newpad_port1
                 or      $40             ; port 2
                 ld      d,$20           ;   pin 8: bit 5
@@ -3905,10 +4434,14 @@ chgmdp:
                 call    chgmod
         IF VDP = V9958
                 call    kanji_on
+                jr      z,chgmdp_plt    ; IX as it was: a cartridge calls again with it
                 ld      ix,$401C        ; the registers only
-                jp      nz,kanji_call
+                jp      kanji_call
+chgmdp_plt:
         ENDIF
-                jp      iniplt
+                call    iniplt
+                ccf                     ; F $10, as the originals leave it
+                ret
 
 ;-------------------------------------
 ; $01BD KNJPRT
@@ -3921,13 +4454,18 @@ chgmdp:
 ;            GRPACX, GRPACY for the position
 ;            ATRBYT, BAKCLR for the colours
 ;            LOGOPR for logical operator
-; Registers: F, IX
+; Registers: F
 ; Remark:    Drawn as GRPPRT draws its cells: the right half goes to the next
 ;            line if it starts at the right edge. Without a kanji ROM the
 ;            character is a solid block. Interrupts are on afterwards.
 KNJ_BUF:        equ     SX + 15                 ; in BUF
 
 knjprt:
+                push    ix
+                call    knj_print
+                pop     ix
+                ret
+knj_print:
                 push    hl
                 push    de
                 push    bc
@@ -4112,6 +4650,141 @@ set_clmlst:
                 ld      (CLMLST),a
                 ret
 
+; Once, when the machine starts: the screen off, until the logo or BASIC has something to show; the AV control port; the
+; size of the video memory in MODE (bit 1: 64 KB, bit 2: 128 KB); and the clock's settings.
+start_msx2:
+                ld      e,a                     ; the main ROM's character set, for the clock's defaults
+                call    disscr
+                ld      a,$D3                   ; the AV control port and its copy, as MSX2 machines start with
+                ld      (AVCSAV),a
+                out     ($F7),a
+                call    start_bank4             ; write at $10000: does it stay?
+                ld      a,$76
+                out     (VDP_DATA),a
+                xor     a
+                out     (VDP_ADDR),a
+                out     (VDP_ADDR),a
+                in      a,(VDP_DATA)
+                cp      $76
+                ld      hl,MODE
+                set     2,(hl)
+                jr      z,start_vram
+                res     2,(hl)
+                set     1,(hl)
+start_vram:
+                call    start_bank4
+                xor     a
+                out     (VDP_DATA),a
+                out     (VDP_ADDR),a
+                ld      a,$8E
+                out     (VDP_ADDR),a
+                ei
+; The settings in the clock chip, block 2: adjust X and Y (registers 1 and 2),
+; SCREEN mode (3, bit 0), width (4 and 5, low and high), colours, beep. They
+; are valid with the ID 10 in register 0 and a width of 1-80, or 1-32 in
+; SCREEN 1. If not, writes this region's defaults and clears block 3 (title,
+; password or prompt) and the alarm. Then sets the screen's position, VDP R#18.
+; Registers: AF, BC, HL
+start_clock:
+                ld      a,13
+                out     (RTC_ADDR),a
+                ld      a,8+2           ; the clock runs, block 2
+                out     (RTC_DATA),a
+                xor     a
+                call    clock_read
+                cp      10
+                jr      nz,start_clock_set
+                ld      a,5
+                call    clock_byte
+                ld      b,a
+                dec     b               ; width - 1
+                ld      a,3
+                call    clock_read
+                rra
+                ld      a,79
+                jr      nc,start_clock_width
+                ld      a,31
+start_clock_width:
+                cp      b
+                jr      c,start_clock_set
+                ld      a,2
+                call    clock_byte
+                ld      b,a
+                jr      start_clock_adjust
+start_clock_set:
+                ld      hl,clock_defaults_jp
+                ld      a,e
+                cp      LOCAL_CHSET_JP
+                jr      z,start_clock_out
+                ld      hl,clock_defaults
+start_clock_out:
+                ld      bc,16*256 + RTC_DATA
+start_clock_lp:
+                ld      a,b
+                dec     a
+                out     (RTC_ADDR),a
+                outi                    ; B := B - 1
+                jr      nz,start_clock_lp
+                ld      a,13
+                out     (RTC_ADDR),a
+                ld      b,a
+                ld      a,8+3           ; block 3
+                out     (RTC_DATA),a
+start_clock_clr:
+                ld      a,b
+                dec     a
+                out     (RTC_ADDR),a
+                xor     a
+                out     (RTC_DATA),a
+                djnz    start_clock_clr
+start_clock_adjust:                      ; B = Y and X, 0 with the defaults
+                ld      c,18
+                jp      wrtvdp
+
+; A = the byte in registers A (high half) and A - 1. Changes: BC
+clock_byte:
+                ld      c,a
+                call    clock_read
+                rlca
+                rlca
+                rlca
+                rlca
+                ld      b,a
+                ld      a,c
+                dec     a
+                call    clock_read
+                or      b
+                ret
+
+; A = the clock's register A
+clock_read:
+                out     (RTC_ADDR),a
+                in      a,(RTC_DATA)
+                and     15
+                ret
+
+; Registers 15-0: the alarm to 0 and the pulses off, no test, the clock runs with
+; block 2; one more, title colour, beep, switches (key line and click
+; on), border, background, foreground, width (high, low), mode, adjust Y and X,
+; the ID.
+clock_defaults:
+                db      13,0,10,2,0,1,3,4,4,15,2,5,0,0,0,10     ; SCREEN 0, width 37
+clock_defaults_jp:
+                db      13,0,10,0,0,0,3,7,4,15,1,13,1,0,0,10    ; SCREEN 1, width 29
+
+; Video memory from $10000 on, written from its first byte.
+start_bank4:
+                di
+                ld      a,4
+                out     (VDP_ADDR),a
+                ld      a,$8E
+                out     (VDP_ADDR),a
+                xor     a
+                out     (VDP_ADDR),a
+                ld      a,$40
+                out     (VDP_ADDR),a
+                ret
+
                 include "basic_sub.asm"
 
         IF TURBO_R = YES
@@ -4119,7 +4792,8 @@ set_clmlst:
         ENDIF
 
 ; C-BIOS's own entries, for its main ROM only
-                ds      SUB_MEMDEV - $
+                ds      SUB_START - $
+                jp      start_msx2
                 jp      mem_device
                 jp      mem_error_text
         IF TURBO_R = YES

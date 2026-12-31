@@ -37,6 +37,8 @@ CHGCPU_LED:     equ     CASPRV          ; the last byte written to it;
                                         ; bit 1: the Z80 runs
 CHGCPU_SP:      equ     $FFFD           ; the stack pointer while CPUs change
 
+CPU_NO_EI:      equ     $00FF           ; I = 0 with flags that `ld a,i` never gives
+
 BOOT_SP:        equ     $F0A0           ; the start-up's stack
 BOOT_FRAME:     equ     BOOT_SP - 24    ; chgcpu_out's 11 words and a return
 
@@ -47,7 +49,7 @@ BOOT_FRAME:     equ     BOOT_SP - 24    ; chgcpu_out's 11 words and a return
 ; itself. After a jump to $0000 it stands there already and gets
 ; there through the frame; RAM is in page 3 then.
 cpu_start:
-                ld      hl,0            ; I = 0, carry clear: interrupts stay off
+                ld      hl,CPU_NO_EI    ; I = 0, interrupts stay off
                 ld      (BOOT_FRAME),hl
                 ld      hl,BOOT_FRAME
                 ld      (CHGCPU_SP),hl
@@ -132,26 +134,25 @@ dram_copy_end:
 ; Registers: None
 ; Remark   : Port $A7 cannot be read back: CHGCPU_LED keeps what it holds.
 chgcpu:
+                push    hl              ; a program that switches by itself lays the same
+                push    de              ; frame: this order, and the stack pointer in
+                push    bc              ; CHGCPU_SP
                 push    af
-                push    bc
                 ld      c,a
                 and     $7F
                 cp      3
                 jr      nc,chgcpu_end
                 di
-                push    de
-                push    hl
                 push    ix
                 push    iy
                 ex      af,af'
+                exx
+                push    hl
+                push    de
+                push    bc
                 push    af
                 exx
-                push    bc
-                push    de
-                push    hl
-                exx
                 ld      a,i
-                scf                     ; interrupts on at the end
                 push    af
                 ld      (CHGCPU_SP),sp
                 ld      de,$0200 + CPU_Z80 ; D = bits 7 and 1 of the LED's byte
@@ -188,24 +189,40 @@ chgcpu_out:
                 out     (S1990_DATA),a
 chgcpu_regs:
                 im      1
-                pop     af
+                pop     hl
+                ld      a,h
                 ld      i,a
-                jr      nc,chgcpu_pop
+                inc     l
+                jr      z,chgcpu_pop    ; CPU_NO_EI: the start-up
                 ei
 chgcpu_pop:
-                pop     hl
-                pop     de
-                pop     bc
-                exx
                 pop     af
                 ex      af,af'
+                pop     bc
+                pop     de
+                pop     hl
+                exx
                 pop     iy
                 pop     ix
-                pop     hl
-                pop     de
 chgcpu_end:
-                pop     bc
                 pop     af
+                pop     bc
+                pop     de
+                pop     hl
+                ret
+
+;--------------------------------
+; The interrupt routine's read of the VDP's status register.
+; Output   : A  - status register 0, acknowledged
+; Registers: AF
+; A cartridge adapted to the turbo R copies the first three bytes over the
+; call in the interrupt routine, in the BIOS copy in RAM: they have to work
+; there too. A handler at H.KEYI that adds 2 to its return address, to skip
+; an IN A,($99), comes back in the call's last byte: at $29xx that is
+; ADD HL,HL, which does no harm.
+vdp_status:
+                in      a,(VDP_STAT)
+                or      a
                 ret
 
 ;--------------------------------

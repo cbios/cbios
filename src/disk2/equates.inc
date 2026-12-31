@@ -46,8 +46,8 @@ LOGDRV    equ 0F2E1h            ; the drive of the last access; only its start, 
 DRIVES    equ 0F347h            ; the number of drives
 MASTER    equ 0F348h            ; the disk ROM's slot
 SSECBUF   equ 0F34Dh            ; address of 512 bytes that a disk driver may use; on 2.20 those of the first transfer address
-DOSLOW    equ 0F349h            ; the lowest address the kernel uses in page 3: MSXDOS2.SYS places itself below it
-ROMPAGE1  equ 0F368h            ; JP to a routine that puts this ROM in page 1
+DOSLOW    equ 0F349h            ; MSXDOS2.SYS and BASIC stay below it: the lowest address the kernel uses in page 3, until a program lowers it
+ROMPAGE1  equ 0F368h            ; JP to a routine that puts this ROM in page 1; by its address the kernel finds its part of page 3 (rom.asm, down)
 DOSFN     equ 0F37Ah            ; JP to the function calls, as MSXDOS2.SYS makes them (evidence/dos2k_entry.out)
 AUXINH    equ 0F327h            ; the serial driver's own routines, 5 bytes each: until there is one, Ctrl-Z in and nothing out
 AUXOUTH   equ 0F32Ch
@@ -76,6 +76,7 @@ STKTOP    equ 0F674h            ; the stack's top,
 SAVSTK    equ 0F6B1h
 MAXFIL    equ 0F85Fh            ; the highest file number,
 FILTAB    equ 0F860h            ; the table of the file buffers' addresses,
+BUF       equ 0F55Eh            ; BASIC's line buffer
 NULBUF    equ 0F862h            ; and the buffer of file 0
 HOKVLD    equ 0FB20h            ; bit 0: EXTBIO is there
 DRVTBL    equ 0FB21h            ; 4 times: the number of drives, the slot of their disk ROM

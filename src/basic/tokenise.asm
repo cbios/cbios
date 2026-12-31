@@ -13,12 +13,14 @@
 ; is too big. Clobbers all.
 ; DONUM says what a digit is, with the reference's own values: 0 = it starts a number, 1 = it starts a line number (behind
 ; GOTO and such, up to the statement's end, whatever stands between), $FF = it goes on a name. Blanks do not change it.
+; DORES is 1 while DATA is copied, else 0.
 tokenise:
                 xor     a
                 call    H_CRUN
                 ld      de,TOKBUF
 tk_state0:
                 xor     a
+                ld      (DORES),a
 tk_state:
                 ld      (DONUM),a
 tk_loop:
@@ -32,7 +34,7 @@ tk_look:
                 cp      'A'
                 jr      nc,tk_letter
                 or      a
-                jr      z,tk_end
+                jp      z,tk_end           ; the three zeros (basic/files.asm)
                 cp      ' '+1
                 jp      c,tk_control        ; a blank too; basic/field.asm
                 cp      '"'
@@ -76,13 +78,6 @@ tk_letter:
                 inc     hl
                 ld      a,$FF
                 jr      tk_state
-tk_end:
-                ld      b,3
-tk_zeros:
-                ld      (de),a
-                inc     de
-                djnz    tk_zeros
-                ret
 tk_far:
                 ld      a,e
                 sub     low (TOKBUF+TOKMAX_BODY+1)
@@ -105,6 +100,8 @@ tk_noprint:
                 jp      nz,tk_raw           ; basic/island-0b18.asm
                 ldi
                 jp      tk_state0
+tk_plain:                                   ; the character as it is
+                ld      a,(hl)
 tk_put:
                 ld      (de),a
                 inc     de
@@ -133,16 +130,14 @@ tk_blank:
 tk_copy:
                 ldi
                 jr      tk_again
-tk_string:
+tk_string:                                  ; leaves DONUM alone: in `A"x"5` the 5 still goes on the name
                 ldi
                 ld      a,(hl)
                 or      a
-                jr      z,tk_past
+                jr      z,tk_again
                 cp      '"'
                 jr      nz,tk_string
-tk_plain:
-                ldi
-                jr      tk_past
+                jr      tk_copy
 tk_base:                                    ; `&H` and `&O`; `&B` and a bare `&` stay as they are
                 push    hl
                 inc     hl
@@ -175,12 +170,12 @@ tk_word2:                                   ; a token and the two bytes of DE; [
 tk_number:
                 push    de
                 call    num_read
-                jr      c,tk_error
-                ld      a,(FACTYP)
-                cp      2
-                jr      z,tk_int
+                jp      c,tk_error
+                rst     $28
+                jp      m,tk_int
                 pop     de
                 push    hl
+                add     a,3                 ; its type is its size
                 ld      c,a
                 ld      b,0
                 rrca
@@ -268,15 +263,14 @@ tk_lntab:       db      GOTO_TOKEN,GOSUB_TOKEN,THEN_TOKEN,RESTORE_TOKEN,RUN_TOKE
 TK_LNN          equ     $ - tk_lntab
 
 tk_apos:                                    ; `'` is stored as `:`, REM and its own mark
-                ld      a,COLON
-                ld      (de),a
-                inc     de
-                ld      a,REM_TOKEN
-                ld      (de),a
-                inc     de
-                ld      a,APOS_MARK
-                ld      (de),a
-                inc     de
+                ex      de,hl
+                ld      (hl),COLON
+                inc     hl
+                ld      (hl),REM_TOKEN
+                inc     hl
+                ld      (hl),APOS_MARK
+                inc     hl
+                ex      de,hl
                 inc     hl
 tk_remark:                                  ; the rest of the line as it is
                 ld      a,(hl)
@@ -285,7 +279,9 @@ tk_remark:                                  ; the rest of the line as it is
                 ldi
                 jr      tk_remark
 tk_data:                                    ; as it is, up to a `:` that is not in quotes
-                ld      c,0                 ; bit 0: in quotes
+                ld      a,1
+                ld      (DORES),a
+                ld      c,a                 ; bit 0 clear: in quotes
 tk_datalp:
                 ld      a,(hl)
                 or      a
@@ -297,7 +293,7 @@ tk_datanq:
                 cp      COLON
                 jr      nz,tk_dataput
                 bit     0,c
-                jr      z,tk_other
+                jr      nz,tk_other
 tk_dataput:
                 ld      (de),a
                 inc     de
@@ -306,6 +302,7 @@ tk_dataput:
 ; CALL's name, up to a `(`, a `:` or the end: no keywords in it, capitals, and the characters $21 to $2F and from $80 on left out
 ; (docs/spec-basic-cname.md).
 tk_callname:
+                call    H_NTFN              ; HL = the word's last letter
                 ldi                         ; the `_`
 tk_name:
                 ld      a,(hl)

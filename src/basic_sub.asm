@@ -16,7 +16,7 @@
 ; Arguments are worked out by the main ROM's BASIC, at MS-BASIC's own addresses, so this ROM fits any BASIC that has them.
 ; A refusal is raised there as well and does not come back.
 
-BAS_CHRGTR:     equ     $4666           ; HL to the next character: A, and Z at the statement's end
+BAS_CHRGTR:     equ     $0010           ; HL to the next character: A, and Z at the statement's end. Not $4666, which takes HL out of the text at a number
 BAS_ERROR:      equ     $406F           ; raises error E
 BAS_INTEGER:    equ     $520F           ; the expression at HL: DE = -32768 to 32767; A and F as CHRGTR's behind it
 BAS_GETBYT:     equ     $521C           ; the expression at HL: A = E = a byte; F as CHRGTR's behind it
@@ -59,10 +59,31 @@ bas_byte:
                 ld      ix,BAS_GETBYT
 bas_main:
                 ex      af,af'
+        IF TURBO_R = NO
+                ld      a,(EXBRSA)
+                and     3
+                jr      z,bas_main_slot0
+        ENDIF
                 in      a,(PSL_STAT)
                 push    af                      ; clprim puts this back
                 and     $FC                     ; page 0: slot 0
                 jp      clprim
+        IF TURBO_R = NO
+bas_main_slot0:                                 ; this ROM is in slot 0 itself: its subslot has to change
+                push    iy                      ; the routine can be in page 1, which is the main ROM's already
+                push    ix
+                pop     iy
+                ld      ix,MAIN_JP_IY
+                exx
+                di
+                ld      a,(EXPTBL)
+                ld      d,a
+                ld      h,0
+                call    calslt_slot
+                pop     iy
+                ei
+                ret
+        ENDIF
 
 bas_comma:                                      ; a comma has to be at HL
                 ld      a,(hl)
@@ -410,6 +431,7 @@ bas_plane_colours:
 ; PUT SPRITE plane[,[place][,[colour][,pattern]]], in SCREEN 4 and up; HL is on the word SPRITE. The colours are changed
 ; as soon as the place or the colour is known; the pattern and the place come last, so an error before them leaves both.
 ; A place left of the screen is 32 to the right, with bit 7 of the 16 colours; another place clears that bit.
+; Evidence: probes/basic/answers/spritegroup.msx2.out.
 bas_put_sprite:
                 call    bas_next
                 jp      z,bas_missing
@@ -473,11 +495,13 @@ bas_put_pattern_at:
                 pop     hl
 bas_put_place:
                 pop     de
-                dec     d
-                ret     nz
                 push    hl
                 ld      a,e
+                push    de
                 call    calatr
+                pop     de
+                dec     d
+                jr      nz,bas_put_group
                 ld      a,(GYPOS)
                 call    nwrvrm
                 inc     hl
@@ -488,6 +512,49 @@ bas_put_place:
                 add     a,32
 bas_put_x:
                 call    nwrvrm
+                dec     hl
+; The planes behind this one that are combined with it go to the same place: each next plane with bit 6 in one of its 16
+; colours, up to the first without. HL = the attributes of the sprite on plane E; on the stack, the text pointer.
+bas_put_group:
+                call    nrdvrm
+                ld      b,a
+                inc     hl
+                call    nrdvrm
+                ld      c,a
+                push    bc                      ; [y, x]
+bas_put_group_next:
+                inc     e
+                bit     5,e
+                jr      nz,bas_put_group_end
+                push    de
+                call    bas_plane_colours
+                ld      de,LINWRK
+                ld      bc,16
+                call    ldirmv_new
+                ld      hl,LINWRK
+                ld      b,16
+                xor     a
+bas_put_group_or:
+                or      (hl)
+                inc     hl
+                djnz    bas_put_group_or
+                pop     de
+                and     $40
+                jr      z,bas_put_group_end
+                pop     bc
+                push    bc
+                push    de
+                ld      a,e
+                call    calatr
+                pop     de
+                ld      a,b
+                call    nwrvrm
+                inc     hl
+                ld      a,c
+                call    nwrvrm
+                jr      bas_put_group_next
+bas_put_group_end:
+                pop     bc
                 pop     hl
                 ret
 
@@ -519,7 +586,7 @@ bas_screen_width:
                 ld      b,a
                 call    set_clmlst
                 pop     hl
-                call    bas_more
+                call    bas_more_or_end
 bas_screen_sprite:
                 call    bas_argument
                 jr      z,bas_screen_click
@@ -533,12 +600,12 @@ bas_screen_sprite:
                 push    hl
                 call    clrspr                  ; writes the register as well
                 pop     hl
-                call    bas_more
+                call    bas_more_or_end
 bas_screen_click:
                 call    bas_argument
                 jr      z,bas_screen_tape
                 ld      (CLIKSW),a
-                call    bas_more
+                call    bas_more_or_end
 bas_screen_tape:
                 call    bas_argument
                 jr      z,bas_screen_printer
@@ -555,12 +622,12 @@ bas_screen_speed:
                 ld      bc,5
                 ldir
                 pop     hl
-                call    bas_more
+                call    bas_more_or_end
 bas_screen_printer:
                 call    bas_argument
                 jr      z,bas_screen_interlace
                 ld      (NTMSXP),a
-                call    bas_more
+                call    bas_more_or_end
 bas_screen_interlace:
                 call    bas_argument
                 jp      z,bas_syntax
@@ -613,12 +680,14 @@ bas_screen_yjk:
                 ld      d,b
                 ld      e,b
                 call    nvbxfl
-                xor     a
-                ld      (LOGOPR),a
-                jr      bas_screen_r25
+                jr      bas_screen_r25          ; LOGOPR stays: the next DRAW uses it, as on the originals
 bas_screen_new:
+                ld      a,(RG25SAV)             ; CHGMDP clears it: SET SCROLL's mask and two pages come back below
+                push    af
                 ld      a,8
                 call    chgmdp
+                pop     af
+                ld      (RG25SAV),a
 bas_screen_r25:
                 pop     af
                 ld      hl,MODE
@@ -642,7 +711,10 @@ bas_screen_12:
                 jp      bas_screen_width
         ENDIF
 
-; Behind an argument: back to BASIC unless there is a comma.
+; Behind an argument: back to BASIC unless there is a comma. Some statements look at their own end: the error is then in the
+; statement and not behind it, and RESUME runs all of it again.
+bas_more_or_end:
+                call    bas_comma_end
 bas_more:
                 ld      a,(hl)
                 cp      ','
@@ -684,6 +756,7 @@ bas_width_normal:
                 ld      e,a
                 ld      a,(SCRMOD)
                 ld      d,a
+                ld      a,(OLDSCR)              ; the text mode there is, or the last one on a graphics screen
                 dec     a
                 ld      bc,LINL40
                 ld      a,80
@@ -700,39 +773,39 @@ bas_width_max:
                 cp      e
                 ret     z
                 push    hl                      ; [the text]
+                call    bas_width_clear         ; as on the references: cleared at the old width and at the new one, and once more by a
+                ld      a,(bc)                  ; switch between 40 and 80 columns
                 sub     41
-                ld      l,a                     ; bit 7: up to 40 columns until now
+                ld      l,a                     ; bit 7: up to 40 columns until now, by the mode's own width
                 ld      a,e
                 ld      (LINLEN),a
                 ld      (bc),a
                 sub     41
                 xor     l
                 ld      l,a                     ; bit 7: 40 to 80 columns or back
-                xor     a
-                ld      (TTYPOS),a
                 ld      a,d
                 cp      2
                 jr      c,bas_width_text
-                ld      a,e
-                cp      41
-                jr      c,bas_width_done
-                ld      d,0
-                ld      l,$80
-bas_width_text:
                 bit     7,l
-                jr      z,bas_width_clear
+                jr      z,bas_width_done
+                ld      d,0                     ; the switch ends a graphics screen
+bas_width_text:
+                call    bas_width_clear
+                bit     7,l
+                jr      z,bas_width_done
                 ld      a,d
                 call    chgmod
                 ei
                 call    iniplt                  ; the palette's copy in VRAM is at another place
-                jr      bas_width_done
-bas_width_clear:
-                call    clrtxt
 bas_width_done:
                 pop     hl
                 ld      a,(LINLEN)
                 ld      b,a
                 jp      set_clmlst
+
+bas_width_clear:                                ; prints a CLS, which sets POS(0) to 0; a graphics screen ignores it. Keeps BC, DE and HL
+                ld      a,12
+                jp      outdo_main
 
 ;-------------------------------------
 ; $0161 VDP
@@ -1049,6 +1122,15 @@ bas_vpeek:
                 jp      bas_value_byte
 
 ;-------------------------------------
+; The slot routines, at the same address as in the main ROM: with both ROMs in subslots of one slot, a call between them
+; changes from one copy to the other (calslt in slot.asm).
+                ds      SLOT_PLACE - $
+                include "slot.asm"
+slot0_access:                                   ; the main ROM's reads and writes other subslots of slot 0 in page 0
+                ld      d,a
+                ret
+
+;-------------------------------------
 ; $0179 SETS
 ; SET and a word behind it
 bas_set:
@@ -1112,6 +1194,56 @@ bas_set_words:
         ENDIF
                 db      0
                 dw      bas_syntax
+
+; A = the slot of page 1. Changes: DE, HL, F
+bas_page1:
+                in      a,(PSL_STAT)
+                rrca
+                rrca
+                and     3
+                ld      e,a
+                ld      d,0
+                ld      hl,EXPTBL
+                add     hl,de
+                ld      a,(hl)
+                and     $80
+                or      e
+                ld      e,a
+                ld      a,l
+                add     a,SLTTBL - EXPTBL       ; the same 256 bytes
+                ld      l,a
+                ld      a,(hl)
+                and     $0C                     ; counts only with bit 7
+                or      e
+                ret
+
+; $266E PAINT for SCREEN 5 and up, not a BIOS call: X-BASIC comes here through EXTROM, with itself in page 1.
+; Input    : BC = X, DE = Y, ATRBYT = the colour, BRDATR = the border's. HL is kept
+; Evidence: evidence/msx2calls_probe.out
+                ds      $266E - $,$C9
+bas_paint_at:
+                push    hl
+                push    bc
+                push    de
+                call    bas_page1
+                pop     de
+                pop     bc
+                push    af
+                push    bc
+                push    de
+                ld      a,(EXPTBL)
+                ld      h,$40
+                call    enaslt                  ; BASIC in page 1
+                pop     de
+                pop     bc
+                ld      ix,$59E3                ; the same for the other modes, in BASIC
+                call    bas_main
+                pop     af
+                ld      h,$40
+                call    enaslt
+                pop     hl
+                ei
+                ret
 
         IF VDP = V9958
 ; SET SCROLL [x][,[y][,[mask][,two pages]]]: x 0-511, y 0-255, the others 0 or 1. What is left out stays. The registers are
@@ -1261,10 +1393,11 @@ bas_set_beep:
 ; SET PAGE [shown][,drawn in]: from SCREEN 5 on
 bas_set_page:
                 jp      z,bas_missing
+                ld      bc,0                    ; a text mode has no pages: the first number there is wrong
                 ld      a,(SCRMOD)
-                ld      bc,4*256
                 sub     5
-                jr      c,bas_set_illegal
+                jr      c,bas_set_page_get
+                ld      b,4
                 sub     2
                 jr      c,bas_set_page_get
                 ld      b,2
@@ -1314,14 +1447,9 @@ bas_pair_number:                                ; E = the number at HL less C, b
 ; SET SCREEN: SCREEN 0 or 1, its width, the colours and SCREEN's other settings are kept in the clock chip
 bas_set_screen:
                 push    hl
-                ld      a,(OLDSCR)
-                rra
-                ld      a,(LINL40)
-                jr      nc,bas_set_screen_width
-                ld      a,(LINL32)
-bas_set_screen_width:
+                ld      a,(LINLEN)
                 ld      e,a
-                sbc     a,a
+                ld      a,(OLDSCR)
                 and     1
                 ld      d,a
                 ld      a,(RG8SAV + 9 - 8)
@@ -1379,16 +1507,17 @@ bas_set_title:
                 cp      ','
                 jr      z,bas_set_title_colour
                 xor     a
-                call    bas_clock_text
-                ld      a,(hl)
-                cp      ','
-                ret     nz
+                call    bas_clock_text          ; to its end: a comma at most
+                ret     nc
 bas_set_title_colour:
                 call    bas_next
                 jp      z,bas_missing
-                ld      bc,4*256 + 1
-                call    bas_pair_number
+                call    bas_byte
+                ret     nz                      ; more text: nothing is done, and BASIC meets that text next
                 ld      a,e
+                dec     a
+                cp      4
+                jp      nc,bas_illegal
                 ld      c,$2B
                 jp      wrtclk
 
@@ -1417,10 +1546,16 @@ bas_clock_text_put:
                 dec     h
                 jr      nz,bas_clock_text_next
                 pop     hl
-                ret
+                jp      bas_comma_end
 
 ; The byte A goes to the clock chip at C and C + 1, the low half first. C := C + 2. Changes AF.
 bas_clock_byte:
+                push    af
+                inc     c
+                xor     a                       ; the tens are 0 meanwhile: the old ones could make an hour like 25, which openMSX's
+                call    wrtclk                  ; chip changes at once
+                dec     c
+                pop     af
                 push    af
                 call    wrtclk
                 inc     c
@@ -1494,7 +1629,8 @@ bas_password_next:
                 call    bas_clock_byte
                 ld      a,h
                 pop     hl
-                jr      bas_clock_byte
+                call    bas_clock_byte
+                jp      bas_comma_end
 
 ; SET VIDEO [mode][,[Ym][,[CB][,[sync][,[voice][,[video in][,AV control]]]]]]: a number works at once, 0 to 3 for the first, 0 or 1
 ; for the others
@@ -1515,9 +1651,11 @@ bas_video_number:
                 pop     bc
                 pop     af
                 ret     z
-                ld      a,(hl)
-                cp      ','
-                ret     nz
+                ld      a,c
+                cp      6                       ; behind the last one the statement ends by itself
+                ret     z
+                call    bas_comma_end
+                ret     nc
 bas_video_more:
                 inc     c
                 ld      a,c
@@ -1928,6 +2066,88 @@ bas_get_clock_digit:
                 inc     de
                 ret
 
+; COPY SCREEN [mode][,mask]: the picture of a video digitiser goes into the screen. Mode 0: during one frame; mode 1: during
+; two, from the second field on. The mask (255) is in register 7 meanwhile. Evidence: evidence/copyscreen_probe.py.
+bas_copy_screen:
+                call    bas_next
+                ld      de,255                  ; D = the mode, E = the mask
+                jr      z,bas_digitise
+                cp      ','
+                jr      z,bas_copy_mask
+                call    bas_byte
+                cp      2
+                jr      nc,bas_mode_illegal
+                ld      d,e
+                ld      e,255
+                call    bas_comma_end
+                jr      nc,bas_digitise
+bas_copy_mask:
+                push    de
+                call    bas_next
+                jp      z,bas_missing
+                call    bas_byte
+                call    bas_comma_end
+                jp      c,bas_syntax
+                pop     bc
+                ld      d,b
+bas_digitise:
+                di                              ; to the end: the timer interrupt comes when the picture is in
+                ld      a,e
+                ld      b,$87
+                call    bas_register
+                ld      a,2                     ; status register 2: bit 6 = blanking, bit 1 = the field
+                ld      b,$8F
+                call    bas_register
+bas_digitise_start:
+                call    bas_frame
+                ld      a,d                     ; mode 1 begins at a field with bit 1 set
+                or      a
+                jr      z,bas_digitise_on
+                bit     1,c
+                jr      z,bas_digitise_start
+bas_digitise_on:
+                ld      a,(RG0SAV)
+                or      $40
+                ld      b,$80
+                call    bas_register
+                inc     d
+bas_digitise_frames:
+                call    bas_frame
+                dec     d
+                jr      nz,bas_digitise_frames
+                xor     a
+                ld      b,$8F
+                call    bas_register
+                ei
+                nop                             ; the interrupt that waits is served here
+                di
+                ld      a,(RG0SAV)
+                ld      b,$80
+                call    bas_register
+                ld      a,(RG7SAV)
+                ld      b,$87
+                call    bas_register
+                ei
+                or      a                       ; NC: done
+                ret
+bas_mode_illegal:
+                jp      bas_illegal
+bas_register:                                   ; A to VDP register B - $80, interrupts off
+                out     (VDP_ADDR),a
+                ld      a,b
+                out     (VDP_ADDR),a
+                ret
+bas_frame:                                      ; to the end of the next blanking; C = status register 2
+                in      a,(VDP_STAT)
+                and     $40
+                jr      z,bas_frame
+bas_frame_blank:
+                in      a,(VDP_STAT)
+                ld      c,a
+                and     $40
+                jr      nz,bas_frame_blank
+                ret
+
 ;-------------------------------------
 ; $018D COPY
 ; COPY (x,y)-(x,y)[,page] TO, COPY array[,direction] TO or COPY name[,direction] TO, with behind TO (x,y)[,[page][,operation]], an
@@ -1936,6 +2156,8 @@ bas_get_clock_digit:
 ; Remark   : Back before the VDP is done with a copy from screen to screen.
 bas_copy:
                 jp      z,bas_missing
+                cp      BAS_SCREEN
+                jp      z,bas_copy_screen
                 push    hl                      ; [the text]
                 cp      '('
                 jp      nz,bas_copy_named
@@ -1995,7 +2217,8 @@ bas_copy_from_screen:
                 jr      c,bas_copy_to_array
                 ld      (DX),bc
                 push    hl
-                call    bltdv
+                call    blt_free
+                call    bltdv_buffer
                 jr      bas_copy_done
 
 ; The dots need less room than the array has: it takes a picture only with a byte to spare.
@@ -2078,7 +2301,8 @@ bas_copy_named_screen:
                 pop     af
                 push    hl
                 jr      c,bas_copy_array_screen
-                call    bltvd
+                call    blt_free
+                call    bltvd_buffer
                 jr      bas_copy_done_far
 bas_copy_array_screen:
                 call    bltvm
@@ -2110,21 +2334,25 @@ bas_copy_name_array:
 bas_copy_no_to:
                 pop     af
                 jp      c,bas_syntax
+                ld      a,(hl)                  ; a name alone: the statement has to end here
+                or      a
+                jr      z,bas_copy_files
+                cp      ':'
+                jp      nz,bas_syntax
 bas_copy_files:
                 pop     hl
                 scf
                 ret
 
-; "(x,y)[,[page][,operation]]" at HL: DX, DY and L_OP
+; "(x,y)[,[page][,operation]]" at HL: DX, DY, L_OP, and LOGOPR as the original machines
 bas_copy_to_screen:
-                call    bas_copy_mode
                 call    bas_point
                 ld      (DX),bc
                 ld      a,(ACPAGE)
                 ld      d,a
                 ld      (DY),de
                 xor     a
-                ld      (L_OP),a
+                call    bas_copy_set
                 call    bas_copy_more
                 call    bas_argument
                 jr      z,bas_copy_operation
@@ -2132,17 +2360,19 @@ bas_copy_to_screen:
                 ld      (DY + 1),a
                 call    bas_copy_more
 bas_copy_operation:
+                call    bas_copy_mode
                 call    bas_next_operation
+bas_copy_set:
                 ld      (L_OP),a
+                ld      (LOGOPR),a
                 ret
 
-; Back only for a comma at HL: at the statement's end the caller is done, and anything else is refused before the copy begins
+; Back only for a comma at HL: at the statement's end the caller is done, and anything else is refused before the copy begins.
+; A screen mode with no pictures to copy is refused here, once the place has been read.
 bas_copy_more:
                 call    bas_comma_end
                 ret     c
                 pop     de
-                ret
-
 bas_copy_mode:
                 ld      a,(SCRMOD)
                 cp      5
@@ -2181,6 +2411,8 @@ bas_copy_operand:
                 sbc     hl,de
                 ex      de,hl
                 pop     hl
+                dec     hl                      ; past blanks behind the name: COPY A% TO
+                call    bas_next
                 scf
                 ret
 bas_copy_string:
@@ -2271,6 +2503,10 @@ bas_comma_end:
 bas_next_operation:
                 call    bas_next
                 jp      z,bas_missing
+                cp      ','
+                jr      nz,bas_operation
+                xor     a                       ; an empty place is PSET; the comma is the caller's
+                ret
 ; "[T]PSET", PRESET, AND, OR or XOR at HL, A = the first character: A = the VDP's number for it; HL behind it
 ; In the text TOR is the word TO and an R, and TAND the function TAN and a D.
 bas_operation:
@@ -2396,6 +2632,7 @@ bas_line_shape:
 ;-------------------------------------
 ; $0069 PAINT
 ; PAINT [STEP](x,y)[,[colour][,border]]: up to the border colour, or to the colour itself when no border is given
+; Evidence: probes/basic/answers/paintborder.msx2.out.
 bas_paint:
                 ld      ix,BAS_COORD
                 call    bas_main
@@ -2407,16 +2644,14 @@ bas_paint:
                 call    bas_next
                 jp      z,bas_missing
                 call    bas_byte
-                ld      a,(ATRBYT)
-                push    af
+                ld      a,e                     ; the byte as it is given: only its low bits are compared
+                ld      (BRDATR),a
+                cp      16
+                jr      c,bas_paint_from
+                ld      a,(SCRMOD)
+                cp      8
+                jp      c,bas_illegal
                 ld      a,e
-                call    bas_draw_colour_value
-                pop     bc
-                ld      a,(ATRBYT)
-                ld      c,a
-                ld      a,b
-                ld      (ATRBYT),a
-                ld      a,c
 bas_paint_from:
                 ld      (BRDATR),a
                 push    hl
@@ -2425,16 +2660,29 @@ bas_paint_from:
                 call    mapxyc
                 ld      a,(CMASK)
                 ld      h,a
-                ld      l,0
+                ld      l,1
                 push    hl
                 pop     ix
+                ld      de,1
+                call    bas_paint_run
+                jr      nc,bas_paint_done
                 ld      de,0
                 push    de                      ; behind the last stretch: one of no pixels
-                inc     de
-                jr      bas_paint_row
+                call    bas_paint_ahead
+                call    c,bas_paint_push        ; down, after everything above
+                call    bas_paint_behind
+                call    c,bas_paint_push
+                jr      bas_paint_next
+bas_paint_done:
+                pop     hl
+                ret
 
-; Where to look is on the stack: how many pixels, from which X, and in which row (high byte), found going
-; which way (low byte: 1 down, -1 up; 0 for the start, which has no row behind it)
+; A stretch to look at waits on the stack: how many pixels, from which X, and in which row (high byte), found going
+; which way (low byte: 1 down, -1 up). A row is painted wholly before the next: each run in it is a stretch for the
+; row behind it. Then the row it came from, where the run sticks out: first left, then right.
+; The published cells: CSAVEA, the end of the run painted last; SKPCNT, MOVCNT and RTPROG, what SCANR gave (DE, HL, C),
+; and LFPROG, SCANL (C); LOHADR, LOHMSK (the row) and LOHCNT, the last part that stuck out to the left, LOHDIR not 0 while it waits.
+; Evidence: evidence/paintorder2_probe.py@75c35e018.
 bas_paint_next:
                 ld      hl,(STREND)
                 inc     h                       ; 256 bytes stay free
@@ -2452,94 +2700,158 @@ bas_paint_next:
                 push    af
                 pop     ix
                 ld      (CMASK),a
-bas_paint_row:
-                call    scanr_sub
-                ld      a,h
-                or      l
-                jr      z,bas_paint_next
-                push    hl
-                push    hl
-                pop     iy                      ; the run's length
-                push    ix
-                pop     hl
-                ld      a,l
-                pop     hl
-                ex      de,hl                   ; HL = what was left to look at
-                or      a
-                jr      nz,bas_paint_behind
-                ld      h,a
-                ld      l,a
-                inc     ix                      ; the start: down, and all of the row above is new
-bas_paint_behind:
-                or      a
-                sbc     hl,de
-                ex      de,hl
-                jr      c,bas_paint_left
-                jr      z,bas_paint_left
-                ld      hl,(CLOC)
-                push    ix
-                push    hl
-                push    de                      ; the rest, behind the run
-bas_paint_left:
-                push    bc
-                push    de
-                ld      hl,(CSAVEA)
-                ld      (CLOC),hl
-                call    scanl_sub               ; HL = the pixels left of it, CLOC = the first
-                pop     de
-                ld      a,c
-                pop     bc
+                call    bas_paint_run
+                jr      nc,bas_paint_next
+                push    af
+                ld      a,b
                 or      c
-                jp      z,bas_paint_next        ; the run had the colour already: not beyond it
-                push    ix
-                pop     bc
-                ld      a,b
-                add     a,c
-                ld      b,a
-                cp      212
-                jr      nc,bas_paint_back
-                push    bc                      ; the next row: the whole run
+                jr      z,bas_paint_first
+                ld      (LOHCNT),bc
                 ld      bc,(CLOC)
-                push    bc
-                push    iy
-                pop     bc
+                ld      (LOHADR),bc
+                ld      (LOHDIR),a
+                ld      a,(CMASK)
+                ld      (LOHMSK),a
+bas_paint_first:
+                pop     af
+bas_paint_keep:
+                or      a                       ; 0: the run had the colour already, not beyond it
+                jr      z,bas_paint_kept
                 push    hl
-                add     hl,bc
-                ex      (sp),hl
-bas_paint_back:
-                push    ix
-                pop     bc
-                ld      a,b
-                sub     c
-                cp      212
-                jp      nc,bas_paint_next
-                ld      b,a
-                xor     a
-                sub     c
-                ld      c,a
-                ld      a,h
-                or      l
-                jr      z,bas_paint_back_right
-                push    bc                      ; the row it came from: only where the run is wider, left
-                push    hl
-                ld      hl,(CLOC)
-                ex      (sp),hl
-                push    hl
-bas_paint_back_right:
+                push    de
+                call    bas_paint_ahead
+                pop     de
+                pop     hl
+                call    c,bas_paint_push
+bas_paint_kept:
+                ld      (CLOC),hl
                 bit     7,d
-                jp      z,bas_paint_next
-                push    bc                      ; and right
-                ld      hl,(CSAVEA)
+                jr      nz,bas_paint_wide
+                ld      a,d
+                or      e
+                jr      z,bas_paint_left
+                call    bas_paint_scan
+                jr      z,bas_paint_left
+                ld      a,c
+                jr      bas_paint_keep
+bas_paint_wide:
+                inc     de                      ; the pixel next to the end is behind the border's corner; at the
+                ld      a,d                     ; screen's edge, where HL is the last pixel, that leaves out the
+                or      e                       ; wrong one, as on the original machines
+                jr      z,bas_paint_left
                 add     hl,de
-                push    iy
-                pop     bc
-                add     hl,bc
-                push    hl
+                ld      (CLOC),hl
                 ld      hl,0
                 or      a
                 sbc     hl,de
                 push    hl
+                pop     iy
+                call    bas_paint_behind
+                call    c,bas_paint_push
+bas_paint_left:
+                ld      a,(LOHDIR)
+                or      a
+                jr      z,bas_paint_next
+                xor     a
+                ld      (LOHDIR),a
+                ld      iy,(LOHCNT)
+                ld      hl,(LOHADR)
+                ld      (CLOC),hl
+                call    bas_paint_behind
+                call    c,bas_paint_push
                 jp      bas_paint_next
+
+; The run at CLOC, of the DE pixels to look at, and what is left of it. C-flag clear: none. Else CLOC = the first pixel,
+; IY = the length, A = 0: it had the colour already, DE, HL = as BAS_PAINT_SCAN, and BC = the pixels to the left of the run,
+; or 0: not to go back from them, as they had the colour already or are a single one
+bas_paint_run:
+                call    bas_paint_scan
+                ret     z
+                push    de
+                push    hl
+                push    bc
+                call    scanl_sub
+                ex      de,hl
+                add     iy,de
+                ld      a,c
+                ld      (LFPROG),a
+                or      a
+                jr      z,bas_paint_old
+                ld      a,e
+                dec     a
+                or      d
+                jr      nz,bas_paint_count      ; a single one is behind the border's corner
+bas_paint_old:
+                ld      de,0
+bas_paint_count:
+                ld      a,c
+                pop     bc
+                or      c
+                ld      b,d
+                ld      c,e
+                pop     hl
+                pop     de
+                scf
+                ret
+
+; SCANR. Z: no run. Else CLOC = its first pixel, IY = the length, C = 0: it had the colour already, DE = the pixels left
+; to look at, below 0 when the run is longer, and HL = where they are
+bas_paint_scan:
+                call    scanr_sub
+                ld      (SKPCNT),de
+                ld      (MOVCNT),hl
+                ld      a,c
+                ld      (RTPROG),a
+                ld      a,h
+                or      l
+                ret     z
+                push    hl
+                pop     iy
+                ex      de,hl
+                or      a
+                sbc     hl,de
+                ex      de,hl
+                ld      hl,(CSAVEA)
+                push    hl
+                ld      hl,(CLOC)
+                ex      (sp),hl
+                ld      (CLOC),hl
+                pop     hl
+                ld      (CSAVEA),hl
+                or      1
+                ret
+
+; BC = the row ahead, or the one it came from, and the way there. C-flag clear: not on the screen
+bas_paint_ahead:
+                push    ix
+                pop     bc
+                jr      bas_paint_way
+bas_paint_behind:
+                push    ix
+                pop     bc
+                xor     a
+                sub     c
+                ld      c,a
+bas_paint_way:
+                ld      a,b
+                add     a,c
+                ld      b,a
+                cp      212
+                ret
+
+; The stretch CLOC, IY in row BC goes on the stack. HL and DE are kept; BC and the other HL are lost.
+bas_paint_push:
+                exx
+                pop     hl
+                exx
+                push    bc
+                ld      bc,(CLOC)
+                push    bc
+                push    iy
+                exx
+                push    hl
+                exx
+                ret
 
 ; [,[colour]] at HL: ATRBYT, from A when none is given; HL behind it
 bas_draw_colour:

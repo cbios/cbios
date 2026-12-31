@@ -19,8 +19,9 @@ ms_close_a:
                 jp      c,ext_call
                 push    de
                 push    hl
+                ld      a,(hl)              ; the mode
                 call    H_NTFL              ; a disk ROM drops this frame and returns to msc0_back
-; (ms_close_a belongs with basic/mschan.inc; it sits here for room.)
+; (ms_close_a sits here for room.)
 
 ; GETBYT ($521C), MS-BASIC's "evaluate a byte" (MSX2 Technical Handbook, App. 2), for code outside BASIC: HL =
 ; the text; out: A = E = the value 0..255, HL past the expression, Z at the statement's end (CHRGTR's flags for
@@ -28,21 +29,21 @@ ms_close_a:
                 include "basic/linerange.asm"
 ; $520F, "evaluate an integer": HL = the text; out: DE = the value, -32768..32767, HL past it, A and F as CHRGTR's there.
 ; The MSX2's sub-ROM calls it. Evidence: evidence/mainentry_probe.out (the same on MSX1).
-; DRAW and PLAY's parts here
-    IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    35
-                include "basic/mcl.asm"
-MCL_PART        defl    48
-                include "basic/mcl.asm"
-    ELSE
-MCL_PART        defl    33
-                include "basic/mcl.asm"
-    ENDIF
+; ems_bad -- MID$'s position is behind the end of the string to change (ex_mid_stmt): the new text is given back first.
+ems_bad:
+                call    fn_str
+                jp      err_illegal
                 ds      $520F - $, $00
                 call    eval_int16_checked
                 dec     hl
                 rst     $10
                 ret
+dskf_hook:
+                call    H_DSKF              ; a disk ROM leaves past our `call`; unclaimed (RETs) it returns:
+                jp      err_illegal          ; no disk ROM -> Illegal function call
+                ; (The range rule -- 5 for a value that is not a byte, 62 for a byte that is no drive -- lives
+                ; with the body, disk/kernel-rdblk.asm hk_dskf.)
+
                 ds      $521B - $, $00
                 rst     $10                 ; $521B: past the next character first (a disk ROM's FIELD)
                 ds      $521C - $, $00

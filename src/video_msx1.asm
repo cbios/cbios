@@ -283,21 +283,16 @@ clrspr:
 ; Clear sprite attribute table, also in SCREEN 0.
 ; Out: E = FORCLR, D kept, HL = ATRBAS + $80, BC = $0020 or $0080.
 clrspr_attr_spritemode1:
-                ld      a,(FORCLR)
-                ld      e,a
-                push    de
-                ld      d,209           ; D = Y coordinate
                 ld      hl,(ATRBAS)
                 call    setwrt
                 ld      bc,$2000        ; B = 32 = counter, C = pattern index
                 di
 clrspr_attr_lp:
-                ld      a,d
+                ld      a,209
                 out     (VDP_DATA),a    ; Y coordinate
                 inc     hl              ; wait between VRAM accesses: at least
                 inc     hl              ; 29 t-states
-                nop
-                nop
+                cp      (hl)            ; only for its 8 t-states
                 in      a,(VDP_DATA)    ; skip the X coordinate: it is kept
                 ld      a,c
                 inc     hl
@@ -311,10 +306,10 @@ clrspr_attr_lp:
                 inc     c
                 inc     c
 clrspr_attr_8:
-                ld      a,e
+                ld      a,(FORCLR)
                 out     (VDP_DATA),a    ; color
                 djnz    clrspr_attr_lp
-                pop     de
+                ld      e,a             ; E = FORCLR on return
                 ei
                 ret
 
@@ -327,21 +322,26 @@ clrspr_attr_8:
 ; Registers: All
 initxt:
                 ld      a,(LINL40)
-                ld      (LINLEN),a
                 ld      hl,(TXTNAM)     ; name table
-                ld      (NAMBAS),hl
-                ld      hl,(TXTCGP)     ; pattern table
-                ld      (CGPBAS),hl     ; ATRBAS and PATBAS stay as they were
-                xor     a
-                ld      (OLDSCR),a
-                call    init_mode
+                ld      de,(TXTCGP)     ; pattern table; ATRBAS and PATBAS stay as they were
+                ld      c,0             ; SCREEN 0
+                call    init_text_mode
                 call    settxt
                 call    cls             ; the cursor home, and the function key line
                 call    init_font       ; stays whole if tables overlap
                 jr      init_done
 
-; INITXT, INIT32, INIGRP and INIMLT start here: the screen off, A = the new
-; mode, and its colours.
+; INITXT and INIT32 start here: A = the width, HL = the name table, DE = the
+; pattern table, C = the mode.
+init_text_mode:
+                ld      (LINLEN),a
+                ld      (NAMBAS),hl
+                ld      (CGPBAS),de
+                ld      a,c
+                ld      (OLDSCR),a
+
+; INIGRP and INIMLT start here: the screen off, A = the new mode, and its
+; colours.
 init_mode:
                 ld      (SCRMOD),a
                 call    disscr
@@ -355,14 +355,10 @@ init_mode:
 ; Registers: All
 init32:
                 ld      a,(LINL32)
-                ld      (LINLEN),a
                 ld      hl,(T32NAM)
-                ld      (NAMBAS),hl
-                ld      hl,(T32CGP)
-                ld      (CGPBAS),hl
-                ld      a,1             ; SCREEN1
-                ld      (OLDSCR),a
-                call    init_mode
+                ld      de,(T32CGP)
+                ld      c,1             ; SCREEN 1
+                call    init_text_mode
                 ld      hl,(T32ATR)
                 ld      de,(T32PAT)
                 call    init_sprites
@@ -423,25 +419,22 @@ inimlt:
 
                 ld      hl,(MLTNAM)
                 call    setwrt
-                xor     a
-                ld      c,6
+                ld      e,0                     ; the row
                 di
 inimlt_loop1:
-                push    af
-                ld      e,4
-inimlt_loop2:
-                push    af
+                ld      a,e
+                and     $1C                     ; four rows alike
+                add     a,a
+                add     a,a
+                add     a,a
                 ld      b,32
-inimlt_loop3:
+inimlt_loop2:
                 out     (VDP_DATA),a
                 inc     a
-                djnz    inimlt_loop3
-                pop     af
-                dec     e
-                jr      nz,inimlt_loop2
-                pop     af
-                add     a,32
-                dec     c
+                djnz    inimlt_loop2
+                inc     e
+                ld      a,e
+                cp      24
                 jr      nz,inimlt_loop1
                 ei
 
@@ -695,20 +688,11 @@ grpprt_move:
 ;                and 3, where a glyph pixel is a 4x4 block
 ; Registers: AF
 grpprt_step:
-                ld      a,(SCRMOD)
-                cp      2               ; MSX1: SCREEN 0-3 only
+                call    text_mode       ; MSX1: SCREEN 0-3 only
                 ld      a,8
                 ret     z
                 ld      a,32
                 ret
-
-;--------------------
-;Initializes VDP routine
-;--------------------
-
-init_vdp:
-                in      a,(VDP_STAT)    ; reset latch
-                jp      init32
 
 ;------------------------------
 ; Initialise font.
@@ -725,7 +709,7 @@ init_font:
                 jr      nz,init_font_lp
                 ld      a,h
                 cp      $38
-                jr      c,init_font_rom
+                jp      c,ldirvm
 init_font_lp:
                 call    font_byte
                 ex      de,hl
@@ -735,8 +719,6 @@ init_font_lp:
                 cpi                     ; INC HL, DEC BC; P/V: BC is not 0
                 jp      pe,init_font_lp
                 ret
-init_font_rom:
-                jp      ldirvm
 
 ;--------------------------------
 ; $00C3 CLS
@@ -756,8 +738,7 @@ cls:
                 push    hl
                 ld      hl,cls_table
                 call    jump_table
-                ld      a,(SCRMOD)
-                cp      2
+                call    text_mode
                 call    c,fnksb         ; SCREEN 0, 1: the function key line
                 pop     hl
                 ret
@@ -787,7 +768,9 @@ cls_linttb:     ld      (hl),b
                 djnz    cls_linttb
                 jp      chput_ctrl_home
 
+; Evidence: probes/basic/answers/clsborder.out
 cls_screen2:
+                call    chgclr          ; the border: BDRCLR in R#7
                 ld      a,(BAKCLR)      ; the colours, then the patterns
                 ld      bc,$1800
                 ld      hl,(GRPCOL)
@@ -800,6 +783,7 @@ cls_screen2:
                 jp      cls_fill
 
 cls_screen3:
+                call    chgclr          ; the border: BDRCLR in R#7
                 ld      a,(BAKCLR)      ; BAKCLR * 16 OR BAKCLR, all 8 bits
                 ld      b,a
                 add     a,a
@@ -908,7 +892,7 @@ tupc:
                 and     7
                 jr      nz,upc          ; not the cell's top row
                 call    gc_row
-                jp      z,gc_edge       ; the top cell row
+                jr      z,gc_edge       ; the top cell row
                                         ; else on into UPC
 
 ;--------------------------------
@@ -1305,8 +1289,7 @@ gc_cell:
 ;            after the row. In SCREEN 5-8 that is of little use, as RIGHTC
 ;            there moves the cursor as in SCREEN 3.
 nsetcx:
-                ld      a,(SCRMOD)
-                cp      2               ; MSX1: blocks in every mode but
+                call    text_mode       ; MSX1: blocks in every mode but
                 jr      nz,nsetcx_px    ; SCREEN 2
                 ex      de,hl           ; DE = the count
                 call    fetchc          ; HL = the byte's address
@@ -1405,8 +1388,7 @@ nsetcx_less:
 ; Registers: AF
 pntini:
                 push    af
-                ld      a,(SCRMOD)
-                cp      2
+                call    text_mode
                 jr      z,pntini_atrbyt
                 pop     af
                 ld      (BRDATR),a

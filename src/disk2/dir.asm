@@ -476,6 +476,10 @@ samefile:
 
 ; Creates pat in d_dir, with the attributes c_attr (bit 7: it must be new). Out: e_..., the place, NC.
 ; Carry, and A = the error; e_... is then the entry that is in the way, for E_FILEX, E_DIRX, E_SYSX, E_FILRO and E_FOPEN.
+; creatfree: the caller has no open file of its own.
+creatfree:
+        ld hl,0
+        ld (u_own),hl
 create: ld hl,c_attr
         bit 3,(hl)
         jr z,cr_1
@@ -672,11 +676,15 @@ zc_1:   inc de
         ld (io_sec),de
         push bc
         push de
+        push ix
+        ld a,1
+        ld (x_run),a
+        ld (x_wr),a
+        call xv_buf             ; a buffer may still have it, of a deleted file
         ld a,1
         ld (io_wr),a
         ld a,2 | 8
         ld (io_flg),a
-        push ix
         call dskio
         pop ix
         pop de
@@ -887,8 +895,7 @@ mv_1:   ld a,h
         add hl,de
         call parent
         jr mv_1
-mv_2:   call cwdgone
-        ld hl,t_ent
+mv_2:   ld hl,t_ent
         ld de,pat
         ld bc,11
         ldir
@@ -910,6 +917,7 @@ mv_2:   call cwdgone
         ld a,(t_ent + 11)
         bit 4,a
         jp z,dl_end
+        call cwdgone
         ld hl,(t_ent + 26)      ; its ".." has moved with it
         call parentptr
         ld de,(d_dir)
@@ -940,79 +948,4 @@ parentptr:                      ; HL = the last byte of the cluster number in it
         call getbuf
         ld de,32 + 27
         add hl,de
-        ret
-
-; HL = the path of directory HL, a string without a \ at either end, in pathout. Carry, and A = the error.
-mkpath: ld de,POUTEND
-        ld (p_cur),de
-        xor a
-        ld (de),a
-mp_lp:  ld a,h
-        or l
-        jr z,mp_end
-        ld (t_clus),hl
-        call parent
-        ld (d_dir),hl
-        call dirstart
-mp_1:   call dirget
-        jr c,mp_no
-        ld a,(hl)
-        or a
-        jr z,mp_no
-        cp FREEENT
-        jr z,mp_2
-        cp '.'
-        jr z,mp_2
-        push hl
-        ld de,11
-        add hl,de
-        bit 4,(hl)
-        ld e,26 - 11
-        add hl,de
-        ld e,(hl)
-        inc hl
-        ld d,(hl)
-        pop hl
-        jr z,mp_2
-        push hl
-        ld hl,(t_clus)
-        or a
-        sbc hl,de
-        pop hl
-        jr z,mp_got
-mp_2:   call dirnext
-        jr nc,mp_1
-mp_no:  ld a,E_NODIR
-        scf
-        ret
-mp_got: ld de,t_ent             ; free here, and big enough
-        push de
-        call namestr
-        ld hl,(p_cur)
-        ld bc,POUTEND
-        push hl
-        or a
-        sbc hl,bc
-        pop hl
-        jr z,mp_3
-        dec hl
-        ld (hl),'\'
-mp_3:   ex de,hl                ; HL = the 0 behind the name, DE = where the path begins so far
-        pop bc
-mp_4:   dec hl
-        dec de
-        ld a,(hl)
-        ld (de),a
-        ld a,l
-        cp c
-        jr nz,mp_4
-        ld (p_cur),de
-        ld hl,-(pathout + 16)   ; the next name must fit
-        add hl,de
-        ld a,E_PLONG
-        ccf
-        ret c
-        ld hl,(d_dir)
-        jr mp_lp
-mp_end: ld hl,(p_cur)
         ret

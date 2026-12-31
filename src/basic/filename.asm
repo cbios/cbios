@@ -13,9 +13,8 @@ str_arg:
                 rst     $10
                 call    str_eval
 str_arg_value:                              ; KEY has worked the value out itself
-                call    str_only
                 ld      (TEMP2),hl
-                ld      hl,(STRPTR)
+                call    fn_str              ; the temporary goes; its bytes stay where they are
                 ld      a,(hl)
                 ld      e,a
                 jp      pu_deref_body
@@ -78,6 +77,7 @@ fnm_bad_z:
                 jp      z,pdf_badname
                 pop     af
                 ld      d,a
+                or      a                   ; H.SAVE and H.MERG are called with these flags
                 ld      e,0
                 pop     hl
                 ret

@@ -9,28 +9,51 @@
 
 ; $579C: the first point of LINE, CIRCLE, PAINT and PUT SPRITE. An `@` in front is allowed. At a `-` it is the last point,
 ; and HL stays there.
-    IF NOT DEFINED MSX2_BASIC
-SCREEN_PART     defl    3
-                include "basic/screenmsx1.asm"
-    ENDIF
-; DRAW and PLAY's parts here
-    IF NOT DEFINED MSX2_BASIC
-MCL_PART        defl    18
-                include "basic/mcl.asm"
-    ELSE
-MCL_PART        defl    1
-                include "basic/mcl.asm"
-    ENDIF
-; rnd_ext -- the file whose block is at HL is open for neither INPUT nor OUTPUT: Bad file mode for a disk's. A cartridge reads and
-; writes it, and so do the screens and the printer, as far as they can. Out: A = 0, Z.
-; Evidence: evidence/fileflow_probe.out, probes/basic/basic_probe_opengrp.py.
-rnd_ext:
-                call    blk_dev
-                jr      c,rnx_ok
-                call    blk_ext
-                jp      nc,gp_bfm
-rnx_ok:
-                xor     a
+; cl_red_op -- + - * / ^ or a comparison of numbers is worked out (cl_red_num, basic/expr.asm): DORES := its number, 0 to 5.
+; C = the operator's id: 3 to 7, or $10 on for a comparison.
+cl_red_op:
+                ld      a,c
+                sub     PLUS_TOKEN-GT_TOKEN
+                cp      5
+                jr      c,cro_set
+                ld      a,5
+cro_set:
+                ld      (DORES),a
+                jp      cl_red_num
+; exc_tape's CLOSE: HL = the block. The byte given back and the buffer are 0 afterwards, as on the references.
+; Evidence: evidence/tapecells_probe.out.
+ext_close:
+                push    hl
+                ld      a,(hl)
+                dec     a
+                call    nz,cas_ascii_finish ; a file that was written: Ctrl-Z and the last block
+                pop     hl
+                ld      bc,9
+                add     hl,bc               ; the buffer; B = 0 for 256
+                call    zero_fill           ; A = 0
+                ld      (CASPRV),a
+                jp      TAPIOF              ; motor off
+; loc_next: parse ONE argument position.
+;   out: CF=0 -> A = the argument's byte value (0..255)
+;        CF=1 -> the argument was omitted and its comma has been consumed
+;   Aborts directly on `Missing operand`, `Type mismatch` and either domain error.
+;   HL advances.
+;
+; It is an ordinary call/ret: every abort resets SP from SAVSTK (raise_error_hl's
+; trap arm and fre_abort_low both do), so an error raised from inside a helper
+; cannot land back in the caller and error a second time (docs/spec-basic-abort-depth.md
+; §4, docs/spec-basic-locarg.md §3.1). `make locarg-acceptance`
+; runs every abort class untrapped and reads the whole screen tail to catch that.
+loc_next:
+                call    req_operand         ; A = (HL); ERR 24 if the argument position is
+                                            ; empty (`LOCATE :`, `LOCATE 5,3,:`)
+                cp      ','
+                ; An argument position is a byte argument (docs/spec-basic-locarg.md §4).
+                jp      nz,eval_byte_arg ; A = E = 0..255 and CF = 0, or raises:
+                                            ; ERR 13 string, ERR 6 past int16,
+                                            ; ERR 5 outside 0..255
+                inc     hl                  ; consume the comma
+                scf                         ; CF = 1: omitted
                 ret
                 ds      $579C - $, $00
 coord_first:
@@ -52,8 +75,9 @@ crd_last:
                 ld      de,(GRPACY)
 crd_store:
                 ld      (GXPOS),bc
-                ld      (GRPACX),bc
                 ld      (GYPOS),de
+crd_ac:
+                ld      (GRPACX),bc
                 ld      (GRPACY),de
                 ret
 ; The same without storing it: POINT's.
@@ -80,13 +104,7 @@ pc_open:
                 ret     nz                  ; absolute -> done
                 ; --- STEP: add the last-referenced point (HL is the cursor, kept) ---
                 push    hl
-                ld      hl,(GRPACX)
-                add     hl,bc
-                ld      b,h
-                ld      c,l                 ; BC = x + GRPACX
-                ld      hl,(GRPACY)
-                add     hl,de
-                ex      de,hl               ; DE = y + GRPACY
+                call    gr_from_last
                 pop     hl
                 ret
 ; (A raise resets SP, so what is pushed here goes with it.)

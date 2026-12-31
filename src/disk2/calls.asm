@@ -83,7 +83,8 @@ kbdos:  ld a,(r_bc)
         inc (hl)
         call z,newround
         xor a
-        ld (mt_path),a          ; an aborted call can have left it
+        ld (mt_path),a          ; an aborted call can have left them
+        ld (io_sys),a
         ld bc,(r_bc)
         ld de,(r_de)
         ld hl,(r_hl)

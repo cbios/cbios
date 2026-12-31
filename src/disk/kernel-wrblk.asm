@@ -13,11 +13,19 @@
 ; CLEAN-ROOM: uses our own fat_mount/fat_find and the published GET FILE SIZE contract; no stock routine
 ; internals decoded.
 fsize_body:
-                call    fcb_find            ; IX = the kernel's FCB copy, FAT_FILESIZE set; a miss is answered there
-                ; r0..r2 := ceil(FAT_FILESIZE / 128) = (size + 127) >> 7, 24-bit.
-                ld      hl, (FAT_FILESIZE)
-                ld      de, (FAT_FILESIZE + 2)
-                ld      bc, 127
+                call    fcb_ixn             ; IX = the kernel's FCB copy, its drive
+                call    mnt_find            ; HL = the entry; a miss is answered there
+                ; r0..r2 := ceil(size / 128) = (size + 127) >> 7, 24-bit.
+                ld      de, 28
+                add     hl, de
+                ld      c, (hl)
+                inc     hl
+                ld      b, (hl)             ; BC = the size's low word
+                inc     hl
+                ld      e, (hl)
+                inc     hl
+                ld      d, (hl)             ; DE = its high word
+                ld      hl, 127
                 add     hl, bc
                 jr      nc, fsize_noc
                 inc     de
@@ -49,45 +57,33 @@ wrblk_body:
                 ld      (WRBLK_REQ), hl     ; the requested count first: everything below clobbers HL
                 call    dev_wr              ; IX = the kernel's FCB copy ($DA40), its drive selected (a device: answered there)
                 ; No mount and no find per call: FOPEN / FMAKE fill the FCB and wrblk_fcb_keep keeps it, so
-                ; wrblk_fcbstate takes everything from there (a mount and a root-directory walk per call made
+                ; everything is taken from there (a mount and a root-directory walk per call made
                 ; a 32 KB write in 256 B blocks take 8.8x the CF-3300's time, measured).
-                call    wrblk_fcbstate
+                call    mnt_if
                 jp      c, wrblk_ioerr
                 ; the kernel's SETDTA touches only DOS_DTAPTR, never BDOS_DTA: reseed ours
                 call    dta_from_dos
                 ; resolve RS := copy+14..15, 0 -> 128 (RECSIZE)
                 call    fcb_rs              ; DE = RS
-                call    wrblk_huge          ; WRBLK_RS := DE; 1 MB on -> full
+                call    wrblk_off24         ; WRBLK_REC := the start, RR x RS
+                jp      c, wrblk_full       ; 16 MB or more: disk full
+                ld      d, b
+                ld      e, c                ; DE = RS
                 ; clear the cursor before the zero-count branch: the zero path must not inherit the previous
                 ; WRBLK's cursor, which wrblk_fcb_keep would stamp into this FCB's +28..+31
-                xor     a
-                ld      (WRBLK_CURVALID), a
+                ld      hl, $FFFF           ; no sector yet
+                ld      (WRBLK_CURSEC), hl
                 ; HL_requested == 0 ? -> size-only / shrink path (no per-record loop)
                 ld      hl, (WRBLK_REQ)
                 ld      a, h
                 or      l
-                jp      z, wrblk_zero_path
+                jr      z, wrblk_zero_path
                 ; Byte transfer: start = RR * RS, budget = (HL * RS) & $FFFF, one sector a step. WRBLK_REC holds the
                 ; 24-bit byte offset, WRBLK_CNT the bytes still to write. RS = 1 (MSX-DOS1's ordinary block-I/O idiom) takes
                 ; one cluster for 256 bytes, as the CF-3300. Nothing here touches WBUF before the loop.
-                ; Evidence: probes/disk/disk_probe_wrblk_alt.py. DE = RS still (wrblk_huge keeps it).
-; HL := (HL * DE) & $FFFF, MSB-first shift-and-add: the byte budget. Trashes A, BC, DE.
-                ld      b, h
-                ld      c, l                ; BC = the multiplicand
-                ld      hl, 0
-                ld      a, 16
-wm16_lp:
-                add     hl, hl
-                ex      de, hl
-                add     hl, hl              ; DE <<= 1, CY = its old MSB
-                ex      de, hl
-                jr      nc, wm16_no
-                add     hl, bc
-wm16_no:
-                dec     a
-                jr      nz, wm16_lp
+                ; Evidence: probes/disk/disk_probe_wrblk_alt.py. DE = RS still.
+                call    mul16               ; HL := (HL * DE) & $FFFF, the byte budget
                 ld      (WRBLK_CNT), hl
-                call    wrblk_off24         ; WRBLK_REC := (RR * RS) & $FFFFFF
                 call    wrblk_fits          ; the whole request is checked before a byte is written
                 jp      c, wrblk_full       ; A 1, HL 0, nothing written, as the CF-3300
 wrblk_loop:
@@ -131,13 +127,7 @@ wl_part:
                 call    dbuf_hold           ; held: a partly written sector waits (dbuf_chk writes it when another is read, FCLOSE's img_flush at the latest)
                 pop     bc
 wl_adv:
-                ld      hl, (WRBLK_REC)
-                add     hl, bc
-                ld      (WRBLK_REC), hl     ; offset += chunk (24-bit)
-                jr      nc, wrblk_off_nc
-                ld      hl, WRBLK_REC + 2
-                inc     (hl)
-wrblk_off_nc:
+                call    rec_add             ; offset += chunk
                 ld      hl, (WRBLK_CNT)
                 or      a
                 sbc     hl, bc
@@ -150,7 +140,6 @@ wrblk_loop_done:
                 ; size := max(old size, new_RR * RS)
                 call    wrblk_mul_rr_rs     ; WRBLK_MULACC := (ix+33..35, = new_RR) * RS
                 call    wrblk_size_max
-                call    wrblk_set_wrfirst
                 ; wzp_dirupdate (wrblk_fcb_keep) sets FCB +16/+26/+28/+30, as stock. No directory update per call: the
                 ; CF-3300 touches the entry only at FCLOSE (72 writes for 64 data sectors). The close writes
                 ; it from the FCB (bdos_close), which wrblk_fcb_keep keeps current.
@@ -163,18 +152,17 @@ wrblk_zero_path:
                 ; 4-cluster file -> 6000: 6), and both leave +28/+29 = +26, +30/+31 = 0 after every HL-0 call, grow, hold or
                 ; shrink (wzp_seed).
                 call    wrblk_mul_rr_rs     ; WRBLK_MULACC := (ix+33..35, = RR unchanged) * RS
-                call    mulacc_cmp          ; WRBLK_MULACC vs FAT_FILESIZE (Cy = below)
+                call    mulacc_cmp          ; WRBLK_MULACC vs the FCB's size (Cy = below)
 wzp_decided:
-                jr      c, wzp_shrink       ; MULACC < FAT_FILESIZE -> shrink path
-                call    wrblk_size_max      ; MULACC >= old size: BDOS_WRBYTES := it; Z = equal (its ldir keeps Z and Cy = 0)
-                call    nz, wzp_grow        ; grown: the chain to ceil(size / cluster) clusters
+                jr      c, wzp_shrink       ; below the old size -> shrink path
+                call    nz, wzp_grow        ; past it: the size, and the chain to ceil(size / cluster) clusters (Z, equal: Cy = 0)
                 jp      c, wrblk_full       ; disk full mid-grow: A = 1, as the record path
                 jr      wzp_keep
 wzp_shrink:
-                call    wrblk_shrink        ; frees the tail chain + EOF-marks; sets BDOS_WRBYTES itself (not via wrblk_size_max)
+                call    wrblk_shrink        ; frees the tail chain + EOF-marks; sets the size too
                 jp      c, wrblk_ioerr2
 wzp_keep:
-                call    wzp_seed            ; BDOS_WRFIRST, +28..+31 := first cluster / 0
+                call    wzp_seed            ; +28..+31 := first cluster / 0
 wzp_dirupdate:
                 ; Update the FCB, not the directory entry: FCLOSE writes the entry from the FCB (cr_dir). The CF-3300 sets
                 ; the FCB's size here and leaves the entry to FCLOSE, as the record path does.
@@ -185,7 +173,7 @@ wzp_dirupdate:
 ; wrblk_fits: does the whole request fit, before a byte is written? The CF-3300 checks first: a WRBLK / WRRND that cannot
 ; fit writes nothing, claims nothing, answers A 1, HL 0 and leaves the file's own clusters as they were; writing sector
 ; by sector would leave claimed clusters in the FAT with no entry pointing at them.
-; in: WRBLK_REC (the 24-bit offset), WRBLK_CNT (bytes, > 0), FAT_FIRSTCLUS, the image mounted (wrblk_fcbstate).
+; in: WRBLK_REC (the 24-bit offset), WRBLK_CNT (bytes, > 0), IX = the FCB, the image mounted (mnt_if).
 ; out: CF = it does not fit. Clobbers AF, BC, DE, HL.
 ; Evidence: evidence/AE_g8_twice.out, evidence/AE_g8_wrblk_img.out.
 wrblk_fits:
@@ -200,7 +188,7 @@ wf_sec:                                     ; in: HL = the last sector in the fi
                 ld      b, h
                 ld      c, l
                 inc     bc                  ; BC = the clusters the request reaches
-                ld      hl, (FAT_FIRSTCLUS)
+                call    fcb_first
 wf_walk:                                    ; less the ones the chain has
                 call    hl_isdata           ; CF iff HL is not a data cluster (0 / the end)
                 jp      c, wf_count
@@ -210,47 +198,32 @@ wf_walk:                                    ; less the ones the chain has
                 ret     z                   ; all of them there: it fits
                 call    fat_next_cluster    ; (BC kept)
                 jr      wf_walk
-; wrblk_position_sec: position (or extend) the file's iterator at sector-in-file BC, which the caller computes from the
-; byte offset WRBLK_REC. The cursor (WRBLK_CURVALID / WRBLK_CURSEC) persists across the sectors of one wrblk_body call;
-; WRBLK_REC never decreases, so the target is at or past the cursor and only new sectors are walked
-; (tier2-m29-wrblk-position-cursor-spec.md). Unlike rrnd_position, extends the chain contiguously through any gap
-; instead of returning EOF.
-;   in:  BC = the target sector-in-file
-;   out: Cy = 0 ok: SECTOR_BUF holds the target sector's on-disk bytes (a freshly allocated sector reads back whatever
-;        is on the disk, no zero-fill), except when the target is the cursor's own sector (SECTOR_BUF already holds it,
-;        no I/O) or this pass writes the whole sector (WRBLK_REC on a sector boundary, WRBLK_CNT >= 512): no read,
-;        SECTOR_BUF unchanged.
-;        Cy = 1 disk full / I/O error
-wrblk_position_sec:
-                ld      a, (WRBLK_CURVALID)
-                or      a
-                jr      z, wpe_fresh
-                ; --- cursor valid: incremental path, no fat_open ---------------
-                ld      hl, (WRBLK_CURSEC)
-                ld      (WRBLK_CURSEC), bc  ; the target becomes the cursor
-                ld      a, c
-                sub     l
-                ld      c, a
-                ld      a, b
-                sbc     a, h
-                ld      b, a                ; BC = target - cursor (>= 0: WRBLK_REC never decreases)
-                or      c
-                ret     z                   ; already there: no I/O, Cy = 0 from `or c`
-                jr      wpe_walk            ; walk BC sectors on
 wpe_fresh:
-                call    fat_open            ; iterator -> FAT_FIRSTCLUS, clussec 0
-                ld      (WRBLK_CURSEC), bc
-                ld      a, 1
-                ld      (WRBLK_CURVALID), a
+                call    fcb_first
+                call    fat_open_at         ; iterator -> the first cluster, clussec 0
                 ; A file that already has a cluster seeks by clusters from the FCB's running cluster (wrblk_seek, no data reads),
                 ; as the CF-3300; an empty one keeps the head walk, which allocates its first cluster.
-                ld      a, l                ; (HL = FAT_FIRSTCLUS still: fat_open)
+                ld      a, l                ; (HL = the first cluster still: fat_open_at)
                 and     $FE
                 or      h
                 jr      z, wpe_head         ; cluster 0 / 1: empty
 wpe_seek:
                 call    wrblk_seek          ; BC = the wrblk_read_or_extend_sector steps left
                 jr      wpe_walk
+; put_block -- the bytes behind the call to RAM: `call put_block`, a word (their count), a word (their place), the
+; bytes; returns behind them. Out BC = 0, DE = past the copy; A and F's carry kept; clobbers HL.
+put_block:
+                pop     hl
+                ld      c, (hl)
+                inc     hl
+                ld      b, (hl)
+                inc     hl
+                ld      e, (hl)
+                inc     hl
+                ld      d, (hl)
+                inc     hl
+                ldir
+                jp      (hl)
 wpe_head:
                 inc     bc                  ; BC = walk-loop count (>=1; sector 0 needs 1 step)
 wpe_walk:
@@ -286,9 +259,9 @@ wr_run:
                 ld      hl, (DBUF_TAG)
                 jr      nz, whp_fl
                 sbc     hl, de
-                call    z, dbuf_drop        ; the target itself: dropped (then dbuf_flush finds nothing)
 whp_fl:
-                call    dbuf_flush          ; another one: written (keeps BC, DE, HL)
+                call    nz, dbuf_flush      ; another one: written (keeps BC, DE, HL)
+                call    dbuf_drop           ; the target itself: dropped
                 pop     bc
                 pop     hl
                 ld      a, (WRBLK_CNT + 1)
@@ -310,7 +283,7 @@ wr_ext:
                 call    nc, rrnd_sector     ; DE = it
                 pop     bc
                 pop     hl                  ; HL = the first
-                jp      c, wr_full
+                jr      c, wr_full
                 push    hl
                 ld      a, l
                 add     a, b
@@ -339,29 +312,34 @@ wr_go:
                 ld      c, 0                ; BC = 512 n
                 ld      hl, (BDOS_DTA)
                 add     hl, bc
+dta_next:
                 ld      (BDOS_DTA), hl      ; Cy = 0: the DTA does not wrap
                 ret
+wr_full:                                    ; the chain could not be extended: the loop's own exit for that
+                pop     af                  ; (wr_run's return)
+wrblk_full:                                 ; A 1, HL 0: the CF-3300's answer to a WRBLK / WRRND that
+                ld      a, 1                ; does not fit (nothing written: wrblk_fits checks first);
+                ld      hl, 0               ; it answered HL = the request
+                ld      (ix+24), h          ; +24 := 0, the CF-3300's FCB after a refusal; IX = the FCB
+                jp      wrblk_finish        ; copy on every way in (wrblk_body's)
 ; wrblk_read_or_extend_sector: like fat.asm's fat_read_file_sector, but when the chain runs out (cluster < 2: empty
 ; file; cluster >= $0FF8: end of chain) it allocates a new cluster and links it contiguously instead of returning EOF.
 ; The current cluster is saved in WRBLK_PREVCLUS first, so a new cluster links onto the true last cluster, not a stale
-; EOC / free value fat_advance may have produced; the file's very first cluster also seeds FAT_FIRSTCLUS.
+; EOC / free value fat_advance may have produced; the file's very first cluster also goes into the FCB's +26.
 ;   out: Cy = 0 ok (SECTOR_BUF holds the sector's on-disk bytes, not read when the pass writes the whole sector:
 ;        wroe_read); Cy = 1 disk full / I/O error
 wrblk_read_or_extend_sector:
                 ld      hl, (FAT_CURCLUS)
                 ld      (WRBLK_PREVCLUS), hl
-                call    frs_head            ; NC: a data cluster (the next one when this is used up)
-                jr      nc, wroe_have_valid ; else free / empty (< 2) or the end: falls into wroe_need_extend
+                call    frs_head            ; NC: a cluster (the next one when this is used up)
+                jr      c, wroe_need_extend ; the end
+                ld      hl, (FAT_CURCLUS)
+                ld      a, h
+                or      l
+                jr      nz, wroe_have_valid ; 0: an empty file, or a link to 0, which a write takes for the end
 wroe_need_extend:
                 call    wroe_ext            ; HL = new cluster, claimed + linked in the image
                 ret     c                   ; Cy = 1 full / I/O (the FAT image is written back in rrnd_finish)
-                ld      de, (WRBLK_PREVCLUS)
-                ld      a, d
-                or      e
-                jr      nz, wroe_have_new
-                ld      (FAT_FIRSTCLUS), hl ; the file's first cluster (it was empty)
-wroe_have_new:
-                call    fat_open_at         ; FAT_CURCLUS := HL, FAT_CLUSSEC := 0
 wroe_have_valid:
                 ; The sector is computed and read by the shared body (basic/fat-prim-body.inc frs_sector: firstData + (cluster-2) *
                 ; secPerClus + clussec; SECTOR_BUF and FAT_DBUF are one address in the disk build,
@@ -391,16 +369,15 @@ wroe_part:
                 ld      a, (WRBLK_REC + 1)
                 and     $FE
                 ld      b, a                ; the sector's start, bits 8..15
-                ld      hl, (FAT_FILESIZE)
                 xor     a
-                sub     l                   ; (its bits 0..7 are 0)
+                sub     (ix+16)             ; (its bits 0..7 are 0)
                 ld      a, b
-                sbc     a, h
+                sbc     a, (ix+17)
                 ld      a, (WRBLK_REC + 2)
-                ld      hl, FAT_FILESIZE + 2
-                sbc     a, (hl)             ; Cy: the sector starts below the size
+                sbc     a, (ix+18)          ; Cy: the sector starts below the size
                 jp      c, fat_read_file_sector ; it holds the file's bytes: read it
                 call    dbuf_flush          ; past the end: not read, as both references (evidence/AE_verifydefault.out);
+                ret     c
                 call    dbt_clr             ; the held sector goes out as the read would send it, and SECTOR_BUF names none
 ; frs_inc: FAT_CLUSSEC += 1, Cy kept. Also the tail of fat_read_file_sector in disk.rom (basic/fat-prim-body.inc):
 ; every disk.rom caller of it tests Cy alone.
@@ -408,20 +385,13 @@ frs_inc:
                 ld      hl, FAT_CLUSSEC
                 inc     (hl)                ; Cy = 0 from the cp
                 ret
-
-; wrblk_mul_rr_rs: its contract is at wmr_core.
-; Evidence: evidence/seqmix_run3.out.
-wrblk_mul_rr_rs:
-                call    wmr_core
-                call    dtag_clr            ; the product goes over FAT_MBUF's tail
-                ld      (WRBLK_MULACC), hl
-                ld      (WRBLK_MULACC + 2), de
-                ret
-; wmr_core: DE:HL := RR (ix+33..35) x RS (WRBLK_RS), mod 2^32, in registers (DE:HL the accumulator, BC = RS):
+; wmr_core: DE:HL := RR (ix+33..35) x RS (fcb_rs), mod 2^32, in registers (DE:HL the accumulator, BC = RS):
 ; shift-and-add over RR's 24 bits, most significant first. Trashes A, BC.
 ; Evidence: tests/test_wrblk_fsize.py.
 wmr_core:
-                ld      bc, (WRBLK_RS)
+                call    fcb_rs
+                ld      b, d
+                ld      c, e
                 ld      hl, 0
                 ld      d, h
                 ld      e, l
@@ -450,13 +420,13 @@ wmr_next:
                 add     a, a                ; the next bit
                 jr      nz, wmr_bit
                 ret
+
 ; wrzer_body: BDOS $28 WRZER = WRRND, and the records an extension adds read zero. WRZER at RR past the end zero-fills
 ; every record from the old end of file (ceil(size / 128)) to RR - 1; WRRND leaves the disk's bytes there (as the CF-3300).
-; So: the caller's record goes through wrrnd_body (it extends the file, by WRBLK); then the caller's DTA, its record being
-; on the disk now, is zeroed and written to each gap record by WRBLK, which positions from the FCB's own state
-; (rrnd_position re-finds the file through the directory, which WRBLK updates only at close); then RDBLK reads
-; record RR back into the DTA, RR is put back and WRRND's success tail runs. R0 >= RR: plain wrrnd_body.
-; A failure keeps WRBLK's A (1 full, 2 I/O); the DTA is restored either way.
+; So: the caller's record goes through wrrnd_body (it extends the file, by WRBLK); then 128 zeros are written to each gap
+; record by WRBLK, which positions from the FCB's own state (rrnd_position re-finds the file through the directory, which
+; WRBLK updates only at close); then RR is put back and WRRND's success tail runs. R0 >= RR: plain wrrnd_body.
+; A failure keeps WRBLK's A (1 full, 2 I/O); the DTA is the caller's again either way.
 ;   in  DE = the kernel's FCB copy
 ; Evidence: probes/disk/wrzer.asm, evidence/wrzer_stock3.out.
 wrzer_body:
@@ -483,13 +453,17 @@ wrzer_body:
                 pop     bc                  ; BC = R0
                 or      a
                 jp      nz, wz_out          ; its own error, A kept
-                ld      hl, (DOS_DTAPTR)
-                ld      e, RECSIZE
-wz_z:
-                ld      (hl), a             ; A = 0
-                inc     hl
-                dec     e
-                jr      nz, wz_z            ; the caller's DTA: 128 zeros
+                pop     hl
+                ld      de, (DOS_DTAPTR)
+                push    de
+                push    hl                  ; [RR][the caller's DTA]
+                push    bc
+                ld      hl, FAT_MBUF        ; the zeros are written from the directory's buffer: the caller's record stays, and
+                ld      (DOS_DTAPTR), hl    ; may lie in page 1, under this ROM
+                ld      bc, RECSIZE - 1
+                call    fill                ; (A = 0)
+                pop     bc
+                call    dtag_clr
 wz_lp:
                 ld      (ix+33), c
                 ld      (ix+34), b
@@ -508,19 +482,17 @@ wz_lp:
                 jr      nz, wz_lp
 wz_done:                                    ; A = 0, or WRBLK's failure
                 pop     hl                  ; RR
-                push    af
-                push    hl                  ; [AF][RR]
-                call      set_rr
-                push    ix
                 pop     de
-                push    de                  ; the FCB copy (k47b2_body takes IX over)
-                ld      hl, 1
-                call    k47b2_body          ; the DTA <- record RR again (the caller's)
-                pop     ix
+                call    setdta_cache        ; the caller's DTA again
+                push    af
+                push    hl
+                dec     hl
+                call    srd_hl              ; +28..31 := the last zeroed record's cluster, as on the originals (evidence/seqpos_probe.out)
                 pop     hl
-                call      set_rr          ; RR as the caller gave it
+                call    set_rr              ; RR as the caller gave it
+                call    rr_rec
                 pop     af                  ; (its flags: Z = success)
-                jp      z, wrrnd_ok         ; CR := r0, A = 0, HL = 0
+                jp      z, wrrnd_zero       ; A = 0, HL = 0
 rrnd_finish:                                ; shared tail: dispatcher-flag rule, preserve A and HL
                 ; No FAT write-back here: the CF-3300 writes no FAT sector during WRBLK / WRRND / WRZER calls,
                 ; only at FCLOSE. zerobas's FAT is a whole RAM image, so its write-back is FCLOSE's
@@ -530,21 +502,33 @@ rrnd_finish:                                ; shared tail: dispatcher-flag rule,
                 call     clr_f306
                 pop     af
                 ret
-; wz_out (`pop hl / ret`) is the tail of iw_fail.
+; wz_out is in disk/kernel-basent.asm.
 
-; fren_wild: BDOS $17 FREN. Contract: disk/docs/bdos/FREN.md (oracle). Entries match through name_cmp, volume
+; ent_ix -- Z: the directory entry at HL has the name of the FCB at IX, and an attribute the call sees (attr_hl). HL and IX kept.
+; Clobbers AF, BC, DE.
+ent_ix:
+                push    hl
+                push    ix
+                pop     hl
+                inc     hl
+                call    name_set
+                pop     hl
+                push    hl
+                call    nc_ptr
+                pop     hl
+                ret
+; fren_wild: BDOS $17 FREN. Contract: disk/docs/bdos/FREN.md (oracle). Entries match through nc_ptr, volume
 ; labels and directories skipped; an I/O error answers 2. One pass by entry index (fr_entry), so a renamed entry that still matches is not
-; visited again. The built name lives in a 12-byte stack frame (fat_find overwrites FAT_DBUF; FAT_MBUF holds the FAT
-; cache): at SP+4 inside the loop. Neither the DTA nor SFIRST / SNEXT's BDOS_SRCHIDX is touched.
+; visited again. The new name is built where the search for it reads it, SRCH_NAME. Any entry of that name is in the way, a hidden or
+; system one, a directory and the volume label too, whatever the FCB's drive byte says: that search runs with DK_FCB_DRV bit 7 set.
+; Neither the DTA nor SFIRST / SNEXT's BDOS_SRCHIDX is touched. Evidence for a device's name: probes/basic/answers/renamedevice.out.
 ; Evidence: probes/disk/dosl/d5rendel.asm, evidence/dosl_d5_1.out.
 fren_wild:
                 call    fcb_mount             ; IX = the FCB, its drive selected
                 jp      c, fren_miss
                 ld      hl, 0
-                ld      b, 8                ; the frame (12 B, SP+4 = the built name), [cnt], [idx][cnt]: 8 x 0
-fw_z:                                       ; B is fr_entry's `ld b,4` before any use
-                push    hl
-                djnz    fw_z
+                push    hl                  ; [cnt]
+                push    hl                  ; [idx][cnt]
                 ; HL = the idx on top on both entries (0 here, fw_next's `pop / inc / push`)
 fw_lp:
                 call    fr_entry            ; HL = entry idx
@@ -554,16 +538,9 @@ fw_lp:
                 jp      z, fw_end           ; the end mark
                 cp      $E5
                 jr      z, fw_next          ; deleted
-                push    ix
-                pop     de
-                inc     de                  ; DE = the old pattern
-                push    hl
-                call    name_cmp            ; the name, then the attribute (attr_hl)
-                pop     de                  ; DE = the entry
+                call    ent_ix              ; the old pattern
                 jr      nz, fw_next
-                ld      hl, 4
-                add     hl, sp
-                ex      de, hl              ; DE = the frame, HL = the entry
+                ld      de, SRCH_NAME
                 push    ix
                 ld      b, 11
 fw_q:
@@ -578,19 +555,28 @@ fw_q1:
                 inc     ix
                 djnz    fw_q
                 pop     ix
-                ld      hl, 4
-                add     hl, sp
-                call    fat_find            ; Cy = 0: the built name exists
+                call    name_e5s            ; HL = SRCH_NAME
+                ex      de, hl
+                dec     de
+                call    dev_name            ; a device's name is refused as a file that exists
+                jp      z, fw_refuse
+                ld      a, $80
+                ld      (DK_FCB_DRV), a     ; entries of every kind
+                call    ff_built            ; Cy = 0: the built name exists
+                ld      a, (ix+0)
+                ld      (DK_FCB_DRV), a     ; those the program asked for
                 jp      nc, fw_refuse
                 pop     hl
                 push    hl
                 call    fr_entry            ; the entry again (fat_find read others)
                 jp      c, fw_io
                 ex      de, hl
-                ld      hl, 4
-                add     hl, sp
-                call    ldir_11
-                ld      de, (FAT_DIRSEC)
+                ld      hl, SRCH_NAME
+                call    cpy_up11            ; in capitals, as FMAKE. Evidence: probes/basic/answers/fcbnames.out
+                pop     hl
+                push    hl
+                ld      a, l
+                call    root_pos            ; DE = its sector
                 call    fws_mbuf            ; (a failed write leaves FAT_MBUF untagged)
                 jp      c, fw_io
                 pop     hl
@@ -606,13 +592,11 @@ fw_next:
 
 ; wrblk_shrink: HL requested = 0 and the target size (WRBLK_MULACC, already RR*RS) is before the file's current end:
 ; frees the tail chain and EOF-marks the new last cluster so FCLOSE keeps succeeding (stock corrupts the FAT here; a
-; deliberate divergence, disk/docs/bdos/WRBLK.md, Differences). Sets BDOS_WRBYTES itself (the target size), not via
-; wrblk_size_max, which would keep the larger old size.
+; deliberate divergence, disk/docs/bdos/WRBLK.md, Differences). The FCB's size becomes the target size.
 ;   out: Cy = 0 ok, Cy = 1 I/O error
 wrblk_shrink:
-                ld      hl, WRBLK_MULACC
-                call    to_wrbytes          ; BDOS_WRBYTES := target size; HL = WRBLK_MULACC + 4
-                dec     hl                  ; walks down from where to_wrbytes left HL
+                call    wrblk_size_set      ; HL = WRBLK_MULACC + 4
+                dec     hl
                 ld      a, (hl)
                 dec     hl
                 or      (hl)
@@ -635,7 +619,7 @@ wrblk_shrink:
                 dec     hl                  ; HL = keep_sectors + SECPERCLUS - 1
                 call    spc_div             ; HL = that / SECPERCLUS (a power of two)
                 ld      (WRBLK_KEEPCNT), hl ; keep_clusters (>= 1, since target size > 0)
-                ld      hl, (FAT_FIRSTCLUS)
+                call    fcb_first
 wshrink_walk:
                 ld      de, (WRBLK_KEEPCNT)
                 dec     de
@@ -657,8 +641,17 @@ wshrink_atlast:
 free_chain_x:
                 jp      fat_free_chain      ; free it; CF = 1 on an I/O error
 wshrink_empty:
-                ld      hl, (FAT_FIRSTCLUS) ; HL = old first cluster (the whole chain to free)
-                ld      de, 0               ; the file becomes clusterless
-                ld      (FAT_FIRSTCLUS), de
+                call    fcb_first           ; HL = old first cluster (the whole chain to free)
+                push    hl
+                ld      hl, 0               ; the file becomes clusterless
+                call    set_hl_first
+                pop     hl
                 jr      free_chain_x      ; (0: nothing to free, CF = 0)
+; bsr_have -- the record to the DTA: SEQREAD's and RDRND's, after srd_hl loaded its sector and set RDBLK_BUFPOS: one
+; record of 128 bytes through the loop below. Out: A = 0, Cy = 0.
+bsr_have:
+                ld      hl, 1
+                call    k47b2_init
+                ld      de, RECSIZE
+                jr      k47b2_xfer
 

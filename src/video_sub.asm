@@ -37,10 +37,12 @@
 ; Input    : Foregroundcolor in FORCLR
 ;            Backgroundcolor in BAKCLR
 ;            Bordercolor in BDRCLR
-; Registers: All
+; Registers: AF, BC; HL in SCREEN 1
 ; Remark   : The sub-ROM's CHGCLR first cuts FORCLR and BAKCLR to 4 bits,
 ;            except in SCREEN 8.
 chgclr:
+                push    hl
+                push    de
                 ld      hl,FORCLR               ; FORCLR, BAKCLR, BDRCLR
                 ld      a,(SCRMOD)
                 ld      d,a
@@ -81,13 +83,15 @@ chgclr_r7:
                 ld      c,7
                 call    wrtvdp                  ; preserves DE
                 dec     d
+                ld      a,e
+                pop     de
+                pop     hl
                 ret     nz
 
                 ; SCREEN1: fill the colour table
-                ld      a,e
                 ld      hl,(T32COL)
                 ld      bc,$0020
-                jp      filvrm
+                jp      bigfil          ; in the active page
 
 ;------------------------------
 ; $008D GRPPRT
@@ -272,7 +276,8 @@ init_font:
                 call    H_INIP
                 ld      hl,CGPNT
                 ld      a,(EXPTBL)
-                cp      (hl)
+                xor     (hl)
+                add     a,a             ; $80 and $00 are the same slot
                 ld      hl,(CGPNT+1)
                 ld      de,(CGPBAS)
                 ld      bc,$0800

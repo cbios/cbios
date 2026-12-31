@@ -407,24 +407,10 @@ f_senv:                         ; 6Ch: HL = the name, DE = the value; an empty v
         ld de,envval
         call envstr
         ret c
-        call envfind
-        jr nz,se_1
-        push hl                 ; the old one goes
-        call envskip
-        push hl
-        call lowend
-        pop de                  ; behind it
-        or a
-        sbc hl,de
-        ld b,h
-        ld c,l
-        ex de,hl
-        pop de
-        ldir
-se_1:   ld hl,envval
+        ld hl,envval
         ld a,(hl)
         or a
-        ret z
+        jr z,se_old
         call strsize
         push hl
         ld hl,envname
@@ -433,10 +419,16 @@ se_1:   ld hl,envval
         push hl
         add hl,de
         ex de,hl                ; DE = the new item's size
-        call room
+        call room               ; with the old one still there, as on 2.20
         pop bc
         ld a,E_NORAM
         ret c
+        push bc
+        push de
+        call se_old
+        call lowend
+        pop de
+        pop bc
         push bc
         push hl                 ; what is there goes up by DE
         add hl,de
@@ -463,6 +455,23 @@ se_2:   ld a,(hl)
         inc de
         or a
         jr nz,se_2
+        ret
+se_old: call envfind            ; the old item goes. A = 0, NC.
+        ld a,0
+        ret nz
+        push hl
+        call envskip
+        push hl
+        call lowend
+        pop de                  ; behind it
+        or a
+        sbc hl,de
+        ld b,h
+        ld c,l
+        ex de,hl
+        pop de
+        ldir
+        xor a
         ret
 strsize:                        ; HL = the size of the string at HL, with its 0. Changes AF, BC, DE.
         ld d,h

@@ -25,9 +25,7 @@
 ex_poke:
                 call    eval_addr
                 push    de
-                rst     $08
-                db      ','
-                call    eval_byte_arg       ; not vdp_comma_byte: FRE(0) in it counts the stack
+                call    comma_byte       ; not vdp_comma_byte: FRE(0) in it counts the stack
                 pop     de
                 ld      (de),a
                 ret

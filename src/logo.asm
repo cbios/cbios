@@ -29,6 +29,29 @@
 ;
 logo_ident:     db      "C-BIOS Logo ROM",$FF
 
+; $8010: the main ROM calls this. The logo for two seconds; then the cells and the screen are as before.
+                ld      hl,(FORCLR)             ; and BAKCLR
+                push    hl
+                ld      a,(BDRCLR)
+                push    af
+                ld      a,32
+                ld      (LINL32),a
+                call    logo_show
+                ei
+                ld      b,120
+logo_wait:
+                halt
+                djnz    logo_wait
+                pop     af
+                ld      (BDRCLR),a
+                pop     hl
+                ld      (FORCLR),hl
+                ld      a,l
+                ld      (ATRBYT),a
+                ld      a,29
+                ld      (LINL32),a
+                jp      logo_clean
+
 logo_show:
         IF VDP = TMS99X8
                 call    $6f
@@ -1747,48 +1770,74 @@ logo_wipe2:     dw      0,512,256,85
         ENDIF
                 db      0,0,$c0
 
-; The main ROM finds the size of the video memory with a byte it writes at VRAM $10000, and leaves it there
-logo_sizebyte:
-                ld      a,4                     ; R#14: $10000
-                call    logo_bank
-                di
-                xor     a
-                out     ($99),a
-                ld      a,$40
-                out     ($99),a
-                ei
-                xor     a
-                out     ($98),a
-                jp      logo_bank
-
 logo_buffer:    equ     $c000
 logo_size:      equ     128 * 85                ; 85 lines of SCREEN 5
         ENDIF
 ;
-; The boot banner. The main ROM prints it through logo_info, at a fixed address,
-; because its own page 0 has no room for the text.
-                ds      $bf80 - $,$ff
-logo_info:
+; A machine without RAM: the main ROM comes here, at a fixed address, without a stack, and it does not go back.
+                ds      $bf00 - $,$ff
+logo_no_ram:
+                in      a,(VDP_STAT)    ; the VDP starts at a command's first byte
+                ld      hl,no_ram_vdp
+                ld      bc,256 * 12 + VDP_ADDR
+                otir
+                ld      bc,$0800
+no_ram_clear:
+                xor     a
+                out     (VDP_DATA),a
+                dec     bc
+                ld      a,b
+                or      c
+                jr      nz,no_ram_clear
+                ld      hl,$1BBF        ; the main ROM's character set
+                ld      bc,$0800
+no_ram_font:
+                ld      a,(hl)
+                out     (VDP_DATA),a
+                inc     hl
+                dec     bc
+                ld      a,b
+                or      c
+                jr      nz,no_ram_font
+                xor     a               ; to the first position on the screen
+                out     (VDP_ADDR),a
+                ld      a,$40
+                out     (VDP_ADDR),a
+                ld      hl,no_ram_text
+                ld      bc,256 * (no_ram_text_end - no_ram_text) + VDP_DATA
+                otir
+                jr      $
+no_ram_vdp:
+                db      $00,$80,$70,$81,$00,$82,$01,$84,$F5,$87,$00,$40
+no_ram_text:
+                db      "ERROR:MEMORY NOT FOUND."
+no_ram_text_end:
+
+;
+; What the logo left in video memory goes. The normal colours are back before the main ROM opens SCREEN 1: in the
+; logo's its border would be white.
+logo_clean:
         IF VDP = TMS99X8
                 ld      hl,$2020                ; the logo's colours go, but for the 32 bytes SCREEN 1 uses; the VG-8020 has 0 there
                 ld      bc,$07E0
                 xor     a
-                call    $56                     ; FILVRM
+                jp      $56                     ; FILVRM
         ELSE
-                call    logo_sizebyte
+                xor     a                       ; the first 16 KB
+                out     (VDP_ADDR),a
+                or      $40
+                out     (VDP_ADDR),a
+                ld      bc,$4000
+logo_clear:
+                xor     a
+                out     (VDP_DATA),a
+                dec     bc
+                ld      a,b
+                or      c
+                jr      nz,logo_clear
+                inc     a
+                ld      (SCRMOD),a              ; INIPLT writes in video memory too, where this mode has the colours
+                ld      ix,$0141                ; INIPLT
+                jp      $15f                    ; EXTROM
         ENDIF
-                ld      hl,logo_proginfo
-logo_info_lp:
-                ld      a,(hl)
-                or      a
-                ret     z
-                call    $a2             ; CHPUT
-                inc     hl
-                jr      logo_info_lp
-logo_proginfo:
-                ;       [01234567890123456789012345678]
-                include "../derived/asm/version.asm"
-                db      $0D,$0A
-                include "locale.asm"
-                db      $0D,$0A,$0D,$0A,$00
                 ds      $c000 - $,$ff

@@ -165,12 +165,9 @@ d_sec     equ DATA + 148        ; the sector
 d_free    equ DATA + 150        ; a free entry met on the way, or FFFFh
 s_attr    equ DATA + 152        ; what a search may find
 c_attr    equ DATA + 153        ; what is to be created
-w_drv     equ DATA + 154        ; for the whole path string: drive, directory, name
-w_dir     equ DATA + 155
-w_pat     equ DATA + 157
+w_pat     equ DATA + 157        ; and the name
 f_time    equ DATA + 168        ; the clock, for an entry
 f_date    equ DATA + 170
-t_clus    equ DATA + 172
 t_cnt     equ DATA + 174
 t_ent     equ DATA + 176        ; 32 bytes: an entry on its way
 x_first   equ DATA + 208        ; a read or write: the file's first cluster, size, position
@@ -216,8 +213,7 @@ fr_pl     equ fcb + 76          ; another place
 fcbrec    equ DATA + 0BD8h      ; the block's file as a handle's record, not one of the table: R_NUM is 0
 bootsav   equ DATA + 0F00h      ; per drive 32 bytes: the boot sector's from 0Bh on
 pathbuf   equ DATA + 0D00h      ; a string or a file info block from the caller
-pathout   equ DATA + 0E00h      ; a path is put together here, from the end
-POUTEND   equ pathout + 96
+w_text    equ DATA + 0E00h      ; for the whole path string: the directory,
 
 segstat   equ DATA + 1500h      ; per mapper, in the variable table's order, 256 bytes: a segment's SEG_...
 SEG_FREE  equ 0

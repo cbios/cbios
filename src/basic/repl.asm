@@ -33,28 +33,16 @@ repl:
                 call    txt_mode            ; the prompt after a graphics program is
                                             ; read in a text mode on both references
 repl_ok:
-                call    ms_crdonz
-                call    curlin_direct       ; back at the prompt is direct mode,
-                                            ; CURLIN = $FFFF, as the reference shows
-                                            ; (body: str-engine.asm)
-    IF DEFINED MSX2_BASIC
-                ld      ix,$0181            ; the sub-ROM's PROMPT: SET PROMPT's text, else "Ok"
-                call    $015F
-    ELSE
-                ld      hl,prompt_text
-                call    print_string
-    ENDIF
+                call    prompt_line
 repl_read:
                 call    H_MAIN              ; a line is about to be read -- also
                                             ; after a stored line, which has no
                                             ; prompt (M alone)
-                ld      hl,(PTRFIL)
-                ld      a,h
-                or      l
-                jp      nz,file_line        ; LOAD, MERGE, RUN: the lines come from file 0
                 ld      a,(AUTFLG)
                 or      a
                 call    nz,auto_num         ; AUTO: the line's number comes first
+                call    isflio
+                jp      nz,file_line        ; LOAD, MERGE, RUN: the lines come from file 0
                 call    PINLIN              ; the BIOS's screen editor: the line at BUF
                 ld      a,0
                 ld      (INTFLG),a          ; a press at the prompt is the prompt's: it must not break the next RUN
@@ -69,11 +57,21 @@ repl_tape:
                 ld      sp,(SAVSTK)
                 call    repl_out
                 jr      repl_ok             ; the screen mode stays, on every generation: evidence/tapestart_probe.out
-repl_out:
-                call    lpt_flush
-                call    file_close0         ; an error in SAVE or LOAD has left its file open
-                jp      scr_plain           ; the prompt and any output go to the screen
-
+; prompt: the Ok and a new line; prompt_line: that at the start of a line. Direct mode is on: CURLIN = $FFFF, as the reference shows.
+prompt_line:
+                call    ms_crdonz
+prompt:
+                call    curlin_direct
+    IF DEFINED MSX2_BASIC
+                ld      ix,$0181            ; the sub-ROM's PROMPT: SET PROMPT's text, else "Ok"
+                call    $015F
+                ld      a,3                 ; a string has been printed
+                ld      (FACTYP),a
+                ret
+    ELSE
+                ld      hl,prompt_text
+                jr      print_string
+    ENDIF
 ; --- repl_abort: a typed line abandoned with Ctrl-C / Ctrl-STOP ------------
 ; No prompt: the BIOS's editor has moved to the next row, also from an empty line, as
 ; on the VG-8020, and nothing is printed.
@@ -84,14 +82,13 @@ repl_abort:
                 ld      (AUTFLG),a
                 jr      repl_read
 
-; --- print_string: CHPUT a 0-terminated string at (HL) --------------------
+; --- print_string: the text at HL, up to its 0, as a string: a temporary while it is printed, as on the references, and the type
+; in hand is a string's then. Clobbers all.
+; Evidence: evidence/statesweep_ref.out.
 print_string:
-                ld      a,(hl)
-                or      a
-                ret     z
-                rst     $18                 ; screen, printer or file; preserves HL
-                inc     hl
-                jr      print_string
+                call    str_text
+                call    str_is
+                jp      print_strval
 
 ; --- txt_mode: back to the last text mode if a graphics mode is up ------------
 ; Measured on both references (docs/spec-basic-screditor.md §7): the prompt after
@@ -103,7 +100,7 @@ print_string:
 ; The rule is the published TOTEXT's ($00D2): nothing in SCREEN 0/1, else the
 ; mode OLDSCR names -- which C-BIOS's INITXT/INIT32 maintain.
 ; The BIOS puts the function-key line back.
-; Evidence: evidence/scr1prompt_probe.py.
+; Evidence: evidence/scr1prompt_probe.py@75c35e018.
 txt_mode        equ     TOTEXT
 
 ; `Ok` sits alone on its row and the typed line starts at column 0 of the next, as on the reference, so a typed line

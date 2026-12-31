@@ -52,14 +52,20 @@ opendev:
         call newhnd
         ret c
         ex de,hl
-        ld ix,records           ; there is a record for every handle
+        ld ix,records
         push de
         ld de,RECSIZE
 od_lp:  ld a,(ix+R_REFS)
         or a
         jr z,od_got
+        ld a,(ix+R_NUM)
         add ix,de
-        jr od_lp
+        cp HANDLES              ; the last record: they are all in use, by the processes that wait too
+        jr nz,od_lp
+        pop hl
+        ld a,E_NORAM
+        scf
+        ret
 od_got: pop hl
         push ix
         pop de
@@ -188,13 +194,14 @@ ct_1:   push hl
         call rootdots
         pop hl
         ret c
+        ld a,(p_flags)          ; also one that was cut off the extension
+        bit 5,a
+        jp nz,rn_bad
         bit 4,(hl)
         jr nz,ct_2
         call newhnd
         ret c
-ct_2:   ld hl,0
-        ld (u_own),hl
-        call create
+ct_2:   call creatfree
         ret c
         ld a,(c_attr)
         bit 4,a

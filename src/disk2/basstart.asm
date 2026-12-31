@@ -145,6 +145,8 @@ layout: ld hl,(DOSLOW)
         ld (hl),a
         inc hl
         ld (VARTAB),hl
+        ld (ARYTAB),hl
+        ld (STREND),hl
         ret
 
 ; CALL SYSTEM or CALL SYSTEM("command"): MSX-DOS starts. It takes the memory; there is no way back but its BASIC command.

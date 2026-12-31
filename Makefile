@@ -8,9 +8,6 @@ PACKAGE_NAME:=cbios
 VERSION:=$(shell cat version.txt)
 PACKAGE_FULL:=$(PACKAGE_NAME)-$(VERSION)
 
-TITLE:="C-BIOS $(VERSION)   cbios.github.io"
-VERSION_FILE:=derived/asm/version.asm
-
 ROMS:=main_msx1 main_msx1_eu main_msx1_jp main_msx1_br \
 	main_msx2 main_msx2_eu main_msx2_jp main_msx2_br main_msx2+ \
 	main_msx2+_eu main_msx2+_jp main_msx2+_br main_msxtr \
@@ -43,11 +40,6 @@ SEDSCR = -e 's/ds[ \t]\+\(\$$[0-9a-fA-F]\+[ \t]*-[ \t]*\$$\)/ds\tABS0+\1/' \
 else
 ASMDIR=src
 endif
-
-$(VERSION_FILE): version.txt
-	@echo "Creating: $@"
-	@mkdir -p $(@D)
-	@echo '  db $(TITLE)' > $@
 
 $(ROMS_FULLPATH): derived/bin/cbios_%.rom: vdep/%.asm
 	@echo "Assembling: $(<:vdep/%=$(ASMDIR)/%)"
@@ -131,28 +123,6 @@ ifeq ($(filter clean,$(MAKECMDGOALS)),)
 
 # Include main dependency files.
 -include $(ROMS:%=derived/dep/%.dep)
-
-GENERATED_FILES:=$(VERSION_FILE)
-GENERATED_DEPS:=$(GENERATED_FILES:derived/asm/%.asm=derived/dep/%.dep)
-
-# Note: The dependency generation code is here twice.
-#       That's not great, but the alternatives are worse.
-
-$(GENERATED_DEPS): derived/dep/%.dep: derived/asm/%.asm
-	@echo "Depending: $<"
-	@mkdir -p $(@D)
-	@echo "INCLUDES:=" > $@
-	@sed -n '/"basic\//d;/include/s/^[\t ]*include[\t ]*"\(\.\.\/derived\/asm\/\)\{0,1\}\([^"]*\)".*$$/INCLUDES+=\2/p' \
-		< $< >> $@
-	@echo "INCBINS:=" >> $@
-	@sed -n '/incbin/s/^[\t ]*incbin[\t ]*"\(\.\.\/derived\/asm\/\)\{0,1\}\([^"]*\)".*$$/INCBINS+=\2/p' \
-		< $< >> $@
-	@echo ".SECONDARY: $(<:derived/asm/%=vdep/%)" >> $@
-	@echo "$(<:derived/asm/%=vdep/%): $<" >> $@
-	@echo "$(<:derived/asm/%=vdep/%): \$$(INCLUDES:%=vdep/%) \$$(INCBINS:%=src/%)" >> $@
-	@echo "ifneq (\$$(INCLUDES),)" >> $@
-	@echo "-include \$$(INCLUDES:%.asm=derived/dep/%.dep)" >> $@
-	@echo "endif" >> $@
 
 derived/dep/%.dep: src/%.asm
 	@echo "Depending: $<"

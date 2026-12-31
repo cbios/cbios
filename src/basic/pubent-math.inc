@@ -24,4 +24,16 @@ ms_smul:
                 call    dac_dbl
                 jp      fp_mul
 
+; FRCINT ($2F8A; the jump there is in basic/str-engine.asm): DAC, of any type, to an integer in DAC+2 and HL, cut towards 0; VALTYP 2.
+; Outside -32768 to 32767: Overflow; a string: Type mismatch. Evidence: evidence/frcint_probe.py.
+ms_frcint:
+                rst     $28
+                ld      hl,(DAC+2)
+                jp      m,makint
+                jp      z,err_type
+                ld      c,0
+                call    fac_to_int_num
+                ex      de,hl
+                jp      makint
+
 ; ms_todbl sits in basic/main.asm, before the $4000 header, for room.

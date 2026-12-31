@@ -73,6 +73,7 @@ PCM_CTRL:       equ     $A5
 PCM_PLAYS:      equ     $03             ; PCM_CTRL while it plays or rests
 ; C-BIOS's own entries at the end of the turbo R's sub-ROM: the main ROM's
 ; PCMPLY and PCMREC go on there.
+SUB_START:      equ     $3FF1   ; start_msx2
 SUB_MEMDEV:     equ     $3FF4   ; BASIC's: mem_device, basic_ramdisk.asm
 SUB_ERRTEXT:    equ     $3FF7   ; BASIC's: mem_error_text, basic_ramdisk.asm
 SUB_PCMPLY:     equ     $3FFA
@@ -141,5 +142,10 @@ LOCAL_BASIC_US  equ     $01
 ; BOOLEAN VALUES
 YES:            equ     1
 NO:             equ     0
+
+; Where slot.asm stands, in the main ROM and in the sub-ROM of every generation but the MSX1
+SLOT_PLACE:     equ     $2444
+; In the main ROM of an MSX2 and MSX2+: EI and JP (IY)
+MAIN_JP_IY:     equ     $0189
 
 ; vim:ts=8:expandtab:filetype=z8a:syntax=z8a:

@@ -8,6 +8,48 @@ date.
 
 ## [Unreleased]
 
+### Added
+- Japanese keyboard: KANA, with its lamp, and GRAPH; kana typed in Latin letters on MSX2 and up. International keyboard: GRAPH, CODE and the accent key
+- The CAPS key works, with its lamp, and a key clicks when it is pressed
+- Machines whose BIOS, RAM, sub-ROM or disk ROM are together in one expanded slot start, with MSX-DOS too
+- More fixed addresses of the BASIC ROM that games, compilers and X-BASIC call
+
+### Changed
+- The start goes straight from the logo to BASIC. The page with the version of C-BIOS is gone
+- The question for the date at the start has the order of the machine's country: day, month or year first
+- A machine with a disk drive beeps once as it starts
+- CLEAR gives a program the memory up to &HF37F on a machine with a disk drive. A program that takes the disk's own part gets Disk offline from disk statements
+- MSX-DOS 2: files are copied up to three times as fast
+- COPY of a picture from or to a disk file is three times as fast on MSX2 and up
+
+### Fixed
+- **Tapes written by C-BIOS did not load on other MSX machines**
+- **Two disk drives with files open on both: a sector of A: could be taken for one of B:, read wrong, and written back**
+- **Two disk drives with disks of different formats and files open on both: the disk in B: was damaged**
+- **KILL and NAME with a quote or CHR$(0) in the name worked on another file: KILL "A"+CHR$(34)+"B" deleted A**
+- **After the error for KILL, NAME or COPY of an open file, the data written to that file was lost**
+- **LSET and RSET on a text constant changed the program**
+- A program that leaves a FOR loop with GOTO and starts it again ran out of memory after about 900 times
+- SAVE, OPEN, COPY and BSAVE on a disk with a full directory said nothing
+- A disk that is taken out or cannot be read in the middle of file work: the right error, and no records lost; Ignore under MSX-DOS loses only the bad sector
+- A file cannot get the name of a device, such as CON
+- MSX-DOS programs get the minutes of the time on machines with a clock chip
+- An MSX-DOS disk no longer hangs a machine with less than 64 KB
+- BASIC again from MSX-DOS, CALL SYSTEM, and MSX-DOS disks on the turbo R: several hangs and restarts
+- MSX-DOS 2: old data showing up as directory entries, paths of more than 63 characters, a bad sector in the first FAT, and which error a wrong file name gives
+- OPEN "GRP:", "CRT:" and "LPT:" beside another maker's disk ROM were Bad file name
+- Error handlers and traps: their order, RESUME NEXT behind every kind of statement, and CLEAR in a handler
+- CTRL+STOP ends WAIT, INPUT$ and a waiting PLAY
+- INPUT#, PRINT USING, IF, RENUM, STRING$, DEF FN, and PRINT to files and the printer: many details
+- PAINT, DRAW, CIRCLE, PUT SPRITE, COPY and SCREEN 10 to 12: many details. COPY SCREEN works, and so do X-BASIC's PAINT in SCREEN 5 and up and its ON SPRITE GOSUB
+- The screen editor, also the kanji screen's: graphic characters, insert mode, CTRL+N, CTRL+F and CTRL+B, and the cursor when the key line comes on
+- KEY ON with a wrong value at &HF3B1 crashed the MSX1
+- Long fills and CLS in SCREEN 2 and 4 kept the interrupts off: the music stood still
+- FM music: CALL VOICE with an array, notes shorter than 1/64 on the turbo R, and which strings are errors
+- BEEP on the turbo R lasts as long as it should
+- ENASLT with a sub-slot of slot 0, 1 or 2 switched slot 3's sub-slots
+- GTPAD 8 to 19 and CHGMDP lost IX; INITXT, INIT32, INIGRP, INIMLT and CHGMOD leave the registers that games count on
+
 ## [0.38] - 2026-12-28
 
 ### Fixed

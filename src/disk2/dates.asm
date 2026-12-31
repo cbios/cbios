@@ -194,22 +194,26 @@ clockmode:                      ; A = the block; bit 3: it runs. The alarm's bit
         pop bc
         ret
 
-; Writes A as two digits to registers C and C + 1. C goes on by 2. Changes AF and B.
-setdig: ld b,0
-st_1:   sub 10
-        jr c,st_2
-        inc b
-        jr st_1
-st_2:   add a,10
-        push af
+; Writes A as two digits to registers C and C + 1. C goes on by 2. Changes AF and B. The tens are 0 meanwhile: the old ones could make an
+; hour like 25, which openMSX's chip changes at once.
+setdig: push af
+        inc c
+        xor a
+        call st_put
+        dec c
+        dec c
+        pop af
+        ld b,-1
+st_1:   inc b
+        sub 10
+        jr nc,st_1
+        add a,10
+        call st_put
+        ld a,b
+st_put: push af
         ld a,c
         out (RTC_REG),a
         pop af
-        out (RTC_DATA),a
-        inc c
-        ld a,c
-        out (RTC_REG),a
-        ld a,b
         out (RTC_DATA),a
         inc c
         ret

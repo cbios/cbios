@@ -29,10 +29,6 @@
 VDP:            equ     V9958
 MODEL_MSX:      equ     MODEL_MSX2P
 
-LOCALE_CHSET:   equ     LOCAL_CHSET_JP
-LOCALE_CHSET_VAR: equ   LOCAL_CHSET_VAR_NONE
-LOCALE_INT:     equ     LOCAL_INT_60HZ
-LOCALE_KBD:     equ     LOCAL_KBD_JP
 
                 org     $8000
                 include "logo.asm"

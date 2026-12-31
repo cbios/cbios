@@ -153,7 +153,7 @@ mcl_x:
 mcl_string:
                 call    str_eval
                 push    hl
-                ld      hl,(STRPTR)
+                call    fn_str
                 ld      de,MCLLEN
                 ld      bc,3
                 ldir
@@ -383,13 +383,9 @@ dr_turn:
                 call    neg_de
 dr_turned:
                 djnz    dr_turn
-                ld      bc,(GRPACX)
-                add     hl,bc
                 ld      b,h
                 ld      c,l
-                ld      hl,(GRPACY)
-                add     hl,de
-                ex      de,hl
+                call    gr_from_last
                 jp      dr_to
     ENDIF
 
@@ -403,7 +399,7 @@ dr_to:
                 push    af
                 push    bc
                 push    de
-                call    nc,gr_c_line
+                call    nc,dr_line
                 jp      dr_to_at
     ENDIF
 
@@ -413,9 +409,7 @@ dr_to_at:
                 pop     bc
                 pop     af
                 ret     m                   ; with N the position stays
-                ld      (GRPACX),bc
-                ld      (GRPACY),de
-                ret
+                jp      crd_ac
     ENDIF
 
     IF MCL_PART = 24
@@ -462,7 +456,7 @@ dr_sc_add:
                 add     hl,de
                 djnz    dr_sc_add
     IF NOT DEFINED MSX2_BASIC
-                jr      dr_sc_quarter
+                jp      dr_sc_quarter
     ENDIF
     ENDIF
 
@@ -497,6 +491,7 @@ dr_sc_quarter:
 ; ===========================================================================
 ex_play:
                 call    H_PLAY
+                ei                          ; a cartridge comes here through CALBAS, which leaves them off; PLAY waits for its queues
                 xor     a
                 ld      (VCBA+PLV_LEN),a
                 ld      (VCBB+PLV_LEN),a
@@ -619,6 +614,11 @@ pl_started:
                 jr      z,pl_done
                 call    MCL_BREAKX
                 jp      nc,pl_round
+                call    MCL_GICINI          ; CTRL-STOP: the music is over, and then the break behind the statement, or the STOP trap
+                ld      a,3                 ; Evidence: evidence/brkcont_probe.out
+                ld      (INTFLG),a
+                pop     hl
+                jp      iscntc
 pl_done:
                 pop     hl
                 ret
@@ -884,7 +884,7 @@ pl_p_send:
                 rlca
                 rlca
                 add     a,2
-                ld      (ix+PLV_PACKET-1-PLV_IX),a
+                ld      (ix+PLV_PACKLEN-PLV_IX),a
                 ld      b,a
                 di                          ; the player sees whole packets only
 pl_p_byte:

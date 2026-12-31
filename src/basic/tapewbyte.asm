@@ -13,6 +13,7 @@ cas_ascii_finish:
                 ret
 cas_wbyte:
                 ld      c,a
+cas_wbyte_c:                                ; the byte is in C
                 ld      hl,(PTRFIL)
                 ld      de,6
                 add     hl,de

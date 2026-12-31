@@ -164,8 +164,8 @@ bo_old: ld sp,BOOTSEC + 202h    ; no MSXDOS2.SYS: the boot sector may start its 
 ; Disk BASIC starts again.
 bo_basic:
         di
-        ld hl,(DOSLOW)          ; no CALL yet: the stack can be anywhere
-        ld de,b_state - SLOTS
+        ld hl,(ROMPAGE1 + 1)    ; no CALL yet: the stack can be anywhere
+        ld de,b_state - rompage1
         add hl,de
         ld e,(hl)
         ld (hl),0FFh            ; BASIC from here on
@@ -192,14 +192,15 @@ bo_basic:
         ei
         jr stddta
 bo_dos: ld sp,BOOTSEC + 200h
-        ld de,(SECBUF)
+        call secplace
+        ex de,hl
         ld hl,0080h
         ld bc,128
         ldir
         jr bo_4
 bo_none:
         ld sp,BOOTSEC + 200h
-        ld hl,(SECBUF)
+        call secplace
         ld (hl),0
 bo_4:   call oldslots
         ld a,3
@@ -221,6 +222,14 @@ bo_4:   call oldslots
         xor a
         jp hkent + 3 * H_DBASIC
 
+; The 512 bytes below what is reserved in page 3, by the kernel or by a program that starts BASIC again. HL = their address too.
+secplace:
+        ld hl,(DOSLOW)
+        dec h
+        dec h
+        ld (SECBUF),hl
+        ret
+
 oldslots:
         ld hl,b_slots
         call down
@@ -232,8 +241,19 @@ oldslots:
         pop de
         rlca
         jr nc,os_1
+        ld a,d                  ; page 0 in the RAM's own slot: its subslot too
+        rrca
+        rrca
+        xor d
+        and 0C0h
         ld a,e
-        ld (SSL),a
+        jr z,os_2
+        ld a,(SSL)              ; else page 0's subslot stays the RAM's, as on 2.20 (evidence/subslot_ref.out)
+        cpl
+        xor e
+        and 3
+        xor e
+os_2:   ld (SSL),a
 os_1:   ld a,d
         out (PSL),a
         ret

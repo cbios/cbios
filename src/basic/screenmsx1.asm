@@ -85,15 +85,17 @@ scs_baud:
 scs_bad:
                 jp      nc,err_illegal
                 call    cas_sel
-scs_printer:                                ; the printer's kind is read, and not used; one more comma is a Syntax error
+scs_printer:
                 call    scs_arg
+                ret     c                   ; one more comma: Syntax error
+                ld      (NTMSXP),a          ; 0: an MSX printer
                 ret
     ENDIF
 
     IF SCREEN_PART = 3
 ; The next argument: A = its value, 0 to 255; C-flag: left out. Without a comma the statement is done: not back to it.
 scs_arg:
-                call    skip_comma
+                call    list_next
                 jr      nz,scs_done
                 call    req_operand
                 cp      ','
@@ -114,7 +116,7 @@ ex_width:
                 call    H_WIDT
                 ld      bc,LINL40
                 ld      d,40
-                ld      a,(SCRMOD)
+                ld      a,(OLDSCR)          ; the text mode there is, or the last one on a graphics screen
                 dec     a
                 jr      nz,scw_bound
                 inc     bc
@@ -127,14 +129,15 @@ scw_bound:
                 ld      a,(LINLEN)
                 cp      e
                 ret     z
+                push    hl
+                ld      a,12
+                rst     $18                 ; POS(0) becomes 0 with it, but not on a graphics screen, which ignores it
                 ld      a,e
                 ld      (LINLEN),a
                 ld      (bc),a
-                push    hl
-                ld      a,(SCRMOD)
-                call    scr_mode
-                xor     a                   ; POS(0) too: evidence/screencsr_measure.out
-                ld      (TTYPOS),a
+                ld      a,12
+                rst     $18
+                call    scr_zones
                 pop     hl
                 ret
     ENDIF

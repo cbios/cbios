@@ -146,6 +146,13 @@ FQ_DRUM:        equ     $78             ; the drums, those with `!`, the length
 FQ_ACCENT:      equ     $79             ; the byte
 FQ_ROOM:        equ     5               ; the most a command puts in
 
+; The shortest note is 1/64, on the turbo R 1/96.
+        IF TURBO_R
+FM_SHORTEST:    equ     96
+        ELSE
+FM_SHORTEST:    equ     64
+        ENDIF
+
 ;--------------------------------
 ; IX = the work area. Syntax error if CALL MUSIC has not been there. Changes A.
 fm_need:
@@ -596,6 +603,27 @@ fm_number:
                 call    call_basic
                 jp      fm_need
 
+; The number DE, with a second one that MSX-MUSIC has no use for, and `)`.
+fm_two_numbers:
+                call    fm_number
+                push    de
+                call    fm_comma
+                jr      nz,fm_number_end
+                ld      ix,BAS_FRMQNT
+                call    call_basic
+                jr      fm_number_end
+; The byte E, D = 0, and `)`.
+fm_one_number:
+                call    fm_need
+                call    call_expect
+                db      '('
+                call    call_getbyt
+                push    de
+fm_number_end:
+                call    fm_close
+                pop     de
+                jp      fm_need
+
 fm_close:
                 call    call_expect
                 db      ')'
@@ -604,7 +632,7 @@ fm_close:
 
 ; CALL PITCH(Hz): 410 to 459 for the A of octave 4. Another number is let by.
 fm_pitch:
-                call    fm_number
+                call    fm_two_numbers
                 push    hl
                 ld      hl,-410
                 add     hl,de
@@ -620,13 +648,6 @@ fm_illegal_hl:
                 ld      a,(hl)
                 ld      (ix + FA_PITCH),a
                 pop     hl
-                call    fm_comma
-                jr      nz,fm_pitch_all
-                ld      ix,BAS_FRMQNT
-                call    call_basic
-                call    fm_need
-fm_pitch_all:
-                call    fm_close
 ; The notes that sound get their pitch again.
 fm_repitch:
                 push    hl
@@ -658,7 +679,7 @@ fm_first:
 
 ; CALL TEMPER(n): one of 22 tunings
 fm_temper:
-                call    fm_number
+                call    fm_one_number
                 ld      a,d
                 or      a
                 jr      nz,fm_illegal
@@ -666,11 +687,12 @@ fm_temper:
                 cp      22
                 jr      nc,fm_illegal
                 ld      (ix + FA_TEMPER),a
-                jr      fm_close
+                or      a
+                ret
 
 ; CALL TRANSPOSE(cents)
 fm_transpose:
-                call    fm_number
+                call    fm_two_numbers
                 push    hl
                 ld      hl,12799
                 add     hl,de
@@ -683,11 +705,11 @@ fm_transpose:
                 ld      (ix + FA_TRANS),e
                 ld      (ix + FA_TRANS + 1),d
                 ei
-                jr      fm_pitch_all
+                jr      fm_repitch
 
 ; CALL BGM(n): 0: PLAY waits until the music is over
 fm_bgm:
-                call    fm_number
+                call    fm_one_number
                 ld      a,d
                 or      a
                 jr      nz,fm_illegal
@@ -695,7 +717,8 @@ fm_bgm:
                 cp      2
                 jr      nc,fm_illegal
                 ld      (ix + FA_BGM),a
-                jp      fm_close
+                or      a
+                ret
 fm_illegal:
                 jp      call_illegal
 
@@ -729,23 +752,26 @@ fm_audreg:
                 call    fm_need
                 call    call_expect
                 db      '('
-                ld      c,57
-                call    fm_byte
+                call    call_getbyt
                 push    de
                 call    call_expect
                 db      ','
                 call    call_getbyt
                 push    de
                 call    fm_comma
-                jr      nz,fm_audreg_put
-                ld      c,1
-                call    fm_byte
-fm_audreg_put:
-                call    call_expect
-                db      ')'
+                ld      e,0
+                call    z,call_getbyt
+                push    de
+                call    fm_close
+                pop     de
+                ld      a,e             ; the third number may only be 0
                 pop     de
                 pop     bc
+                or      a
+                jp      nz,call_illegal
                 ld      a,c
+                call    fm_register
+                jp      c,call_illegal
                 di
                 call    wrtopl
                 ei
@@ -769,8 +795,6 @@ fm_playing:
                 cp      3
                 jp      z,call_type
                 call    fm_need
-                call    call_expect
-                db      ')'
                 pop     bc              ; B = n
                 push    hl
                 push    de
@@ -819,8 +843,7 @@ fm_playing_int:
                 inc     hl
                 djnz    fm_playing_int
                 pop     hl
-                or      a
-                ret
+                jp      fm_close        ; without `)` the variable is set all the same
 
 ; IY = voice B. Changes AF, B and DE.
 fm_voice_iy:
@@ -847,11 +870,25 @@ fm_voice_lp:                             ; nine places, and a comma may follow t
                 call    call_look
                 cp      ','
                 jr      z,fm_voice_next
-                call    call_expect
-                db      '@'
                 push    bc
+                cp      '@'
+                jr      z,fm_voice_number
+                call    fm_voice_array  ; an array: its voice becomes number 63
+                push    hl
+                ex      de,hl
+                call    fm_user
+                ld      bc,UV_SIZE
+                di
+                ldir
+                ei
+                pop     hl
+                ld      a,63
+                jr      fm_voice_have
+fm_voice_number:
+                inc     hl
                 ld      c,64
                 call    fm_byte
+fm_voice_have:
                 pop     bc
                 push    bc
                 push    hl
@@ -919,14 +956,7 @@ fm_copy_voice:
                 pop     bc
                 cp      63
                 jp      nz,call_illegal
-                push    hl
-                call    fm_need
-                push    ix
-                pop     hl
-                ld      de,FA_USER
-                add     hl,de
-                ex      de,hl
-                pop     hl
+                call    fm_user
 fm_copy_put:                            ; DE = where to
                 call    fm_close
                 push    hl
@@ -935,6 +965,18 @@ fm_copy_put:                            ; DE = where to
                 di
                 ldir
                 ei
+                pop     hl
+                ret
+
+; DE = the place of voice 63. Changes AF; IX = the work area.
+fm_user:
+                push    hl
+                call    fm_need
+                push    ix
+                pop     hl
+                ld      de,FA_USER
+                add     hl,de
+                ex      de,hl
                 pop     hl
                 ret
 
@@ -1151,11 +1193,17 @@ fm_play_place:
                 push    hl
                 call    fm_need
                 ld      (ix + FA_COUNTED),0
+                di
                 ld      a,(ix + FA_ON)
                 or      a
-                jr      nz,fm_play_pass
-                di
+                jr      z,fm_play_empty
+                ld      a,(MUSICF)
+                rlca
+                jr      c,fm_play_ei    ; this PLAY goes on behind the music
+                call    fm_quiet        ; a BEEP in this frame: the player has not seen it yet
+fm_play_empty:
                 call    fm_empty        ; what an error may have left
+fm_play_ei:
                 ei
 ; Every voice goes on with its string until its queue is full or it is done.
 fm_play_pass:
@@ -1412,12 +1460,17 @@ fm_num_var:
                 call    call_basic
                 pop     iy
                 pop     ix
-                ld      a,(hl)
-                or      a
-                jr      nz,fm_num_bad
-                ret
+                call    fm_letter       ; other things behind the name are let by
+                ret     nc
 fm_num_bad:
                 jp      fm_bad
+
+; C: at HL is a letter. Changes A.
+fm_letter:
+                ld      a,(hl)
+                sub     'A'
+                cp      26
+                ret
 
 ; HL = the variable's name up to `;`, as a text of its own.
 fm_name:
@@ -1436,6 +1489,8 @@ fm_name_end:
                 xor     a
                 ld      (de),a
                 ld      hl,FP_NAME
+                call    fm_letter
+                jr      nc,fm_num_bad
                 ret
 
 ; A = the number that follows, from B to C, or an error; without one, E as it was.
@@ -1565,7 +1620,7 @@ fc_octave_set:
                 ld      (iy + FV_OCT),a
                 ret
 fc_length:
-                ld      bc,$0140
+                ld      bc,$0100 + FM_SHORTEST
                 ld      e,4
                 call    fm_num_range
                 ld      (iy + FV_L),a
@@ -1579,6 +1634,10 @@ fc_tempo:
 fc_gate:
                 ld      bc,$0108
                 ld      e,8
+                bit     1,(iy + FV_KIND)
+                jr      z,fc_gate_num
+                ld      b,0             ; the PSG has none and takes a 0 too
+fc_gate_num:
                 call    fm_num_range
                 ld      (iy + FV_Q),a
                 ret
@@ -1650,6 +1709,16 @@ fc_drum_at:
                 jr      fm_put2
 fc_atvol:
                 ld      bc,$007F
+                bit     1,(iy + FV_KIND)
+                jr      z,fc_atvol_fm
+                push    bc              ; the PSG has none; no number is needed at the
+                call    fm_num          ; string's end
+                pop     bc
+                jp      nc,fm_range
+                call    fm_char
+                ret     z
+                jp      fm_bad
+fc_atvol_fm:
                 call    fm_must
                 rrca
                 rrca
@@ -1658,9 +1727,6 @@ fc_atvol:
                 and     7
                 xor     7
                 ld      e,a
-                ld      a,(iy + FV_KIND)
-                cp      2
-                ret     z
                 ld      a,FQ_ATVOL
                 jr      fm_put2
 fm_must:                                ; as fm_num_range, but it must be there
@@ -1673,19 +1739,26 @@ fm_must:                                ; as fm_num_range, but it must be there
 fc_wait:
                 call    fm_num
                 jr      nc,fc_wait_num
-                ld      a,4             ; no number: a quarter, on FM only at the
-                call    fm_long         ; string's end
-                push    de
-                call    fm_char
-                pop     de
-                jr      z,fc_wait_put
-                call    fm_unread
+                call    fm_char         ; no number: on FM what L says, and only at the
+                call    nz,fm_unread    ; string's end
                 ld      a,(iy + FV_KIND)
+                jr      nz,fc_wait_more
+                or      a
+                jr      nz,fc_wait_quarter
+                call    fm_default_len
+                jr      fc_wait_put
+fc_wait_more:
                 or      a
                 jp      z,fm_bad
+fc_wait_quarter:
+                ld      a,4             ; on the PSG a quarter
+                call    fm_long
                 call    fm_dots
                 jr      fc_wait_put
 fc_wait_num:
+                ld      a,d
+                or      e
+                jp      z,fm_bad
                 call    fm_duration_num
 fc_wait_put:
                 call    fm_frames
@@ -1698,7 +1771,7 @@ fc_rest:
                 call    fm_long
                 jr      fc_rest_put
 fc_rest_num:
-                ld      bc,$0140
+                ld      bc,$0100 + FM_SHORTEST
                 call    fm_range
                 call    fm_long
                 call    fm_dots
@@ -1724,8 +1797,13 @@ fm_put_de:
 
 ; Y register , value
 fc_register:
-                ld      bc,$0038
+                ld      bc,$00C8
                 call    fm_must
+                bit     1,(iy + FV_KIND) ; a PSG string reads it and does nothing
+                scf
+                ccf
+                call    z,fm_register
+                jp      c,fm_bad
                 push    af
                 ld      a,','
                 call    fm_next_is
@@ -1733,10 +1811,34 @@ fc_register:
                 ld      bc,$00FF
                 call    fm_must
                 pop     de
+                bit     1,(iy + FV_KIND)
+                ret     nz
                 ld      e,d             ; E = the register, D = the value
                 ld      d,a
                 ld      a,FQ_REG
                 jr      fm_put_long
+
+; C: the chip has no register A.
+fm_register:
+                cp      8
+                ccf
+                ret     nc              ; 0-7
+                cp      14
+                ret     c
+                cp      57
+                ccf
+                ret     c
+                cp      16
+                ccf
+                ret     nc              ; 14 and 15
+                push    bc
+                ld      c,a
+                and     15
+                cp      9
+                ccf                     ; 16-24, 32-40, 48-56
+                ld      a,c
+                pop     bc
+                ret
 
 ; The PSG's envelope. FM voices read the numbers and do nothing.
 fc_shape:
@@ -1755,14 +1857,14 @@ fc_period:
                 jr      nc,fc_period_num
                 ld      de,255
 fc_period_num:
-                ld      a,(iy + FV_KIND)
-                or      a
-                ret     z
                 ld      a,d
                 or      e
                 jp      z,fm_bad
+                ld      a,(iy + FV_KIND)
+                or      a
+                ret     z
                 ld      a,FQ_PERIOD
-                jr      fm_put_long
+                jp      fm_put_long
 
 ; X string variable ;
 fc_string:
@@ -1869,9 +1971,9 @@ fc_drum_len:
                 ld      a,d
                 or      e
                 jr      nz,fc_drum_num
-                ld      e,(iy + FV_L)
+                ld      e,16
 fc_drum_num:
-                ld      bc,$0140
+                ld      bc,$0100 + FM_SHORTEST
                 call    fm_range
                 call    fm_long
                 call    fm_dots
@@ -1941,8 +2043,19 @@ fc_open_len:
                 ld      e,(iy + FV_L)
                 ld      d,0
 fc_open_num:
-                ld      bc,$0140
+                ld      bc,$0100 + FM_SHORTEST
                 call    fm_range
+                pop     bc              ; B = the notes
+                push    bc
+                ld      c,a             ; together they may not be shorter than the
+                xor     a               ; shortest note
+fc_open_sum:
+                add     a,c
+                jp      c,fm_bad
+                djnz    fc_open_sum
+                cp      FM_SHORTEST + 1
+                jp      nc,fm_bad
+                ld      a,c
                 call    fm_long
                 call    fm_dots
                 pop     bc
@@ -1982,7 +2095,7 @@ fc_number:
                 jp      fm_put_long
 fc_note_have:
                 push    af
-                call    fm_default_dots
+                call    fm_duration_of  ; `=name;`, behind a variable also digits
                 jr      fc_note_put
 fc_note:
                 ld      a,c
@@ -2077,7 +2190,7 @@ fm_duration_num:
                 ld      a,d
                 or      e
                 jr      z,fm_default_dots
-                ld      bc,$0140
+                ld      bc,$0100 + FM_SHORTEST
                 call    fm_range
                 call    fm_long
                 jr      fm_dots

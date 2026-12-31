@@ -1,7 +1,7 @@
 ; Copyright (c) 2026 Joost Yervante Damad
 ; SPDX-License-Identifier: BSD-2-Clause
 ; Part of zerobas-disk, included by disk.asm (build with `pasmo -I disk`).
-; Page-3 RAM templates and bodies: the console entries (conout_body, dirio_in_body,
+; Page-3 RAM templates and bodies: the console entries (conout_body, DIRIO's input,
 ; const_body, conin_line_body); the int_h_hiram template (the live $0038 handler) with
 ; the br_* bridge templates that share its RAM block; dos_go; install_dos_env;
 ; relocated FCB and file-size helpers.
@@ -9,94 +9,27 @@
 ; or a black-box oracle probe; nothing is derived from disassembly. See zerobas's disk/PROVENANCE.md.
 
 ; --- shared page-0 main-ROM inter-slot helpers (CONOUT M8 + int_h A-2) ----------
-; br_mainin_tmpl (below) saves the current $A8 to PG_SV_A8 and pages the main BIOS ROM into
-; page 0. The main-ROM slot is read at runtime from EXPTBL[0] ($FCC1), the standard cell
+; br_mainin_tmpl (below) pages the main BIOS ROM into page 0; its callers keep the $A8 to go back to on the stack. The main-ROM slot is read at runtime from EXPTBL[0] ($FCC1), the standard cell
 ; holding the slot id (bit7=expanded, [3:2]=subslot, [1:0]=primary). Sets page 0's primary to
 ; that primary and, if the slot is expanded, programs its page-0 subslot too. Only the page-0
 ; (and, transiently, page-3) $A8 fields move: page 1 (this ROM) keeps running and page 2 (the
-; stack) survives, so call/ret is safe. Caller must be DI and pair it with pg0_mainrom_out.
+; stack) survives, so call/ret is safe. Caller must be DI.
 ; Clobbers A,B,C,D,E,H,L.
 ; CLEAN-ROOM: EXPTBL/$FCC1, SLTTBL/$FCC5, the $A8 primary register and the $FFFF
 ; secondary protocol are documented MSX BIOS ABI (MSX2 TH ch.2/2.4); no oracle bytes.
 ; On the CF-3300 EXPTBL[0]=$00 (unexpanded), so the primary path is exercised; the expanded
 ; sub-path is spec-derived and not reachable there.
 
-; pg0_mainrom_out is in disk/fat.asm.
-
 ; --- conout_body - the real $5454 CONOUT (M8/8.67; char-reg fix M10/§8.80) ------
 ; Emit the char (in E) via the main-ROM CHPUT ($00A2). Reached from the $5454 veneer
-; (jp conout_body). Pages the main ROM into page 0 (br_mainin_tmpl), calls CHPUT, restores
-; (pg0_mainrom_out). DI spans the window; EI on exit.
+; (jp conout_body). Pages the main ROM into page 0 (bios_in), calls CHPUT, restores
+; (dirioin_done). DI spans the window; EI on exit.
 ;   in:  E = char ; out: A = char, BC/DE/HL/IX/IY preserved
 ; The char is read from E, not A: the relocated MSX-DOS kernel's per-char output loads E and
 ; leaves A=0, while the early MSXDOS.SYS sign-on passes it in both. E is the register common
 ; to both callers (black-box: the $7922-entry call sequence spells the sign-on text in E).
 ; CLEAN-ROOM: E=char is the MSX-DOS BDOS CONOUT (func 2) ABI convention; no oracle bytes.
 ;
-; $5454 is the canonical BDOS $06 DIRIO entry (BDOS $02 CONOUT comes in at $53A7). Output through it is raw: the
-; console column ($F237) is left alone whatever C and $F306 hold, for the DOS's DIRIO calls and for direct callers
-; such as the early sign-on alike (evidence/C54_run.out). Output through conout_body gets the console checks, the
-; printer echo, TAB expansion and the column count.
-; The caller's AF is pushed first, before anything touches flags: callers rely on their entry
-; flags surviving the call (the kernel path tests them for line-wrap bookkeeping).
-; dirio54 -- the $5454 entry: E = $FF reads a key (or 0) without waiting, echo or a ^C check, for every
-; caller and whatever C holds, as on the references; any other E is written raw (conout_dirio_out).
-; BDOS $02 at $53A7 still prints $FF.
-; Evidence: evidence/DIRIO54_run.out.
-c54_in:
-                pop     af
-; --- dirio_in_body - the $5454/$06 DIRIO input direction (M22a) ------------------
-; Non-blocking read: CHSNS ($009C); if a key is queued, CHGET ($009F) it (no echo, per the
-; published DIRIO contract) and return A=char; else A=$00. B/C/D/E survive (§5.3); HL is
-; overwritten by the kernel's own exit mirror regardless (§5.2).
-; CLEAN-ROOM: published DIRIO contract (map.grauw.nl) + CHSNS ($009C, the same
-; documented MSX BIOS class as CHGET/CHPUT already used here); no oracle bytes.
-dirio_in_body:
-                call    const_body          ; a waiting key into an empty hold; A = 0, Z: none held
-                ret     z
-                                            ; the held key, the hold emptied
-; hold_get -- the console's held key (const_body, disk/runtime.asm): Z: A = the key, the hold emptied; NZ: none
-; held (A clobbered). Other registers kept.
-hold_get:
-                ld      a, (HOLD_F)
-                inc     a                   ; $FF -> 0
-                ret     nz
-                ld      (HOLD_F), a
-                ld      a, (HOLD_K)
-                ret
-; conout_tab ($09): emit spaces to the next 8-column stop (at least one). conout_emit_e does
-; col++ per space and returns A = the new column, so the loop re-tests A & 7. The stop is the
-; LOGICAL column ($F237), not the screen cursor (§5.3). Exits A=$00 as stock does (§8.1).
-; do{ emit ' '; col++ }while(col&7).
-conout_tab:
-                push    de                  ; preserve caller DE (loop clobbers E with $20)
-conout_tab_loop:
-                ld      e, $20              ; a space
-                call    conout_emit_e       ; CHPUT ' ' + col++ ; returns A = the new column
-                and     $07                 ; stop at an 8-column boundary
-                jr      nz, conout_tab_loop
-                pop     de                  ; restore caller DE
-                pop     af                  ; restore caller AF/flags (pushed at conout_body entry)
-                ld      a, 0                ; exit A := $00 (stock's post-TAB value, §8.1)
-                ret
-
-
-; --- const_body - the $543C CONST canonical entry (M22a) -------------------------
-; A = $FF with a key held or waiting, else 0, as the references: a waiting key is TAKEN out of the BIOS buffer
-; (CHGET) into the hold (HOLD_F / HOLD_K, the CF-3300's cells), which every input call serves first; with one
-; held already nothing more is taken. Z iff A = 0. B / C / D / E / HL kept. Console output calls it too
-; (co_ctl): any output takes a waiting key into an empty hold, as on the references.
-; Evidence: evidence/HOLDCELL_run.out, evidence/XBCON2_run2.out.
-; CLEAN-ROOM: published CONST contract (map.grauw.nl) + CHSNS / CHGET; the hold measured black-box; no oracle bytes.
-const_body:
-                ld      a, (HOLD_F)
-                or      a
-                ret     nz                  ; one held: $FF, nothing taken
-                call    bios_in
-                call    $009C               ; CHSNS: A=$00 empty / nonzero ready (BIOS ABI)
-                or      a
-                call    nz, const_take      ; take it: A = $FF (below)
-                jp      dirioin_done
 
 
 ; --- cpmver_body - the $41EF CPMVER canonical entry (M22a) -----------------------
@@ -110,180 +43,270 @@ const_body:
 ; pinned oracle (§5.1 r2). Range validation (A:=$FF on out-of-range input) is not
 ; implemented: stock's invalid path was never observed (§8.2). The body is in disk/kernel-date.asm.
 
-; --- conin_line_body - the $50E0 CONIN line routine (disk/docs/bdos/BUFIN.md) ---
-; BDOS $0A's line read, with the template keys, as the CF-3300 does it (evidence/AE_buftmpl.out, AE_buftmpl_watch.out):
-; the template is the buffer as it arrives ([DE+1] the count, [DE+2..] the characters; a count above the length [DE+0]
-; is none), left untouched while keys are typed; the line is built at ED_LINE ($F459, the CF-3300's own address) and
-; written into the buffer at Enter -- count, characters, CR. The state is in registers, as the CF-3300's:
-; B the line's length, C the maximum, D the insert flag, E the template characters left, HL the template pointer.
-;   RIGHT / ^\ one template character; DOWN / ^_ the rest; DEL skips one; INS / ^R toggles insert (an inserted key
-;   uses no template position; a typed key otherwise uses one); SELECT / ^X c copies up to the next c, CLS / ^L c skips
-;   up to it (the search starts after the current character); HOME / ^K echoes @ and a new line and makes the line
-;   the template; ESC / ^U start over; BS / LEFT erase one character and, insert off, back the template up one; UP
-;   nothing. The other control keys go to cinl_ctl (disk/kernel-dskfmt.asm): ^C, ^P / ^N, and the stored rest.
-; CLEAN-ROOM: the published BDOS $0A buffer layout and black-box readings (keys in; the buffers, the screen, and the
-; write addresses and registers of the copy into the buffer out). No stock routine read or decoded.
-;   in:  DE = buffer base ; out: buffer filled (func-$0A layout); BC/DE/HL preserved
-conin_line_body:
-                push    bc
-                push    hl
-                ld      (CONIN_BUF), de
-                ex      de, hl
-                ld      a, (hl)
-                ld      c, a                ; C = the maximum
-                inc     hl
-                cp      (hl)
-                jr      nc, ed_top          ; the count fits: the template
-                ld      (hl), 0             ; above the length: none
-ed_top:                                     ; (ESC / ^U / HOME start over here)
-                ld      hl, (CONIN_BUF)
-                inc     hl
-                ld      e, (hl)             ; E = the template's length
-                ld      a, e
-                ld      (ED_TLEN), a
-                inc     hl                  ; HL = its first character
-                ld      b, 0                ; an empty line
-                ld      d, b                ; insert off
-ed_key:
+; ed_one -- one key read and done. The keys' routines end in a RET; under them on the stack: ed_key, the buffer.
+ed_one:
                 call    innoe_hold          ; (keeps BC, DE, HL: bios_in)
-                cp      $0D
-                jp      z, ed_cr
-                cp      $08
-                jr      z, ed_bs
-                cp      $1D                 ; LEFT
-                jr      z, ed_bs
-                cp      $1C                 ; RIGHT
-                jr      z, ed_right
-                cp      $1F                 ; DOWN
-                jr      z, ed_down
-                cp      $7F                 ; DEL
-                jr      z, ed_del
-                cp      $12                 ; INS / ^R
-                jr      z, ed_ins
-                cp      $18                 ; SELECT / ^X
-                jr      z, ed_sel
-                cp      $0C                 ; CLS / ^L
-                jr      z, ed_cls
-                cp      $0B                 ; HOME / ^K
-                jr      z, ed_home
-                cp      $1E                 ; UP: nothing
-                jr      z, ed_key
-                cp      $20
-                jp      c, cinl_ctl         ; ^C ^P ^N ^U ESC; the rest come back to ed_typed
-ed_typed:
+ed_do:                                      ; the key A
+                push    hl
+                push    bc
+                ld      hl, ed_keys
+                ld      bc, ed_jumps - ed_keys
+                cpir
+                jr      z, ed_found
+                pop     bc
+                pop     hl
+                or      a                   ; one byte
+ed_typed:                                   ; Cy = 1: a graphic character
                 call    ed_put
-                jr      c, ed_key           ; full: dropped
-                inc     d
-                dec     d
-                jr      nz, ed_key          ; insert on: no template position used
+                ret     c                   ; full: dropped
+                bit     0, d
+                ret     nz                  ; insert on: no template position used
+; ed_del -- the template position past one character. Keeps BC, D.
 ed_del:
-                call    ed_skip1
-                jr      ed_key
-ed_down:
-                call    ed_copy1
-                jr      nc, ed_down
-ed_right:
-                call    ed_copy1
-                jr      ed_key
-ed_ins:
-                ld      a, d
-                xor     1
-                ld      d, a
-                jr      ed_key
-ed_bs:
-                call    ed_erase1
-                inc     d
-                dec     d
-                jr      nz, ed_key          ; insert on: the template stays
-                ld      a, (ED_TLEN)
-                cp      e
-                jr      z, ed_key           ; at the template's start
-                dec     hl
-                inc     e
-                jr      ed_key
-ed_sel:
-                call    ed_find             ; A = how many to copy
-es_lp:          dec     a
-                jp      m, ed_key
-                call    ed_copy1            ; (keeps A)
-                jr      es_lp
-ed_cls:
-                call    ed_find             ; A = how many to skip
-ec_lp:          dec     a
-                jp      m, ed_key
-                call    ed_skip1            ; (keeps A)
-                jr      ec_lp
-ed_home:
-                call    ed_msg
-                db      "@", 13, 10, 0
-                call    ed_save             ; the line is the new template
-                jp      ed_top
-; ed_copy1 -- one template character into the line. Cy = 1: none left, or the line is full. Keeps A.
-ed_copy1:
-                inc     e
-                dec     e
-                scf
-                ret     z
-                push    af
                 ld      a, (hl)
-                call    ed_put
-                jr      c, ec1_full         ; full: the template position stays
-                pop     af
-; ed_skip1 -- the template position on by one, if any is left. Keeps A; Cy = 0.
+                dec     a
+                call    z, ed_skip1         ; $01: its second byte too
+; ed_skip1 -- the template position on by one byte, if any is left. Keeps A; Cy = 0.
 ed_skip1:
                 inc     e
                 dec     e
                 ret     z
                 inc     hl
                 dec     e
-                or      a                   ; (ed_copy1's pushed flags had Cy set)
+                or      a
                 ret
-ec1_full:       pop     af
+ed_found:
+                ld      c, ed_jumps - ed_keys - 1 ; (B = 0)
+                add     hl, bc              ; the same place in ed_jumps
+                ld      c, (hl)
+                ld      hl, ed_del
+                add     hl, bc
+                pop     bc
+                ex      (sp), hl
+                ret                         ; to the key's routine, A = the key
+; ed_right -- one template character into the line. Cy = 1: none left, or no room (the template position stays).
+ed_right:
+                inc     e
+                dec     e
                 scf
+                ret     z
+                ld      a, (hl)
+                dec     a
+                sub     1                   ; Cy: it is $01
+                ld      a, (hl)
+                jr      nc, er_put
+                inc     hl
+                ld      a, (hl)
+                dec     hl
+er_put:
+                call    ed_put
+                jr      nc, ed_del
                 ret
+ed_down:
+                call    ed_right
+                jr      nc, ed_down
+                ret
+ed_ins_go:
+                jp      ed_ins              ; (disk/driver.asm)
+ed_graph:                                   ; $01
+                call    ed_second
+                jr      c, ed_typed
+                jr      ed_do               ; not a graphic character: the $01 dropped, the key as any other
+ed_bs:
+                call    ed_erase1
+                bit     0, d
+                ret     nz                  ; insert on: the template stays
+                pop     af                  ; (ed_key)
+eb_back:
+                ex      (sp), hl            ; the template's length, from the buffer
+                inc     hl
+                ld      a, (hl)
+                dec     hl
+                ex      (sp), hl
+                cp      e
+                jr      z, ed_key           ; at the template's start
+                dec     hl
+                inc     e
+                dec     hl
+                ld      a, (hl)
+                inc     hl
+                dec     a
+                jr      z, eb_back          ; behind a $01: that one too
+                jr      ed_key
+ed_sel:
+                call    ed_find             ; A = how many bytes to copy
+es_lp:
+                ret     z
+                push    af
+                ld      a, (hl)
+                or      a
+                call    ed_put
+                call    nc, ed_skip1
+                pop     af
+                dec     a
+                jr      es_lp
+ed_cls:
+                call    ed_find             ; A = how many to skip
+ec_lp:
+                ret     z
+                call    ed_skip1            ; (keeps A)
+                dec     a
+                jr      ec_lp
+ed_esc:
+                call    ed_erase1
+                jr      nc, ed_esc
+                pop     hl                  ; (ed_key)
+ed_again:
+                jp      ed_top
+ed_home:
+                call    ed_msg
+                db      "@", 13, 10, "$"
+                pop     hl                  ; (ed_key)
+                call    ed_save             ; the line is the new template
+                jr      ed_again
+; Ctrl-C. DISKVE's high byte tells MSX-DOS from BASIC, as bdos_dskio's (0 under BASIC). Under MSX-DOS its break handler
+; (brk_go, disk/pageenv.asm) echoes the `^C` itself through $535D and ends the program. Under Disk BASIC the program is
+; left to BASIC's prompt (`Ok`, no `^C` echo) through READYR, the main ROM's published warm start at $409B (cc_basic).
+; Evidence: evidence/f37dbufin_probe.py@75c35e018.
+cc_break:
+                ld      a, (DISKVE + 1)
+                or      a
+                ld      a, $03
+                jp      z, cc_basic
+                jp      brk_go
+ed_lf_go:
+                jp      ed_lf               ; (disk/kernel-chanrand.asm)
+ed_cr:
+                ld      e, a
+                call    conout_body         ; CR: the CF-3300 leaves the cursor at column 0 of the line
+                pop     hl                  ; (ed_key)
+                call    ed_save
+                ld      a, b                ; (ed_save keeps BC, HL = after the last character)
+                cp      c
+                ld      a, $0D              ; A = $0D, as both references answer BUFIN from $F37D
+                jr      z, ecr_full         ; the line fills the buffer: its CR is not stored
+                ld      (hl), a
+ecr_full:
+                pop     hl                  ; the buffer
+                pop     hl
+                pop     bc
+ed_drop:
+                ret
+; con_sw -- a key A that is Ctrl-P ($10) or Ctrl-N ($0E): the printer echo on (1) or off (0), the CF-3300's values; Z, A = 0.
+; Any other key: NZ, A kept.
+con_sw:
+                cp      $10
+                jr      z, csw_set
+                cp      $0E
+                ret     nz
+csw_set:
+                sub     $0E                 ; (no borrow: CF = 0)
+                rra
+                ld      (PRN_ECHO), a
+                xor     a
+                ret
+; fcb_mark_written -- what a WRITE does to the FCB at IX: +20..21 := the date (0821h on a CF-3300 as it
+; starts), +22..23 := the time (0 without a clock), and +24's 40h cleared. Trashes A, BC, DE, HL
+fcb_mark_written:
+                call    stamp_now
+                ld      (ix+20), e
+                ld      (ix+21), d
+                ld      (ix+22), l
+                ld      (ix+23), h
+fcb_wrote:
+                res     6, (ix+24)
+                ret
+; The keys that have a routine, and in the same order the routines. Any other key, control keys as Ctrl-E and Ctrl-S too,
+; is stored (cinl_echo shows ^E).
+ed_keys:
+                db      $0D                 ; Return
+                db      $08, $1D            ; BS, LEFT
+                db      $1C, $1F            ; RIGHT / ^\: one template character; DOWN / ^_: the rest
+                db      $7F                 ; DEL: skips one
+                db      $12                 ; INS / ^R: insert on / off (an inserted key uses no template position)
+                db      $18, $0C            ; SELECT / ^X c: copies up to the next c; CLS / ^L c: skips up to it
+                db      $0B                 ; HOME / ^K: `@`, a new line, the line is the template
+                db      $1B, $15, $1E       ; ESC, ^U, UP: start over
+                db      $01                 ; a graphic character's first byte
+                db      $03, $0A            ; ^C, ^J
+                db      $10, $0E            ; ^P / ^N: the printer echo
+                db      $06                 ; ^F: dropped
+ed_jumps:
+                db      ed_cr - ed_del
+                db      ed_bs - ed_del, ed_bs - ed_del
+                db      ed_right - ed_del, ed_down - ed_del
+                db      ed_del - ed_del
+                db      ed_ins_go - ed_del
+                db      ed_sel - ed_del, ed_cls - ed_del
+                db      ed_home - ed_del
+                db      ed_esc - ed_del, ed_esc - ed_del, ed_esc - ed_del
+                db      ed_graph - ed_del
+                db      cc_break - ed_del, ed_lf_go - ed_del
+                db      con_sw - ed_del, con_sw - ed_del
+                db      ed_drop - ed_del
+; dta_push -- the DTA's address pushed, then dta_fnd: the DTA := FND_FCB. Clobbers HL.
+dta_push:
+                ld      hl, (DOS_DTAPTR)
+                ex      (sp), hl
+                push    hl
+dta_fnd:
+                ld      hl, FND_FCB
+                jp      dta_set
 
 ; install_dos_env -- at every DOS entry (lay_page0_env), on every host: page 0 zeroed, the
 ; $0038 handler and the slot bridges to INT_H_HIRAM (one block). Built here and not at
 ; init: INT_H_HIRAM is BASIC's RAM until MSX-DOS starts.
 install_dos_env:
-                ld      hl, $0000           ; page 0 zeroed first
-                ld      bc, $003F
+                ld      bc, $003F           ; page 0 zeroed first
+                ld      h, b
+                ld      l, b
                 xor     a
                 call    fill
+; install_bridges -- the block alone, for its slot routines (set_ramad).
+install_bridges:
                 call    put_block
                 dw      int_h_hiram_end - int_h_hiram_tmpl, INT_H_HIRAM
 ; The interrupted stack can be anywhere, page 0 or 1 included (a program's own stack in its image): the
 ; bridge pages the main BIOS into page 0 and KEYINT's H.TIMI pages the disk ROM into page 1, either of which
 ; would unmap it. So the handler runs on its own stack and puts the caller's SP back before returning.
+; A program's timer hook may page its RAM into page 0 and let interrupts in: then the handler is entered again from its own
+; stack and goes on below what is there, as on the reference machines (evidence/intnest_ref.out). An interrupt takes 6 bytes of the
+; program's stack; the references take 18.
 int_h_hiram_tmpl:
-                ld      (INT_SP_SAVE), sp
-                ld      sp, INT_STK_TOP
                 push    af
+                push    hl
+                ld      hl, 0
+                add     hl, sp
+                ld      a, h
+                cp      high (INT_STK_TOP - 1)
+                jr      z, ih_nested
+                ld      sp, INT_STK_TOP
+ih_nested:      push    hl                  ; the caller's SP
                 push    bc
                 push    de
-                push    hl
                 di
+                in      a, ($A8)
+                push    af
                 call    BR_MAININ           ; the main BIOS into page 0 (clobbers A..L)
                 call    $0038               ; main-ROM KEYINT: ack + H.KEYI + H.TIMI + kb + JIFFY
                 di                          ; close KEYINT's internal EI before un-mapping
-                ld      a, (PG_SV_A8)       ; page 0: DOS's RAM again
-                out     ($A8), a
-                pop     hl
+                pop     af                  ; page 0: DOS's RAM again
+                call    BR_P0OUT
                 pop     de
                 pop     bc
+                pop     hl
+                ld      sp, hl
+                pop     hl
                 pop     af
-                ld      sp, (INT_SP_SAVE)
                 ei
                 ret
 ; br_mainin / br_p0in -- the page-0 switch, in RAM or from this ROM: the main BIOS (br_mainin) or the slot in C (br_p0in, ENASLT's
-; page-0 case) into page 0, the caller's $A8 kept in PG_SV_A8 (br_go and the interrupt bridge restore from it).
+; page-0 case) into page 0. The caller keeps the $A8 to go back to.
 ; Caller DI; clobbers A..L.
 br_mainin_tmpl:
                 ld      a, (EXPTBL)
                 ld      c, a
 br_p0in_tmpl:
-                in      a, ($A8)
-                ld      (PG_SV_A8), a       ; the caller's $A8
                 ld      d, $03              ; page 0's field
 ; br_pnin -- ENASLT from page-3 RAM: slot C into the page whose 2-bit field D names ($03 / $0C / $30). The
 ; primary goes into $A8. An expanded slot's subslot goes into its secondary register ($FFFF) and SLTTBL[P], which
@@ -325,30 +348,82 @@ bpn_x55:        and     $03
                 ret     z                   ; not expanded: done, A = $A8
                 xor     b
                 and     $C0
-                scf
-                jr      nz, bpn_out         ; P is not page 3's primary: its $FFFF is out of reach
-                ld      b, h                ; B = S in every field
-                ld      a, ($FFFF)
-                cpl                         ; reads inverted
-                ld      l, a
-                xor     b
-                and     d
-                xor     l
-; bpn_sub -- A into the secondary-slot register of page 3's primary slot (C's bits 1-0) and into its mirror SLTTBL[P]: a
-; BIOS that pages its sub ROM (C-BIOS MSX2: 3-0, page 0) restores the subslot from the mirror, so the mirror
-; follows every $FFFF write that outlives the routine. Evidence: evidence/AE_msx2host_boottrace.out.
-bpn_sub:
-                ld      ($FFFF), a          ; the page's subslot := S
-                ld      b, a
-                ld      a, c
-                and     $03
-                add     a, low SLTTBL       ; $FCC5 + P: no carry (Cy = 0)
-                ld      l, a
-                ld      h, high SLTTBL
-                ld      (hl), b             ; SLTTBL[P] follows
-bpn_out:        in      a, ($A8)
+                jr      z, bpn_sub          ; (behind the part that has to work from BASIC)
+                scf                         ; P is not page 3's primary: its $FFFF is out of reach
+                in      a, ($A8)
                 ret
-; br_back -- where a bridged main-BIOS entry returns (br_go's frame). The caller's $A8 rides on the stack, not in PG_SV_A8: a callee may page the BIOS
+; What has to work from BASIC as well lies first, below FCB #0 ($DE90): BASIC's start writes the file blocks over the rest. A program
+; that puts RAM into page 0 from BASIC can still use RDSLT, WRSLT, and CALSLT and RST $30 to a BIOS entry, as on six reference machines, and the
+; interrupt, as on three of them (evidence/page0basic_ref.out).
+; br_callf: RST 30h. Its inline operand gives IYH = the slot (IYL: don't care) and IX = the address, the return goes
+; past it, and br_cals makes the call, not the BIOS's CALLF: that one maps the BIOS into page 0 for the call, and a
+; boot code reading MSXDOS.SYS into its DTA at $0100 through the $F37D door (RST 30h, the CF-3300's) would then write
+; it into the BIOS. A page-0 / page-3 target still takes the BIOS's CALSLT (br_cals). $80 is slot 0 with
+; the BIOS paged in, whether slot 0 is expanded or not, as on the MSX2 machines and the VG-8020 with
+; an external drive; the CF-3300 alone calls the RAM there (evidence/bootcallf_gen.out).
+br_callf_tmpl:
+                ex      (sp), hl            ; HL -> slot, lo, hi
+                push    af
+                ld      a, (hl)
+                ld      iyh, a
+                inc     hl
+                ld      a, (hl)
+                ld      ixl, a
+                inc     hl
+                ld      a, (hl)
+                ld      ixh, a
+                inc     hl                  ; the caller's return: past the operand
+                pop     af
+                ex      (sp), hl
+                ; (falls into br_cals_tmpl)
+; br_cals: CALSLT for a page-1 / page-2 target with page 0 left as the caller's RAM, so a DOS
+; program's buffer below $4000 is not the BIOS while the callee writes it (GETDPB's DPB; the CF-3300
+; runs the callee this way). Page 3 cannot switch itself, so the slot work goes through BR_ENASLT
+; (maps the BIOS in for the switch only, restores page 0): save the caller's slot for page p, ENASLT
+; the target, call it, ENASLT the caller's back. The save word rides the stack, so a callee that
+; CALSLTs cannot clobber it. A page-0 or page-3 target uses the BIOS's CALSLT. Interrupts:
+; BR_ENASLT leaves them off, as the CF-3300's CALSLT returns. Copied with the block;
+; runs from page-3 RAM, so `jr` within and the BR_* / BC_* equates for every absolute reference to itself.
+;   in: IYH = the slot, IX = the address, AF / BC / DE / HL for the target
+; Evidence: evidence/getdpb_entry.out.
+br_cals_tmpl:
+                push    af
+                ld      a, ixh
+                add     a, $40
+br_p12_jp:      jp      m, BC_P12           ; page 1 or 2 (under BASIC a load of A: the BIOS's CALSLT for these too)
+                pop     af                  ; page 0 or 3: the BIOS's CALSLT
+                push    hl
+                ld      l, $1C              ; CALSLT, through the BIOS
+                jr      br_go_tmpl
+; The bridges' shared tail. br_go puts the BIOS into page 0 and calls the entry, with every register the caller's; br_back follows.
+; In: L = the entry, below $0100; stack [HL][return]. The call's own operand holds the entry (BR_TGT).
+br_wrslt_tmpl:
+                push    hl
+                ld      l, $14              ; WRSLT
+                jr      br_go_tmpl
+br_rdslt_tmpl:
+                push    hl
+                ld      l, $0C              ; RDSLT
+br_go_tmpl:
+                di
+                ld      h, 0
+                ld      (BR_TGT), hl
+                push    af
+                in      a, ($A8)
+                ld      h, a                ; H = the caller's $A8, under the frame
+                pop     af
+                ex      (sp), hl
+                push    af
+                push    bc
+                push    de
+                push    hl
+                call    BR_MAININ
+                pop     hl
+                pop     de
+                pop     bc
+                pop     af
+br_call_tmpl:   call    $0000               ; the BIOS entry
+; br_back -- where a bridged main-BIOS entry returns (br_go's frame). The caller's $A8 rides on the stack: a callee may page the BIOS
 ; in itself and reuse that cell. Only page 0 goes back (ENASLT's pages 1-2 stay as the BIOS
 ; set them); the interrupt state is the callee's, as the BIOS leaves it.
 ;   in: stack [saved $A8 in H][caller's return]
@@ -360,43 +435,65 @@ br_back_tmpl:
                 ld      a, i                ; a false 0 is possible, ask again
 brb_iff:        push    af
                 di
-                ld      a, h
-                and     $03
-                ld      l, a                ; L = page 0's primary before the call
                 in      a, ($A8)
+                xor     h
                 and     $FC
-                or      l
-                out     ($A8), a            ; page 0: DOS's RAM again
+                xor     h                   ; page 0's primary from before the call, the other pages as they are
                 ; ENASLT's A is the $A8 it set, and the BIOS set it with page 0 still the BIOS, so the
                 ; caller would get $FC where the CF-3300 returns the final value ($FF with every page
                 ; RAM; a disk's boot code reads it). The bridged entry is BR_TGT; RDSLT's and CALSLT's
                 ; A are left alone. RDSLT and WRSLT likewise: their D is the $A8 at entry (and WRSLT's A
                 ; too) -- the CF-3300 hands back the caller's, the bridge's BIOS call saw $FC.
                 ; Evidence: evidence/sdsboot_ena_zb3.out.
-                ld      l, a                ; L = the $A8 just written
+                ld      l, a                ; L = the $A8 now written
+                call    BR_P0OUT            ; page 0: DOS's RAM again
                 ld      a, (BR_TGT)
-                cp      $24                 ; ENASLT: A
-                jr      z, brb_a
-                cp      $1C                 ; CALSLT: neither
-                jr      z, brb_keep
-                ld      d, l                ; RDSLT: D
-                cp      $0C
-                jr      z, brb_keep         ; WRSLT: D and A
-brb_a:
-                ld      a, l
+                cp      $18
+                jr      nc, brb_a
+                ld      d, l                ; RDSLT ($0C) and WRSLT ($14): D
+brb_a:          bit     3, a
+                jr      nz, brb_keep        ; RDSLT and CALSLT ($1C): A stays
+                ld      a, l                ; WRSLT and ENASLT ($24): A
                 ld      hl, 3
                 add     hl, sp              ; [IFF af][callee af]: +3 = the callee's A
                 ld      (hl), a
 brb_keep:
                 pop     af
                 jp      po, BR_BACK_DI      ; interrupts were off: leave them off
-                pop     af
-                pop     hl
                 ei
-                ret
 br_back_di_tmpl:
                 pop     af
                 pop     hl
+                ret
+; br_p0out -- page 0 back as it was: A = the caller's $A8, whose page 0 is RAM (this code is entered through page 0's own vectors),
+; or the BIOS under BASIC (dirioin_done). In slot 0 the RAM shares its primary slot with the BIOS: the subslot too, then.
+; Caller DI; clobbers A, F.
+br_p0out_tmpl:
+                out     ($A8), a
+                and     $03
+                jr      z, bpo_sub
+                ret
+br_low_end:
+bpn_sub:
+                ld      b, h                ; B = S in every field
+                ld      a, ($FFFF)
+                cpl                         ; reads inverted
+                ld      l, a
+                xor     b
+                and     d
+                xor     l
+; A into the secondary-slot register of page 3's primary slot (C's bits 1-0) and into its mirror SLTTBL[P]: a
+; BIOS that pages its sub ROM (C-BIOS MSX2: 3-0, page 0) restores the subslot from the mirror, so the mirror
+; follows every $FFFF write that outlives the routine. Evidence: evidence/AE_msx2host_boottrace.out.
+                ld      ($FFFF), a          ; the page's subslot := S
+                ld      b, a
+                ld      a, c
+                and     $03
+                add     a, low SLTTBL       ; $FCC5 + P: no carry (Cy = 0)
+                ld      l, a
+                ld      h, high SLTTBL
+                ld      (hl), b             ; SLTTBL[P] follows
+                in      a, ($A8)
                 ret
 br_enaslt_tmpl:
                 push    bc
@@ -421,89 +518,27 @@ bre_bios:       ld      a, c
                 pop     bc
                 push    hl
                 ld      l, $24              ; the BIOS's ENASLT: a subslot this code cannot reach
-                jr      br_go_tmpl
+                jp      BR_GO
 bre_p0:         call    BR_P0IN
 bre_out:        pop     hl
                 pop     de
                 pop     bc
                 ret
-; The bridges' shared tail. br_go puts the BIOS into page 0, then [target][BR_BACK][caller's $A8][caller's return],
-; every register the caller's. In: L = the target, a BIOS entry below $0100; stack [HL][return]. BR_TGT and BR_HL are
-; read before the target runs.
-br_wrslt_tmpl:
-                push    hl
-                ld      l, $14              ; WRSLT
-                jr      br_go_tmpl
-br_rdslt_tmpl:
-                push    hl
-                ld      l, $0C              ; RDSLT
-br_go_tmpl:
-                di
-                ld      h, 0
-                ld      (BR_TGT), hl
-                pop     hl
-                push    af
+bpo_sub:
                 push    bc
                 push    de
                 push    hl
-                call    BR_MAININ
-                pop     hl
-                pop     de
-                pop     bc
-                pop     af
-                ld      (BR_HL), hl
-                ld      hl, (PG_SV_A8 - 1)  ; H = the caller's $A8
-                push    hl
-                ld      hl, BR_BACK
-                push    hl
-                ld      hl, (BR_TGT)
-                push    hl
-                ld      hl, (BR_HL)
-                ret                         ; -> the BIOS entry
-br_tgt_tmpl:    dw      0
-br_hl_tmpl:     dw      0
-bcs_old:
-                pop     af
-                push    hl
-                ld      l, $1C              ; CALSLT, through the BIOS
-                jr      br_go_tmpl
-; br_callf: RST 30h. Its inline operand gives IYH = the slot (IYL: don't care) and IX = the address, the return goes
-; past it, and br_cals makes the call, not the BIOS's CALLF: that one maps the BIOS into page 0 for the call, and a
-; boot code reading MSXDOS.SYS into its DTA at $0100 through the $F37D door (RST 30h, the CF-3300's) would then write
-; it into the BIOS. A page-0 / page-3 target still takes the BIOS's CALSLT (bcs_old). $80 is slot 0 with
-; the BIOS paged in, whether slot 0 is expanded or not, as on the MSX2 machines and the VG-8020 with
-; an external drive; the CF-3300 alone calls the RAM there (evidence/bootcallf_gen.out).
-br_callf_tmpl:
-                ex      (sp), hl            ; HL -> slot, lo, hi
-                push    af
-                ld      a, (hl)
-                ld      iyh, a
-                inc     hl
-                ld      a, (hl)
-                ld      ixl, a
-                inc     hl
-                ld      a, (hl)
-                ld      ixh, a
-                inc     hl                  ; the caller's return: past the operand
-                pop     af
-                ex      (sp), hl
-; br_cals_tmpl: CALSLT for a page-1 / page-2 target with page 0 left as the caller's RAM, so a DOS
-; program's buffer below $4000 is not the BIOS while the callee writes it (GETDPB's DPB; the CF-3300
-; runs the callee this way). Page 3 cannot switch itself, so the slot work goes through BR_ENASLT
-; (maps the BIOS in for the switch only, restores page 0): save the caller's slot for page p, ENASLT
-; the target, call it, ENASLT the caller's back. The save word rides the stack, so a callee that
-; CALSLTs cannot clobber it. A page-0 or page-3 target uses the BIOS's CALSLT. Interrupts:
-; BR_ENASLT leaves them off, as the CF-3300's CALSLT returns. Copied with the block;
-; runs from page-3 RAM, so `jr` within and the BR_* / BC_* equates for every absolute reference to itself.
-;   in: IYH = the slot, IX = the address, AF / BC / DE / HL for the target
-; Evidence: evidence/getdpb_entry.out.
-br_cals_tmpl:
-                push    af
+                ld      a, (WA_JMPTAB)      ; $C3 when MSX-DOS runs, or a boot sector's program; $C9 under BASIC
+                sub     $C3
+                ld      hl, (RAMAD0)
+                ld      c, l
+                or      l                   ; MSX-DOS runs and its RAM is in slot 0: bits 1-0 clear
+                and     $03
+                call    z, BR_P0IN
+                jr      bre_out
+bcs_p12:                                    ; CALSLT to page 1 or 2 (AF on the stack)
                 ld      a, ixh
                 and     $C0
-                jr      z, bcs_old          ; page 0: the BIOS's CALSLT
-                cp      $C0
-                jr      z, bcs_old          ; page 3: likewise
                 push    hl
                 push    de
                 push    bc
@@ -511,25 +546,7 @@ br_cals_tmpl:
                 rlca
                 rlca
                 ld      b, a                ; B = p (1 / 2)
-                in      a, ($A8)
-                call    BC_FIELD
-                ld      c, a                ; C = the caller's primary slot for page p
-                ld      hl, EXPTBL
-                add     a, l
-                ld      l, a
-                bit     7, (hl)
-                jr      z, bcs_have         ; not expanded: the primary is the slot
-                ld      a, l
-                add     a, SLTTBL - EXPTBL  ; SLTTBL[primary]
-                ld      l, a
-                ld      a, (hl)
-                call    BC_FIELD            ; its subslot for page p
-                rlca
-                rlca
-                or      c
-                or      $80
-                ld      c, a                ; C = $80 | sub << 2 | primary
-bcs_have:
+                call    BC_SLOT             ; C = the caller's slot for page p
                 ld      e, c                ; E = the caller's slot, D = the page
                 ld      (BC_TMP), de
                 ld      h, d
@@ -550,8 +567,30 @@ bcs_have:
                 call    BR_ENASLT           ; the caller's slot back into page p
                 pop     de
                 pop     bc
+bcs_tail:                                   ; (fdc_again, disk/driver.asm, uses these three in the ROM)
                 pop     af
                 pop     hl                  ; the target's answer, every register
+                ret
+; bc_slot -- C := the slot that is in page B (1-3), as F000SSPP. B, DE kept; A, HL clobbered.
+bc_slot_tmpl:
+                in      a, ($A8)
+                call    BC_FIELD
+                ld      c, a                ; C = the caller's primary slot for page p
+                ld      hl, EXPTBL
+                add     a, l
+                ld      l, a
+                bit     7, (hl)
+                ret     z                   ; not expanded: the primary is the slot
+                ld      a, l
+                add     a, SLTTBL - EXPTBL  ; SLTTBL[primary]
+                ld      l, a
+                ld      a, (hl)
+                call    BC_FIELD            ; its subslot for page p
+                rlca
+                rlca
+                or      c
+                or      $80
+                ld      c, a                ; C = $80 | sub << 2 | primary
                 ret
 bc_field_tmpl:                              ; A := (A >> 2B) AND 3 (B = p, kept)
                 push    bc
@@ -562,70 +601,135 @@ bcf_lp:
                 pop     bc
                 and     3
                 ret
+; ram_low -- pages 0 and 1 of RAMAD0-3 for set_ramad (disk/init.asm). In: A = 15, D and E = NO_RAM. Every slot is tried from 3-3
+; down to 0-0, so the lowest with RAM stays, and page 0 ends in the BIOS's own slot. A slot that is not expanded is tried four times,
+; last with SS = 0. Interrupts are on again at the end.
+ram_low_tmpl:
+                ld      b, a                ; %0000SSPP
+                and     3
+                ld      hl, EXPTBL
+                add     a, l                ; (EXPTBL + 3 does not carry)
+                ld      l, a
+                ld      a, (hl)
+                and     $80
+                or      b
+                ld      c, a                ; the slot
+                ld      hl, 0
+                call    RAM_TST
+                jr      nz, rlo_p1
+                ld      e, c
+rlo_p1:
+                ld      h, $40              ; page 1
+                call    RAM_TST
+                jr      nz, rlo_next
+                ld      d, c
+rlo_next:
+                ld      a, b
+                sub     4                   ; the subslot below
+                jr      nc, ram_low_tmpl
+                add     a, 15               ; the slot below, SS = 3
+                cp      12
+                jr      nc, ram_low_tmpl
+                ld      (RAMAD0), de
+                ld      a, (HOOK_SLOT)      ; this ROM back into page 1 (H = $40)
+                call    BR_ENASLT
+                ei                          ; INIT reads the disk next, with interrupts on
+                ret
+; ram_tst -- Z: slot C has RAM at HL. The byte is inverted, looked at and put back; the slot stays in the page. BC, DE, HL kept.
+ram_tst_tmpl:
+                push    bc
+                push    de
+                push    hl
+                ld      a, c
+                call    BR_ENASLT
+                pop     hl
+                ld      a, (hl)
+                cpl
+                ld      (hl), a
+                cp      (hl)
+                cpl
+                ld      (hl), a
+                pop     de
+                pop     bc
+                ret
 bc_jpix_tmpl:
                 jp      (ix)
-bc_tmp_tmpl:    dw      0
-int_h_hiram_end:
+int_h_hiram_end:                            ; BC_TMP lies behind the block's copy (disk/pageenv.asm)
                 ret
-                include "guest.asm"
-                IF (FDC_WIN_HI - $7FC0)
-FDC_WIN_PIN_IS_LITERAL: equ the_pin_below_is_FDC_WIN_HI_spelled_out_for_the_placer_and_the_wall_check
-                ENDIF
-bdd_retry:
-                pop     af
-                pop     bc
-                pop     de
-                pop     hl
-; bdos_dskio: dskio for the BDOS's own transfers (write_sector, dskio_calslt -> read_sector, RDABS / WRABS; never the
-; published $4010, whose raw codes PHYDIO and Disk BASIC expect). Same interface as dskio. On an error, when a
-; disk-error handler is installed (DISKVE ($F323) names a cell holding its address; init zeroes the high byte under
-; BASIC (install_basic_hooks), MSX-DOS's own leaves $D609) the handler is entered as on the CF-3300 (black box):
-; A = the drive, B = 1, C = DSKIO's code | 1 for a write. Its answer in C: 1 Retry (the same transfer again), 2 Abort (a
-; warm boot: the CF-3300 lands at COMMAND.COM's prompt), 0 Ignore: Cy = 0 with A = $FF (dskio's own success leaves
-; A = 0), so FMAKE carries on and RDABS / WRABS tell the two apart. With no handler: dskio's result, every register
-; as it left it (BASIC's route).
-; Evidence: evidence/AE_fbdrvtbl.out, evidence/AE_fberrp.out, evidence/XE2_ign_stock.out,
-;   evidence/XE3_stock.out, evidence/XE4_scr_stock.out.
-bdos_dskio:
+; g_init -- INIT behind another disk ROM: the RAM, our drives behind those already in DRVTBL and DPBLIST, and H.TIMI for
+; the motor. One drive counts as two letters unless $F33F is 0, which the first disk ROM leaves with CTRL held at power-on.
+; Evidence: evidence/fardrive_calls.out, evidence/dos2k_slave_which.out.
+;   in: the INIT's AF on the stack (A = our slot byte)
+g_init:
+                ld      hl, (HIMEM)
+                ld      de, -G_CELLS
+                add     hl, de
                 push    hl
+                ld      de, G_CELLS - G_SIZE
+                add     hl, de
+                call    lr_stk              ; HIMEM, the stack and MS-BASIC's layout below it
+                pop     de
+                pop     af                  ; our slot
+                push    af
+                call    sw_put
+                di
+                call    g_x
+                call    drv_find
+                ld      (MOTOR_CNT), hl     ; := 0 (drv_find leaves HL so), and DSKCHG_CNT: the first DSKCHG says unknown
+                ld      a, (DRV_NUM)
+                ld      hl, DSK_CURDRV
+                dec     a
+                or      (hl)
+                cp      1                   ; Cy: one drive, and it doesn't count as two
+                sbc     a, a
+                add     a, 2
+                pop     de                  ; D = our slot
                 push    de
-                push    bc
-                push    af
-                call    dskio_any
-                jr      nc, bdd_drop
-                push    af
-                ; A failed transfer (a disk taken out, write-protected, unreadable): the next mount loads in full, not the 2-second skip.
-                ; IMG_ST only: the geometry stays, since an Ignore lets the operation carry on with its geometry. A dirty image (bit 7)
-                ; stays dirty (a failed data or directory write leaves the FAT changes pending, as the CF-3300's $50A9 writes them),
-                ; and the full mount keeps it rather than read the disk's older FAT over it. A failed FAT write itself has cleared
-                ; bit 7 first (img_flush).
-                ld      hl, IMG_ST
-                res     0, (hl)
-                ld      a, (DISKVE + 1)     ; the key: a handler cell outside page 0
-                or      a
-                jp      nz, bdd_hand
-                pop     af
-bdd_drop:                                   ; drop the saved inputs; DE is dskio's scratch
+                ld      e, a
+                push    de
+                call    g_x
+                xor     a
+                call    ent_of              ; the first free entry: HL; C = the drives before
                 pop     de
-                pop     de
-                pop     de
-                pop     de
+                call    st_de               ; the drives, our slot
+                ld      b, 0
+                ld      hl, DPBLIST
+                add     hl, bc
+                add     hl, bc
+                ld      de, (HIMEM)
+                call    gin_dpb
+                call    gin_dpb
+                ld      hl, DEVICE
+                ld      a, (hl)
+                inc     (hl)
+                ld      e, a
+                add     a, a
+                add     a, e
+                add     a, low DRVINT
+                ld      e, a
+                ld      d, high DRVINT      ; DRVINT's entry DEVICE: what was in H.TIMI. A DOS 2 kernel moves the entries
+                call    timi_to             ; one down when the ROM scan is over: ms_timi goes by DRVTBL
+                ld      hl, H_TIMI
+                ld      de, ms_timi
+                pop     af                  ; our slot
+                call    hook_a
+                ei
                 ret
-; dp_err -- dskio_phy's F for a failure code A: 2 (past the disk) $41, 8 (a write past it) $11, 12 (a media byte
-; not taken) $89, as both references. A write past the disk also leaves B = the count as entered (H), as the
-; CF-3300 does after writing the sectors before the end (the VG-8020's NMS 1200 leaves the sectors not written).
-; The other codes were not measured: the carry alone. Out: E = F.
-dp_err:
-                ld      e, $41
-                cp      2
-                ret     z
-                ld      e, $11
-                cp      8
-                jp      z, dpe_8
-                ld      e, $89
-                cp      12
-                ret     z
-                ld      e, $01
+; init_dev -- INIT: our drives counted (drv_find), DRVTBL and DRVINT emptied behind our entry, and DEVICE = 1, as the
+; references: a later disk ROM adds its drives, puts the H.TIMI it finds at DRVINT + 3 * DEVICE and counts DEVICE up.
+; Each one takes bytes below HIMEM, 50 on the references (8 of its own and a DPB per drive) and 62 for this ROM as the
+; later one (guest.asm): $F119-$F194 has room for two.
+; Evidence: evidence/fardrive_calls.out. Out: HL = 0.
+init_dev:
+                call    drv_find
+                ld      hl, DRVTBL_S + 2
+                xor     a
+                ld      bc, 17
+                call    fill
+                inc     a
+                ld      (DEVICE), a
+hl_zero:
+                ld      hl, 0
                 ret
 ; dio_drv -- the DSKIO entry (dskio_phy): the drive, then dskio_ext with its registers.
 dio_drv:
@@ -675,25 +779,82 @@ dskio_ext:
                 call    dskio
                 pop     hl
                 pop     de
-                jp      db_more
+; dxe_go's second run of 128 (DE + 128, the entry C and direction), or the first run's failure (db_fail).
+                jp      c, db_fail
+                ld      a, 128
+                add     a, e
+                ld      e, a
+                adc     a, d
+                sub     e
+                ld      d, a                ; DE + 128
+                pop     bc
+                ld      b, 128
+db_go:
+                pop     af
+                jp      dskio               ; its B left is the whole count's
+                include "guest.asm"
+                IF (FDC_WIN_HI - $7FC0)
+FDC_WIN_PIN_IS_LITERAL: equ the_pin_below_is_FDC_WIN_HI_spelled_out_for_the_placer_and_the_wall_check
+                ENDIF
 FAR_PART        defl    6
                 include "far.asm"
+; row_is0 -- HL = file 0's row less the row at IX: Z for file 0. Clobbers A, DE, HL.
+row_is0:
+                call    dout_slot0
+                push    ix
+                pop     de
+                or      a
+                sbc     hl,de
+                ret
+; dbuf_drop -- forget the held sector unwritten (BASENT's text overwrites FAT_DBUF; the
+; unclosed file's last sector is lost there, as ruled). HL kept.
+dbuf_drop:
+                xor     a
+                ld      (DBUF_HELD), a
+                ret
+; The line ends with its CR, so "Invalid date" opens with the LF and stands right under it; the question opens
+; with CR LF, below the cleared screen's top row as below "Invalid date" (the VG-8020's rows).
+; Evidence: evidence/AE_bootdate_edit.out.
+bd_invalid:     db      10, "Invalid date"      ; runs on into the question
+bd_prompt:      db      13, 10, "Enter date (", 0
+; The three orders, 16 bytes apart (bd_ask), with a routine in each gap. The first is 年-月-日, as graphic characters.
+bd_orders:      db      1, $48, "-", 1, $41, "-", 1, $47, "):", 0
+; derr -- A = the pending disk error's code (DISKOP_ERR), Z: none.
+derr:
+                ld      a, (DISKOP_ERR)
+                or      a
+                ret
+                db      "M-D-Y):", 0
+; bd_sep -- step past the character at DE. Out: CF = 0: `-`, `/` or `.`, A = 0..2 for the three; else CF = 1.
+bd_sep:
+                ld      a, (de)
+                inc     de
+                sub     '-'                 ; `-`, `.` and `/` are consecutive codes
+                cp      3
+                ccf
+                ret
+                db      "D-M-Y):", 0
+                IF (bd_orders / 256 - (bd_orders + 32) / 256)
+BD_ORDERS_CROSS_A_PAGE: equ bd_ask_steps_through_them_in_L_alone
+                ENDIF
                 IF ($ > FDC_WIN_LO)
 CODE_RUNS_INTO_THE_FDC_WINDOW: equ code_below_the_window_must_end_at_FDC_WIN_LO
                 ENDIF
                 ds      $7FC0 - $, $00      ; FDC_WIN_HI: skip OVER the dead FDC window
-; fw_done -- fren_wild's end (disk/kernel.asm): [idx][cnt] and the frame dropped; A =
+; fw_done -- fren_wild's end (disk/kernel.asm), [idx][cnt] dropped: A =
 ; $FF when nothing was renamed, else 0.
 fw_done:                                    ; Z = nothing renamed (fw_end's `or`)
-                ld      hl, 12
-                add     hl, sp              ; (keeps Z)
-                ld      sp, hl              ; the frame dropped
                 jp      z, fren_miss        ; nothing matched: $FF
 fw_hl0:                                     ; (fdel_body's and wrrnd_zero's exit too)
                 call     clr_f306   ; dispatcher-flag rule
                 ld      h, a
                 ld      l, a                ; HL = 0, as the CF-3300 leaves it (BDOSX3 rec 14)
                 ret
+; dph_sel -- dsk_phyd's drive C: Bad drive name when there is none such, else selected (B: asks for its disk).
+dph_sel:
+                ld      e, c
+                call    hkd_drvb
+                jp      dsel_bdos           ; DSKIO moves the sector, past fat_mount
                 ds      $7FD1 - $, $00
 ; conout_body's stub + conout_tab (below the window) reach conout_emit_e by absolute call.
 ; The `ds` above pins it at $7FD1, above the window top $7FBF, so its own instruction fetches
@@ -712,29 +873,29 @@ CONOUT_EMIT_IN_HOLE: equ conout_emit_e_would_start_in_or_below_the_FDC_register_
 ;   in: E=char ; out: A = the UPDATED $F237 column (NOT the char -- the TAB loop tests
 ;   A & 7; conout_body's normal path reloads the char via `ld a,e`); BC/DE/HL/IX/IY preserved.
 conout_emit_e:
-                ld      a, e                ; char arrives in E ($5454 CONOUT contract)
-                ld      (CONOUT_CHAR), a    ; stash the char (A is needed for slot work)
-                call    bios_in             ; no interrupt while the BIOS is half-mapped
-                ld      a, (CONOUT_CHAR)
+                call    bios_in             ; no interrupt while the BIOS is half-mapped (E kept)
+                ld      a, e                ; the character arrives in E ($5454 CONOUT contract)
                 call    $00A2               ; CHPUT - emit A; preserves all registers
                 jp      ce_col              ; the column rule (ce_col) and this routine's exit: A := the
                                             ; updated column. A JP, not a call: no deeper on the stack than
                                             ; before -- a `call` here (2 B more) broke calculus.dsk's boot loader
-
-; --- pad to a full 16 KB page ($4000-$7FFF) --------------------------------
-; innoe_hold -- innoe_body's ($07 / $08, and CONIN's and BUFIN's read): the held key, else wait for one.
-innoe_hold:
-                call    hold_get
-                ret     z
-                call    bios_in
-                jp      dirio_chget
+; fcb_ixn / fcb_drv -- fcb_ix (disk/kernel-errtext.asm) for the calls that take a name: a drive that does not exist gives A = $FF.
+fcb_ixn:
+                push    de
+                pop     ix
+fcb_drv:
+                call    drv_ff
+                jp      fcb_go
 ; const_take -- const_body's: the waiting key out of the BIOS buffer (CHGET) into the hold; A = $FF.
 const_take:
                 call    $009F
                 ld      (HOLD_K), a
                 ld      a, $FF
-                ld      (HOLD_F), a
+cch_gone:
+                ld      (HOLD_F), a         ; A = 0 ($FF from const_take)
                 ret
+
+; --- pad to a full 16 KB page ($4000-$7FFF) --------------------------------
 
 
 
@@ -745,12 +906,16 @@ const_take:
 ; rrnd_position is SEQREAD's positioner (srd_pos) entered with the random record instead of EX * 128 + CR:
 ; from the FCB's own size, chain start and running cluster, no directory or FAT re-read. Cy = 1: the record
 ; starts at or past the end of the file (or the disk is unreadable). Cy = 0: SECTOR_BUF holds the record's
-; sector, RDBLK_BUFPOS its place in it, BDOS_BYTESLEFT what the file has from it on. RDRND then delivers it as
+; sector, RDBLK_BUFPOS its place in it. RDRND then delivers it as
 ; SEQREAD does (bsr_have); WRRND writes over it and holds the sector, or, past the end, grows the file
 ; through WRBLK (wrrnd_ext).
 ;
 ; Exit: A = 0, HL = 0 on success. Both set CR := r0 MOD 128 and EX := RR >> 7, as the references do.
 rrnd_position:
-                call    get_rr              ; HL = the record (r0 / r1)
+                call    rr_rec              ; HL = the record (r0 / r1)
+                ld      a, (ix+35)          ; a third byte: 8 MB or more, past the end of any file
+                or      a
+                scf
+                ret     nz
                 jp      srd_hl
                 ds      $8000 - $, $00
