@@ -100,41 +100,32 @@ dfv_next:
                 jr      dfv_close
 ; $54F7: where MS-BASIC turns the program's line addresses into numbers for a tokenised save; a disk ROM's SAVE calls it.
 ; Ours has done that before H.BINS.
-; HL = a descriptor: if its bytes lie between DE and BC it is the best so far. HL ends behind it.
-sgc_see:
-                ld      a,(hl)
-                inc     hl
-                or      a
-                ld      a,(hl)
-                inc     hl
-                jr      z,sgcs_next          ; an empty one has no bytes
-                push    hl
-                ld      h,(hl)
-                ld      l,a
-                rst     $20
-                jr      c,sgcs_no
-                push    hl
-                or      a
-                sbc     hl,bc
-                pop     hl
-                jr      nc,sgcs_no
-                ex      de,hl
-                pop     ix
-                push    ix
-sgcs_no:
-                pop     hl
-sgcs_next:
-                inc     hl
-                ret
+; fch_use -- file E in use: PTRFIL := HL = its block; A = its mode. Not open: ERR 59.
+fch_use:
+                ld      a,e
+                call    ms_blkptr
+                jp      z,err_notopen_raise
+                jp      H_SETF              ; A = the mode, HL = the block
 
-; out_of_memory: every Out of memory a statement or an expression runs into, as on the
-; VG-8020: the stack of FOR, GOSUB and trap records is emptied, so a trapped one leaves the
-; handler room to work in, and a RETURN there is `RETURN without GOSUB`. A typed ERROR 7 and
-; Out of string space empty nothing. Evidence: probes/basic/basic_probe_memedge.py.
-out_of_memory:
-                call    ctl_reset
-                ld      a,ERRNO_OOM
-                jp      raise_error
+; --- ex_restore: RESTORE [<line>] --------------------------------------------
+; Set the DATA position to the program start, or to a given line. The optional
+; line arrives as the $0E line-number reference (branch_lineno tokenises it).
+ex_restore:
+                jr      z,ers_bare
+                cp      LINENO_TOKEN        ; not $0D: the VG-8020 raises 8 for a RESTORE pointer
+                ld      bc,0                ; anything else (`RESTORE X`) is line 0, as on the references
+                call    z,lref_bc           ; BC = the line
+                push    hl                  ; keep the exec cursor
+                call    goto_find
+                jr      restore_done
+ers_bare:
+                push    hl
+                ld      hl,(TXTTAB)          ; HL = the program start
+restore_done:
+                dec     hl                  ; the zero in front of the line: READ searches from there
+                ld      (DATPTR),hl
+                pop     hl
+                ret
 
                 ds      $54F7 - $, $00
                 ret
@@ -236,55 +227,79 @@ fn_formal:
                 jr      fn_arg_done
 
 ; $5597, MS-BASIC's GETYPR: the type in VALTYP as flags (a disk ROM's FIELD, LSET, RSET and MKI$ family)
-; exec_stmt's: a STOP or CTRL-STOP was pressed
-es_bl:
-                call    skipsp_test         ; CONT goes on at the separator, past the blanks before it
-                call    iscntc
-                jp      es_next             ; no trap test at this boundary
+; --- brom_find: the slot of a cartridge with a BASIC program at $8000 ---------
+; The boot scan (C-BIOS's search_roms) marks it in SLTATR, the published table: a byte for each
+; page of each slot, bit 7 = a TEXT word. MS-BASIC's table is the same (measured:
+; probes/basic/basic_probe_basicrom.py). The table stays valid, so BASIC can start a second time: a disk ROM
+; does that when a program restarts it.
+; out: Z = none; NZ, A = the slot id. Clobbers BC, DE, HL.
+brom_find:
+                ld      hl,SLTATR + 2       ; page 2 of slot 0
+brf_lp:
+                bit     7,(hl)
+                jp      nz,slt_slot
+                ld      de,4
+                add     hl,de
+                ld      a,l
+                cp      low (SLTATR + 66)
+                jr      nz,brf_lp
+                ret                         ; Z
 
-hook_jp:        jp      (hl)
-; arl_getbyte -- the next byte of the file in use, whose block it is, on
-; tape or on disk (or a cartridge's), as MS-BASIC finds it. A = the byte, CF clear; CF set = the end. Keeps nothing.
-arl_getbyte:
-                ld      hl,(PTRFIL)
-arl_file:                                   ; HL = the block
-; The next byte of the file whose block is at HL: A, CF clear; at the end A = $1A, CF set. A disk's: H.INDS in
-; BASIC's frame, HL = the block; BASIC's HL, DE and BC pushed, which the handler takes off when it returns past our call.
-                ld      a,8
-                call    blk_ext
-                jp      c,ext_call
-                bit     2,(hl)              ; a RANDOM file: 61, and only now, behind every check of the statement's text
-                jp      nz,gp_bfm           ; Evidence: probes/basic/answers/readmode.bas
-                call    din_inds
-                ei                          ; a hook is a CALLF
+; lg_apply: HL = lhs, DE = rhs, BC = apply leaf -> DE = result.
+; The byte loop is shared; each leaf is the 2-3 byte ALU core that actually
+; distinguishes the six operators. `ld e,d` slides the rhs high byte into E so
+; every leaf can name its operand as `e` in both passes.
+lg_apply:
+                ld      a,l
+                call    lg_go
+                ld      l,a
+                ld      a,h
+                ld      e,d
+                call    lg_go
+                ld      h,a
+                ex      de,hl               ; DE = result
                 ret
 
-; prg_next: a comma, then as prg_num.
-prg_next:
-                cp      ','
-                ret     nz
-                rst     $10
-; prg_num: A = the character at HL. A line number, or `.` for the last line listed, stored or refused: CF set, DE = it, HL and A
-; behind it. Else CF clear and nothing changed.
-prg_num:
-                cp      '.'
-                jr      nz,prn_token
-                ld      de,(DOT)
-                jr      prn_yes
-prn_token:
-                cp      LINENO_TOKEN
-                jr      z,prn_num
-                or      a
+; blk_ext -- HL = a block: CF = 1 when ext_call has to do with its file: a cartridge's, or one on GRP:, CRT:, LPT: or CAS:. All
+; registers are kept.
+blk_ext:
+                push    bc
+                ld      b,a
+                call    blk_dev
+                jr      c,bex_yes
+                cp      16 + 4              ; page 0 of slot 0-1: the first behind the drives'
+                ccf
+bex_yes:
+                ld      a,b
+                pop     bc
                 ret
-prn_num:
-                inc     hl
-                ld      e,(hl)
-                inc     hl
-                ld      d,(hl)
-prn_yes:
-                rst     $10
-                scf
+
+; mid_own: a READ string is in the DATA text, below the variables. MID$ does not write there, as on the VG-8020: a second READ
+; gives the old text, and LIST shows it. So such a string gets a copy in the string space first (no room: Out of string space).
+; DE = the string. Keeps HL.
+mid_own:
+                push    hl
+                push    de
+                ex      de,hl
+                call    desc_in_text
+                pop     de
+                ld      h,d
+                ld      l,e
+                call    z,str_store
+                pop     hl
                 ret
+; ===========================================================================
+; String functions: HEX$/OCT$/SPACE$ (Group A, $FF-
+; prefixed), STRING$ ($E3, Group B) and INSTR ($E5, Group C), per
+; docs/spec-basic-string-functions.md. Group A mirrors CHR$/STR$ above; Group B/C
+; are single-byte reserved-word tokens. All are reached through ev_optab.
+;
+; Clean-room: original code. Verb semantics (unsigned-16 HEX$/OCT$ text, STRING$
+; numeric-code-vs-string-first-byte dual form, INSTR 1-based search) are from the
+; public MSX-BASIC language reference, checked black-box on the Philips VG-8020.
+; The STRMAX clamp / negative-length error are zerobas's own design. No
+; disassembly.
+; ===========================================================================
 
                 ds      $5597 - $, $00
                 rst     $28

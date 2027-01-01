@@ -531,24 +531,3 @@ ha_4:   ld hl,(h_len)
         ld (h_pos),hl
         ret
 
-; A line for a read from CON: with CR and LF, both also on the screen; linepos and lineleft are set.
-getline:
-        ld a,LINEMAX
-        ld (le_max),a
-        call editline
-        ld a,10
-        call putc
-        ld a,(le_len)
-        ld l,a
-        ld h,linebuf / 256
-        ld (hl),13
-        inc hl
-        ld (hl),10
-        ld h,0
-        ld l,a
-        inc hl
-        inc hl
-        ld (lineleft),hl
-        ld hl,linebuf
-        ld (linepos),hl
-        ret

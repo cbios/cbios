@@ -13,9 +13,9 @@ rdrec   equ drvtab + (RAMDRV - 1) * 32
 f_ramd:                         ; B = 0: it goes; FFh: ask; else make one of B segments. Out: B = its segments
         ld a,b
         or a
-        jr z,rm_del
+        jp z,rm_del
         inc a
-        jr z,rm_ask
+        jp z,rm_ask
         ld a,(DRIVES)           ; with eight drives H: is one of them: 2.20 answers that there is a RAM disk already
         and 8                   ; (evidence/dos2k_eight_220.out)
         ld hl,rd_n
@@ -45,7 +45,43 @@ rm_got: ld a,(rd_n)
         ld a,E_NORAM
         ld b,0
         ret z
-        call rdmake
+        call clrboot            ; the empty disk on rd_n segments
+        ld iy,rdrec
+        ld (iy+D_NUM),RAMDRV
+        ld (iy+D_MEDIA),0FFh
+        ld a,(rd_n)
+        ld b,a
+        ld a,2                  ; the ROM works out the layout (ramlay.asm)
+        call romcall
+        ld iy,rdrec
+        ld hl,BOUNCE + 16
+        ld de,bootbuf + 0Bh
+        ld bc,32
+        ldir
+        call fm_wr0
+        ld (iy+D_CALL),0
+        call mt_new             ; its record; then the FATs and the directory
+        call clrboot
+        ld l,(iy+D_DATA)
+        ld h,b
+rmk_3:  dec hl
+        ld a,h
+        or l
+        jr z,rm_ask
+        push hl
+        ld a,l
+        dec a
+        jr z,rmk_4              ; a FAT's first sector? It gets FFh three times
+        sub (iy+D_SPF)
+rmk_4:  sub 1
+        sbc a,a
+        ld (bootbuf),a
+        ld (bootbuf + 1),a
+        ld (bootbuf + 2),a
+        ld a,1
+        call fm_io
+        pop hl
+        jr rmk_3
 rm_ask: ld a,(rd_n)
         ld b,a
         xor a
@@ -86,54 +122,7 @@ nextmap:                        ; IX = the next mapper's entry, H = its page of 
         ld l,0
         ret
 
-; The empty disk on rd_n segments.
-rdmake: call clrboot
-        ld iy,rdrec
-        ld (iy+D_NUM),RAMDRV
-        ld (iy+D_MEDIA),0FFh
-        ld a,(rd_n)
-        ld b,a
-        ld a,2                  ; the ROM works out the layout (ramlay.asm)
-        call romcall
-        ld iy,rdrec
-        ld hl,BOUNCE + 16
-        ld de,bootbuf + 0Bh
-        ld bc,32
-        ldir
-        ld hl,0
-        ld a,1
-        call fm_io
-        ld (iy+D_CALL),0
-        call mt_new             ; its record; then the FATs and the directory
-        call clrboot
-        ld l,(iy+D_DATA)
-        ld h,b
-rmk_3:  dec hl
-        ld a,h
-        or l
-        ret z
-        push hl
-        ld a,l
-        dec a
-        jr z,rmk_4              ; a FAT's first sector? It gets FFh three times
-        sub (iy+D_SPF)
-rmk_4:  sub 1
-        sbc a,a
-        ld (bootbuf),a
-        ld (bootbuf + 1),a
-        ld (bootbuf + 2),a
-        ld a,1
-        call fm_io
-        pop hl
-        jr rmk_3
 
-rdsecs: ld a,(rd_n)             ; HL = the sectors in the segments, 32 in each; A = the segments
-        ld l,a
-        ld h,0
-        ld b,5
-rmk_1:  add hl,hl
-        djnz rmk_1
-        ret
 
 clrboot:                        ; bootbuf and BC = 0
         ld hl,bootbuf
@@ -154,7 +143,12 @@ rdpart: push af
         jr z,rmp_0
         push hl
         push bc
-        call rdsecs
+        ld a,(rd_n)             ; HL = the sectors in the segments, 32 in each; A = the segments
+        ld l,a
+        ld h,0
+        ld b,5
+rmk_1:  add hl,hl
+        djnz rmk_1
         or a
         sbc hl,de
         jr c,rmp_no

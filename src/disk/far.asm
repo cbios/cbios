@@ -169,7 +169,7 @@ bv_wr:
                 pop     hl
                 push    hl
                 ld      de,(SAVEND)
-                call    bsv_blk             ; raises on a failed write
+                call    wr_blk              ; raises on a failed write
                 jp      bv_adv
     ENDIF
     IF FAR_PART = 2

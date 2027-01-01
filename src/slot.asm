@@ -172,33 +172,31 @@ calslt_slot:                            ; A = D = slot ID, H = page, IX = addres
                 push    hl
 calslt_prim:
 
-; Calculate primary slot select value:
+; Shift the primary slot and its mask to the page of the address:
                 ld      a,d             ; A = slot ID: E000SSPP
                 and     $03
-                ld      b,a             ; B = primary slot
-                ld      c,$FC           ; C = mask
-                ; Calculate page that contains call address.
+                ld      l,a             ; L = primary slot
+                ld      h,$03           ; H = mask
                 push    ix
-                pop     af              ; A = high byte call address
-                rlca
-                rlca
-                and     $03             ; A = page
-                ; Shift B and C page*2 positions to the left. B last: no 1 comes out of it, so the caller finds the
-                ; carry of AF' clear, as after the references' CALSLT (loaders subtract with it).
-                add     a,a
-                jr      z,calslt_sh2
+                pop     af              ; A = high byte of the address
+                jr      calslt_sh2
 calslt_sh1:
-                rlc     c
-                rlc     b
-                dec     a
-                jr      nz,calslt_sh1
+                add     hl,hl
+                add     hl,hl
 calslt_sh2:
+                sub     $40             ; one page less
+                jr      nc,calslt_sh1
 
-; Select primary slot of target and perform call:
+; Select primary slot of target and perform call. The caller finds the flags of
+; this AND in AF' when the slot is not expanded, as on the references: loaders
+; subtract with its clear carry.
+                ld      a,d
+                and     $03
                 in      a,(PSL_STAT)
                 push    af
-                and     c               ; C = mask (shifted)
-                or      b               ; B = primary slot (shifted)
+                or      h
+                xor     h
+                or      l
                 exx
                 jp      clprim
 

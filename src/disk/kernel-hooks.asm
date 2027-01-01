@@ -6,9 +6,10 @@
 ; or a black-box oracle probe; nothing is derived from disassembly. See zerobas's disk/PROVENANCE.md.
 
 ; dos_top -- HL = the end of the memory MSX-DOS may take: the reserved top, $DF93 (- N) or what a program left there. Where CTRL
-; held at power-on has it higher, from $E000 on, less what CTRL added (evidence/ctrltop_ref.out). Clobbers A.
+; held at power-on has it higher, from $E000 on, less what CTRL added (evidence/ctrltop_ref.out): the block of install_bridges, just
+; under it, may not lie on BASIC's stack, which CALL SYSTEM still uses. Clobbers A.
 dos_top:
-                ld      hl, (DRVTBL + 1)
+                ld      hl, (RESV_TOP)
                 ld      a, h
                 cp      $E0
                 ret     c
@@ -359,20 +360,6 @@ hk_kill:
                 call    fdel_body           ; every match: A = 0 deleted, $FF none, 2 an I/O error
                 inc     a                   ; -> 1 / 0 / 3
                 jr      hkn_fcb
-rsm_rd:
-                ld      (DIR_TAG), a
-                ld      a, (DSK_CURDRV)
-                ld      (DIR_TAG + 1), a    ; its drive
-                ld      hl, FAT_MBUF
-                call    read_sector
-                ret     nc
-; dtag_clr -- FAT_MBUF holds no disk sector any more (DIR_TAG := $FF). Keeps every register and flag.
-dtag_clr:
-                push    hl
-                ld      hl, DIR_TAG
-                ld      (hl), $FF
-                pop     hl
-                ret
 ; --- hk_name: NAME's body, run in the disk ROM (MSX2 TH hook; disk/docs/hooks/H.NAME.md) ---
 ;
 ;   in   TEMP2 = the statement cursor, just past the NAME token
@@ -417,18 +404,9 @@ hk_name:
                 jp      nz,hnd_raise
 hkn_same:
                 ex      de,hl               ; DE = the FCB
-                call    fren_wild           ; A 0 renamed; $FF Cy none, $FF NC the new name exists; 2 I/O
-                ld      b,a
-                sbc     a,a
-                ld      c,a                 ; C = $FF: Cy
-                inc     b
-                ld      a,b                 ; 1 renamed, 3 an I/O error, 0 $FF
-                jr      nz,hkn_fcb
-                ; A new name that already exists is 65 `File already exists` (CF-3300).
-                ; Evidence: evidence/t6enum_b8_zb.out.
-                inc     c
-                jr      nz,hkn_exists
-                                            ; A = 0: none renamed (a hidden file FREN skips): File not found
+                call    fren_wild           ; A 0 renamed; 2 an I/O error; $FF refused. The old file is there, so
+                inc     a                   ; that is 65 `File already exists`, also for a new name that no file can
+                jr      z,hkn_exists        ; have. Evidence: probes/basic/answers/kanjirefuse.out
 hkn_fcb:                                    ; A = FDEL's / FREN's answer + 1
                 cp      3
                 jr      nz,hkn_done

@@ -942,14 +942,14 @@ mapxyc:
 dspfnk:
                 ld      a,$FF
                 ld      (CNSDFG),a
-                ld      a,(SCRMOD)
-                cp      2
-                jr      nc,dspfnk_ei
         IF VDP = V9958
-                call    kanji_on
+                call    kanji_mode              ; it draws the line on a graphics screen too
                 ld      ix,$4019
                 jp      nz,kanji_call
         ENDIF
+                ld      a,(SCRMOD)
+                cp      2
+                jr      nc,dspfnk_ei
                 push    hl
                 ld      hl,CSRY
                 ld      a,(CRTCNT)
@@ -1038,9 +1038,20 @@ call_main:
                 ret
 
         IF VDP = V9958
-; NZ: CALL KANJI's text screen is on, and SCRMOD is 0 or 1. The kanji driver is in this ROM's slot, and says so in the
-; second of the slot's 8 bytes in SLTWRK. Changes only F.
+; NZ: CALL KANJI's text screen is on, and SCRMOD is 0 or 1. Changes only F.
 kanji_on:
+                push    hl
+                ld      l,a
+                ld      a,(SCRMOD)
+                cp      2
+                ld      a,l
+                pop     hl
+                jr      c,kanji_mode
+                cp      a               ; Z: a graphics screen
+                ret
+; NZ: the kanji mode is on, on any screen. The kanji driver is in this ROM's slot, and says so in the second of the slot's
+; 8 bytes in SLTWRK. Changes only F.
+kanji_mode:
                 push    hl
                 push    af
                 ld      a,(EXBRSA)
@@ -1060,11 +1071,7 @@ kanji_on:
                 add     a,(SLTWRK + 1) & $FF
                 ld      l,a
                 ld      h,SLTWRK / 256
-                ld      a,(SCRMOD)
-                cp      2
-                sbc     a,a
-                and     (hl)
-                ld      h,a
+                ld      h,(hl)
                 pop     af
                 ld      l,a
                 ld      a,h
@@ -2591,10 +2598,36 @@ setgrp:
 setmlt:
                 ld      a,3
 setmode_dppage:
+                push    af
+                call    wait_retrace
+                pop     af
                 ld      bc,(DPPAGE)     ; C = the page shown
-                di
                 call    setmode
                 ei
+                ret
+
+; Waits until the VDP has just finished the picture (bit 6 of S#2 goes to 1): all calls that set a mode or a page do,
+; and come back right after it. Evidence: evidence/modeframe_probe.py.
+; Output   : interrupts are off, with that moment's interrupt waiting, so the clock loses no tick
+; Registers: AF
+wait_retrace:
+                ld      a,2
+                call    vdpsta          ; with interrupts on between two looks
+                and     $40
+                jr      nz,wait_retrace
+                ld      a,2
+                di
+                out     (VDP_ADDR),a
+                ld      a,$80 + 15
+                out     (VDP_ADDR),a
+wait_retrace_lp:
+                in      a,(VDP_STAT)
+                and     $40
+                jr      z,wait_retrace_lp
+                xor     a
+                out     (VDP_ADDR),a
+                ld      a,$80 + 15
+                out     (VDP_ADDR),a
                 ret
 
 ;-------------------------------------
@@ -2625,6 +2658,17 @@ chgmod:
 chgmod_valid:
                 ld      (SCRMOD),a
                 ld      e,a
+        IF VDP = V9958
+                call    kanji_mode      ; its text screen has no sprites, and can be interlaced
+                jr      z,chgmod_registers
+                ld      hl,(RG8SAV)
+                res     1,l
+                ld      a,h
+                and     $F3
+                ld      h,a
+                ld      (RG8SAV),hl
+chgmod_registers:
+        ENDIF
                 ld      bc,(RG0SAV - 1) ; R#0 as in its copy before interrupts are
                 ld      c,0             ; let in: a line interrupt switched on
                 call    wrtvdp          ; past the copy would never end
@@ -2784,9 +2828,15 @@ chgmod_graphic:
 ; Out: A = 0, F = $40, B = the value of R#1, C = 1. A game that starts in
 ; SCREEN 2 with INIGRP uses that 0.
 chgmod_end:
-                call    enascr
-                di
+                call    wait_retrace
+                ld      a,(RG1SAV)
+                or      $40             ; the screen on; ENASCR would let the interrupt in
+                ld      (RG1SAV),a
                 ld      b,a
+                out     (VDP_ADDR),a
+                ld      a,$80 + 1
+                ld      c,1
+                out     (VDP_ADDR),a
                 xor     a
                 add     a,a
                 ret
@@ -2838,6 +2888,12 @@ clrspr:
                 ld      bc,256 * 8      ; where the two overlap
                 xor     a
                 call    bigfil
+                ld      bc,1700         ; 14 ms: the MSX2 machines take 32 ms in
+clrspr_pace:                            ; all. Psycho Pig U.X.B. counts on the
+                dec     bc              ; frame's interrupt before it is back.
+                ld      a,b
+                or      c
+                jr      nz,clrspr_pace
 clrspr_tables:                          ; the attributes, then the colours
                 ld      a,(FORCLR)
                 ld      e,a
@@ -3900,7 +3956,7 @@ bltmv_fill:
 
 ;-------------------------------------
 ; The calls that copy to and from a disk file. A file name is a quoted string,
-; "D:NAME.EXT", and a 0. An error goes to H.ERRO with BASIC's number in E: 13 no
+; "D:NAME.EXT", and a 0; on the turbo R with MSX-DOS 2 it can have directories. An error goes to H.ERRO with BASIC's number in E: 13 no
 ; quote, 53 not found, 55 the file ends too soon, 56 bad name, 62 bad drive,
 ; 66 disk full, 67 directory full. In BUF, after the block, are the FCB, the
 ; place of the buffer and a small buffer. BASIC's COPY takes BASIC's free memory
@@ -3929,7 +3985,15 @@ bltvd_buffer:                                   ; with the buffer of blt_small o
                 call    blt_open
                 call    blt_fill
                 ld      ix,blt_in
+        IF TURBO_R = YES
+                call    bltvm_from              ; a handle has to be closed after reading too
+                push    af
+                call    blt_close
+                pop     af
+                ret
+        ELSE
                 jp      bltvm_from
+        ENDIF
 
 ; bltvm_byte read C from HL - 1: was that past the buffer?
 blt_in:
@@ -4075,6 +4139,19 @@ blt_ram_io:
                 call    blt_io
                 xor     a
 blt_close:
+        IF TURBO_R = YES
+                ld      a,(BLT_FCB)
+                inc     a
+                jr      nz,blt_close_fcb
+                push    bc
+                ld      bc,(BLT_FCB)            ; B = the handle
+                ld      c,$45
+                call    blt_bdos
+                pop     bc
+                xor     a
+                ret
+blt_close_fcb:
+        ENDIF
                 ld      c,$10
 ; Calls the disk ROM's function C for the FCB
 ; Output   : A, HL - the function's
@@ -4082,8 +4159,13 @@ blt_close:
 blt_fcb:
                 ld      de,BLT_FCB
 blt_bdos:
-                push    ix
                 push    bc
+                call    blt_bdos_bc
+                pop     bc
+                ret
+; The same, and BC is the function's
+blt_bdos_bc:
+                push    ix
                 exx
                 push    hl
                 push    de
@@ -4096,7 +4178,6 @@ blt_bdos:
                 pop     de
                 pop     hl
                 exx
-                pop     bc
                 pop     ix
                 ret
 
@@ -4160,6 +4241,45 @@ blt_flush:
 ; Reads (C = $27) or writes (C = $26) HL bytes at DE
 ; Registers: AF, DE, HL
 blt_io:
+        IF TURBO_R = YES
+                ld      a,(BLT_FCB)
+                inc     a
+                jr      nz,blt_io_fcb
+                push    bc
+                bit     0,c
+                ld      c,$48                   ; read from a handle
+                jr      nz,blt_io_handle
+                inc     c                       ; write
+blt_io_handle:
+                ld      a,(BLT_FCB + 1)
+                ld      b,a
+                push    hl
+                ld      hl,(BREAKVECT)          ; a disk error would end the program: here it has to come back
+                ld      (BLT_FCB + 5),hl
+                ld      hl,BLT_FCB + 4
+                ld      (hl),$C9                ; a RET, its address, and the place of that for the kernel
+                ld      (BLT_FCB + 2),hl
+                dec     hl
+                dec     hl
+                ld      (BREAKVECT),hl
+                pop     hl
+                call    blt_bdos_bc             ; B = the disk's error after an abort
+                push    hl
+                ld      hl,(BLT_FCB + 5)
+                ld      (BREAKVECT),hl
+                pop     hl
+                cp      $9D
+                jr      z,blt_io_abort
+                pop     bc
+                jr      blt_io_done
+blt_io_abort:
+                call    blt_close               ; keeps BC
+                ld      c,$62                   ; the program's end with the disk's error, for which BASIC has its own
+                call    blt_bdos
+                ld      e,69                    ; a routine of the program's own has come back
+                jr      blt_error
+blt_io_fcb:
+        ENDIF
                 push    hl
                 push    bc
                 ld      c,$1A                   ; set the transfer address
@@ -4167,8 +4287,16 @@ blt_io:
                 pop     bc
                 pop     hl
                 call    blt_fcb
+blt_io_done:
                 or      a
                 ret     z
+        IF TURBO_R = YES
+                push    hl
+                ld      a,(BLT_FCB)
+                inc     a
+                call    z,blt_close             ; no handle stays open behind an error
+                pop     hl
+        ENDIF
                 ld      e,66
                 bit     0,c
                 jr      z,blt_error
@@ -4179,113 +4307,6 @@ blt_io:
 blt_error:
                 ld      ix,BLT_ERROR
                 jp      call_main
-
-; Opens (C = $0F) or creates (C = $16) the file with the name at DE
-; Registers: AF, B, DE, HL
-blt_open:
-                ld      hl,BLT_FCB + 36
-                xor     a
-                ld      b,25
-blt_open_zeros:
-                ld      (hl),a
-                dec     hl
-                djnz    blt_open_zeros
-                ld      b,11
-blt_open_spaces:
-                ld      (hl),' '
-                dec     hl
-                djnz    blt_open_spaces
-                ld      (hl),a                  ; HL = the drive: 0 is the default
-blt_open_quote:
-                ld      a,(de)
-                inc     de
-                cp      ' '
-                jr      z,blt_open_quote
-                cp      '"'
-                ld      a,13
-                jr      nz,blt_open_error
-                inc     de
-                ld      a,(de)
-                dec     de
-                cp      ':'
-                jr      nz,blt_open_name
-                ld      a,(de)
-                inc     de
-                inc     de
-                and     $DF
-                sub     'A'
-                ld      b,a
-                ld      a,(NMBDRV)
-                dec     a
-                cp      b
-                ld      a,62
-                jr      c,blt_open_error
-                inc     b
-                ld      (hl),b
-blt_open_name:
-                inc     hl
-                ld      b,8
-                call    blt_open_part
-                bit     3,b
-                jr      nz,blt_open_bad         ; no name
-                cp      '.'
-                jr      nz,blt_open_ext         ; or the ninth character
-                inc     de
-blt_open_ext:
-                ld      hl,BLT_FCB + 9
-                ld      b,3
-                call    blt_open_part
-                cp      ':'
-                jr      z,blt_open_bad          ; a device's name
-                cp      '.'
-                jr      nz,blt_open_call
-                inc     b
-                djnz    blt_open_bad            ; a dot after 0-2 characters
-blt_open_call:
-                or      $FF                     ; stays without a disk ROM
-                call    blt_fcb
-                ld      hl,1                    ; records of one byte
-                ld      (BLT_FCB + 14),hl
-                inc     a
-                ret     nz
-                ld      a,53
-                bit     0,c
-                jr      nz,blt_open_error
-                ld      a,67
-blt_open_error:
-                ld      e,a
-                jr      blt_error
-blt_open_bad:
-                ld      a,56
-                jr      blt_open_error
-
-; Copies up to B characters of a name from DE to HL, as capitals
-; Output   : DE - the first one not copied, also in A; B - how many fewer
-; Registers: F, HL
-blt_open_part:
-                ld      a,(de)
-                or      a
-                ret     z
-                cp      '"'
-                ret     z
-                cp      '.'
-                ret     z
-                cp      ':'
-                ret     z
-                inc     b
-                dec     b
-                ret     z
-                cp      'a'
-                jr      c,blt_open_store
-                cp      'z' + 1
-                jr      nc,blt_open_store
-                sub     'a' - 'A'
-blt_open_store:
-                ld      (hl),a
-                inc     hl
-                inc     de
-                dec     b
-                jr      blt_open_part
 
 ;-------------------------------------
 ; $0131 VDPSTA
@@ -4786,6 +4807,214 @@ start_bank4:
                 ret
 
                 include "basic_sub.asm"
+
+;-------------------------------------
+; The other half of the calls that copy to and from a disk file
+; Opens (C = $0F) or creates (C = $16) the file with the name at DE. BASIC's
+; own routine reads the name: a string expression, so the quote has to be there.
+; Registers: AF, B, DE, HL
+blt_open:
+                push    bc
+                push    de
+                call    blt_name
+                pop     hl
+                pop     bc
+                cp      9
+                jr      nc,blt_open_bad         ; a device
+        IF TURBO_R = YES
+                ld      b,a
+                ld      a,(DOSVER)
+                cp      $20
+                jr      nc,blt_open_path
+                ld      a,b
+        ENDIF
+                ld      hl,BLT_FCB + 36
+                ld      b,25
+blt_open_zeros:
+                ld      (hl),0
+                dec     hl
+                djnz    blt_open_zeros
+                ld      de,FILNAM + 10
+                ld      b,11
+blt_open_letters:
+                push    af
+                push    hl
+                push    bc
+                ld      a,(de)
+                ld      hl,blt_open_no
+                ld      bc,blt_open_no_end - blt_open_no
+                cpir                            ; no file has these in its name
+                pop     bc
+                pop     hl
+                jr      z,blt_open_none
+                ld      (hl),a
+                pop     af
+                dec     de
+                dec     hl
+                djnz    blt_open_letters
+                ld      (hl),a
+                inc     hl
+                ld      a,(hl)
+                cp      ' '
+                jr      z,blt_open_none
+                or      $FF                     ; stays without a disk ROM
+                call    blt_fcb
+                ld      hl,1                    ; records of one byte
+                ld      (BLT_FCB + 14),hl
+                inc     a
+                ret     nz
+blt_open_none:
+                ld      e,53
+                bit     0,c
+                jr      nz,blt_open_error
+                ld      e,67
+blt_open_error:
+                jp      blt_error
+blt_open_bad:
+                ld      e,56
+                jr      blt_open_error
+blt_open_no:
+                db      '"+,./:;=[]'
+blt_open_no_end:
+
+        IF TURBO_R = YES
+; MSX-DOS 2: a path, by its calls with a handle. FILNAM is empty when the name
+; has a directory, or is . or .. or a drive alone: the string itself goes then.
+blt_open_path:
+                ld      de,BLT_BUF
+                ld      a,(FILNAM)
+                cp      ' '
+                jr      z,blt_path_quote
+                ld      a,b
+                or      a
+                jr      z,blt_path_name
+                add     a,'A' - 1
+                ld      (de),a
+                inc     de
+                ld      a,':'
+                ld      (de),a
+                inc     de
+blt_path_name:
+                ld      hl,FILNAM
+                ld      b,8
+                call    blt_path_part
+                ld      a,'.'
+                ld      (de),a
+                inc     de
+                ld      b,3
+                call    blt_path_part
+                jr      blt_path_end
+blt_path_quote:
+                ld      a,(hl)
+                inc     hl
+                cp      '"'
+                jr      nz,blt_path_quote
+blt_path_copy:
+                ld      a,(hl)
+                inc     hl
+                cp      '"'
+                jr      z,blt_path_end
+                ld      (de),a
+                inc     de
+                or      a
+                jr      nz,blt_path_copy
+                dec     de
+blt_path_end:
+                xor     a
+                ld      (de),a
+                ld      de,BLT_BUF
+                ld      b,a
+                push    bc
+                bit     0,c
+                ld      c,$44                   ; create
+                jr      z,blt_path_call
+                dec     c                       ; open, to read only
+                inc     a
+blt_path_call:
+                call    blt_bdos_bc
+                ld      hl,BLT_FCB
+                ld      (hl),$FF                ; no FCB but a handle
+                inc     hl
+                ld      (hl),b
+                pop     bc
+                or      a
+                ret     z
+                ld      d,a
+                ld      hl,blt_path_errors
+blt_path_which:
+                ld      a,(hl)
+                inc     hl
+                ld      e,(hl)
+                inc     hl
+                or      a                       ; a 0 ends the list
+                jr      z,blt_open_none
+                cp      d
+                jr      nz,blt_path_which
+                jr      blt_open_error
+
+; B characters from HL to DE, without the blanks
+blt_path_part:
+                ld      a,(hl)
+                inc     hl
+                cp      ' '
+                jr      z,blt_path_blank
+                ld      (de),a
+                inc     de
+blt_path_blank:
+                djnz    blt_path_part
+                ret
+
+; DOSVER: the version of MSX-DOS's kernel, 0 without MSX-DOS 2; there only with a disk ROM
+DOSVER:         equ     $F313
+; BREAKVECT: the address of a word with the address of the routine for a program's end
+BREAKVECT:      equ     $F325
+; MSX-DOS 2's error codes, and BASIC's error for each
+blt_path_errors:
+                db      $DB,62, $DA,56, $D9,53, $D8,56, $CE,56, $D6,74, $D5,67, $D4,66, $D3,65, $D1,72, $CC,5, $CA,54, 0,0
+        ENDIF
+
+; The name at DE to FILNAM, and A = the drive, 0 for the default one. Page 1
+; can hold the caller, a cartridge: BASIC takes its place for the while.
+blt_name:
+                in      a,(PSL_STAT)
+                rrca
+                rrca
+                and     3
+                ld      c,a
+                ld      b,0
+                ld      hl,EXPTBL
+                add     hl,bc
+                ld      a,(hl)
+                and     $80
+                or      c
+                jp      p,blt_name_slot
+                ld      c,a
+                inc     hl
+                inc     hl
+                inc     hl
+                inc     hl                      ; SLTTBL
+                ld      a,(hl)
+                and     $0C
+                or      c
+blt_name_slot:
+                push    af                      ; [the slot in page 1]
+                push    de
+                ld      a,(EXPTBL)
+                ld      h,$40
+                call    enaslt
+                ei
+                pop     hl
+                ld      ix,BAS_NAMFIL
+                call    bas_main
+                pop     bc
+                push    af
+                ld      a,b
+                ld      h,$40
+                call    enaslt
+                ei
+                pop     af
+                ret
+
 
         IF TURBO_R = YES
                 include "pcm.asm"

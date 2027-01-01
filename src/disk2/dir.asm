@@ -6,6 +6,7 @@
 ; d_dir, d_idx and d_clus are the place in a directory; e_sec and e_off tell where on the disk the entry found is.
 
 ANYFILE equ 16h                 ; every entry but a volume name
+ENT229  equ 05h                 ; the first character of an entry: this for a name that begins with 0E5h
 FREEENT equ 0E5h
 
 dirstart:
@@ -105,6 +106,12 @@ dirnext:
 ; Out: HL = the entry, e_sec and e_off. Carry: none; d_free is the first free place met, or FFFFh.
 findfirst:
         ld (s_attr),a
+        ld hl,pat               ; from here on as an entry has it
+        ld a,(hl)
+        cp FREEENT
+        jr nz,ff_1
+        ld (hl),ENT229
+ff_1:
         call dirstart
         ld hl,0FFFFh
         ld (d_free),hl
@@ -132,7 +139,21 @@ fi_1:   bit 3,c
         and c
         and ANYFILE
         jr nz,fi_next
-        call match
+        push hl                 ; do the 11 characters there match pat?
+        ld de,pat
+        ld bc,11 * 256
+ma_1:   ld a,(de)
+        call dbl
+        jr nz,ma_3
+        cp '?'
+        jr z,ma_2
+ma_3:   cp (hl)
+        jr nz,ma_no
+ma_2:   inc hl
+        inc de
+        djnz ma_1
+        xor a
+ma_no:  pop hl
         jr nz,fi_next
 fi_got: ld de,(d_sec)
         ld (e_sec),de
@@ -161,22 +182,33 @@ notefree:
         ld (d_fclus),hl
         ret
 
-; Z: the 11 characters at HL match pat. Keeps HL.
-match:  push hl
-        ld de,pat
-        ld bc,11 * 256
-ma_1:   ld a,(de)
-        call dbl
-        jr nz,ma_3
-        cp '?'
-        jr z,ma_2
-ma_3:   cp (hl)
-        jr nz,ma_no
-ma_2:   inc hl
+; The name of the entry at HL to DE, 11 characters: on to what follows both.
+entname:
+        ld a,(hl)
+        cp ENT229
+        jr nz,en_nm
+        ld a,FREEENT
+en_nm:  ld (de),a
+        inc hl
         inc de
-        djnz ma_1
-        xor a
-ma_no:  pop hl
+        ld bc,10
+        ldir
+        ret
+
+; Z: the 11 characters at DE are the name of the entry at HL; then HL = its attributes.
+samename:
+        ld a,(de)
+        cp FREEENT
+        jr nz,sn_1
+        ld a,ENT229
+sn_1:   ld b,11
+sn_2:   cp (hl)
+        ret nz
+        inc hl
+        inc de
+        ld a,(de)
+        djnz sn_2
+        cp a
         ret
 
 ; HL = the entry at e_sec and e_off.
@@ -184,6 +216,17 @@ entry:  ld de,(e_sec)
         call dirbuf
         ld a,(e_off)
         jp entat
+
+; A = R_DEV of a record for the file whose entry is at HL: DEV_FILE and 7 bits made of the name. HL = behind the name. Changes B.
+nametag:
+        ld b,11
+        xor a
+nt_1:   add a,(hl)
+        rlca
+        inc hl
+        djnz nt_1
+        or DEV_FILE
+        ret
 
 ; t_ent = that entry; A = its attributes.
 entcopy:
@@ -282,11 +325,7 @@ putfib: call entcopy
         ld a,(u_log)
 ; The same for t_ent, with the drive A.
 fibout: ld c,a
-        ld hl,BOUNCE
-        ld b,64
-pf_1:   ld (hl),0
-        inc hl
-        djnz pf_1
+        call zbounce
         ld hl,BOUNCE
         ld (hl),0FFh
         inc hl
@@ -299,8 +338,7 @@ pf_1:   ld (hl),0
         jr nz,pf_vol
         call namestr
         jr pf_2
-pf_vol: ld bc,11                ; a volume name is not a file name: as it is
-        ldir
+pf_vol: call entname            ; a volume name is not a file name: with its spaces
 pf_2:   pop bc
         ld a,c
         ld hl,t_ent + 22        ; time, date, cluster, size
@@ -371,7 +409,10 @@ ns_end: xor a
         ret
 ns_part:
         ld a,(hl)
-        call dbl
+        cp ENT229
+        jr nz,ns_2
+        ld a,FREEENT
+ns_2:   call dbl
         jr nz,ns_1
         cp ' '
         ret z
@@ -419,14 +460,8 @@ lp_3:   djnz lp_1
 
 ; Carry, NZ and A = the error: the file at e_sec is open. Else NC and Z. Keeps BC, HL, IX and IY.
 notopen:
-        call isopen
-        ld a,E_FOPEN
-        ret z
-        scf
-        ret
-
-; NZ: the file at e_sec is open, not counting record u_own. Keeps BC, HL, IX and IY.
-isopen: push ix
+        ; NZ: the file at e_sec is open, not counting record u_own. Keeps BC, HL, IX and IY.
+        push ix
         push hl
         push bc
         ld ix,records
@@ -454,7 +489,11 @@ io_yes1:
         pop bc
         pop hl
         pop ix
+        ld a,E_FOPEN
+        ret z
+        scf
         ret
+
 
 ; Z: record IX is of the file at e_sec on drive IY. Changes AF and DE.
 samefile:
@@ -542,9 +581,7 @@ cr_n1:  call place
 cr_make:
         ld hl,t_ent             ; the entry
         ld b,32
-cr_3:   ld (hl),0
-        inc hl
-        djnz cr_3
+        call zfill
         ld hl,pat
         ld de,t_ent
         ld bc,11
@@ -585,7 +622,11 @@ cr_dir: and 2
         call clussec
         ex de,hl
         call getbuf
-        call cr_dots
+        ; "." and the beginning of "..": the directory's own entry with another name
+        push hl
+        call cr_dt1
+        call cr_dt1
+        pop hl
         push hl
         ld de,32 + 1
         add hl,de
@@ -599,12 +640,6 @@ cr_dir: and 2
         pop hl
         call setdirty
         jr cr_put
-cr_dots:                        ; "." and the beginning of "..": the directory's own entry with another name
-        push hl
-        call cr_dt1
-        call cr_dt1
-        pop hl
-        ret
 cr_dt1: push hl
         ex de,hl
         ld hl,t_ent
@@ -730,8 +765,23 @@ dl_3:   call dirnext
 dl_2:   pop hl
         ld (d_dir),hl
         call cwdgone
-dl_go:  call undelset
-        ld hl,(t_ent + 26)
+dl_go:                          ; with a volume id a deleted file's clusters stay readable in the second FAT until some are allocated
+        ld a,(iy+D_VOLID + 3)
+        inc a
+        jr z,dl_und
+        ld a,(iy+D_UNDEL)
+        or a
+        jr nz,dl_und
+        call flushdrv           ; what belongs in both
+        ld a,1
+        call undelput
+        push ix                 ; the mark is on the disk before the FATs differ; it counts when it has been written
+        ld (iy+D_UNDEL),0
+        ld ix,(curbuf)
+        call flush1
+        ld (iy+D_UNDEL),1
+        pop ix
+dl_und: ld hl,(t_ent + 26)
         call freechain
         call entry
         ld a,(hl)
@@ -802,12 +852,12 @@ rename: call entcopy
         ld a,(hl)
         or a
         jr nz,rn_bad            ; a drive, a path, or characters that cannot be
-        call isdev
+        ld hl,t_ent
+        call blend
+        call isdev              ; also a name that a ? made: NAL to ?UL
         ld a,E_IDEV
         ccf
         ret c
-        ld hl,t_ent
-        call blend
         ld hl,pat
         ld a,(hl)
         cp '.'

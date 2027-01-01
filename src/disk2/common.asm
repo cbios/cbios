@@ -24,7 +24,12 @@ e_init: call to0
         jp e_place
         ds 4038h - $
         dw vertext              ; COMMAND2.COM's VER takes the text from here, with RDSLT from the slot in $F348
-vertext: db "MSX-DOS kernel version 2.20",0
+vertext: db "MSX-DOS kernel version 2."
+        IF KERNEL = 0231h
+        db "31",0
+        ELSE
+        db "20",0
+        ENDIF
 ; Bank 0 in page 1. Keeps all registers.
 to0:    push af
         xor a
@@ -67,7 +72,7 @@ e_place:
         ld (hl),a
         pop de
         pop af
-        ld hl,(DOSLOW)
+        ld hl,(RESV_TOP)
         ret
         ds 4094h - $
         db 0                    ; openMSX takes this byte for the choice of the switch's address: 0 is $7FF0
@@ -96,12 +101,13 @@ hookin: ex (sp),ix              ; IX = behind the entry's CALL
         inc sp
         inc sp
         jp (ix)
-hkent:  rept HOOKN + 3
+hkent:  rept HOOKN + 4
         call hookin
         endm
 H_STMT  equ HOOKN               ; the entry of CALL statements
 H_DBASIC equ HOOKN + 1          ; of Disk BASIC's start
 H_BIN   equ HOOKN + 2           ; and of what follows the name in BSAVE and BLOAD
+H_ABORT equ HOOKN + 3           ; and of a program that ends itself, or by a disk error, while BASIC runs
 ; H.RUNC, the first time
 e_start:
         call to0
@@ -141,6 +147,24 @@ dt_2:   cp '$'
         call SYSTEM
         pop de
         jr e_print
+; The kernel's own routine for a program's end: A = 0C9h: back to the caller, 0F7h: to BASIC. Changes HL, DE.
+absw:   ld hl,(ROMPAGE1 + 1)
+        ld de,no_vec - rompage1
+        add hl,de
+        ld (hl),a
+        ret
+; BASIC starts. Changes AF, DE, HL.
+absinit:
+        ld a,0F7h
+        call absw
+        inc hl
+        ld a,(MASTER)
+        ld (hl),a
+        inc hl
+        ld (hl),(hkent + 3 * H_ABORT) mod 256
+        inc hl
+        ld (hl),(hkent + 3 * H_ABORT) / 256
+        ret
 ; FORMAT in MSX-DOS 1.
 e_format:
         ld a,3
@@ -148,7 +172,7 @@ e_format:
         jp t_format
 tail:
 t_bank  equ tail                ; the bank's number
-hktab   equ tail + 1            ; in bank 2: HOOKN + 3 jumps
+hktab   equ tail + 1            ; in bank 2: HOOKN + 4 jumps
 t_init  equ tail + 1            ; in bank 0: these jumps
 t_start equ tail + 4
 t_basic equ tail + 7

@@ -165,7 +165,25 @@ rd_line:                        ; ASCII: what is left of the last line, or a new
         ld a,h
         or l
         jr nz,rl_1
-        call getline
+        ; A line for a read from CON: with CR and LF, both also on the screen; linepos and lineleft are set.
+        ld a,LINEMAX
+        ld (le_max),a
+        call editline
+        ld a,10
+        call putc
+        ld a,(le_len)
+        ld l,a
+        ld h,linebuf / 256
+        ld (hl),13
+        inc hl
+        ld (hl),10
+        ld h,0
+        ld l,a
+        inc hl
+        inc hl
+        ld (lineleft),hl
+        ld hl,linebuf
+        ld (linepos),hl
         ld a,(linebuf)
         cp 1Ah
         jr nz,rl_1

@@ -23,8 +23,9 @@ pa_1:   ld a,(hl)
         inc c
         djnz pa_1
         jr pa_ours
-pa_2:   dec c                   ; one letter before it: a drive; else a device of BASIC's
-        jr z,pa_ours
+pa_2:   ld a,c                  ; one letter before it: a drive; none: no name, which setname finds; else a device of BASIC's
+        cp 2
+        jr c,pa_ours
 pa_no:  pop hl
         pop bc
         pop af
@@ -92,7 +93,7 @@ pa_x:   pop de
         push de
         push bc
         ld c,18h                ; L = a bit for each drive, A: the lowest
-        call SYSTEM
+        call bsys
         pop bc
         ld b,c
         ld a,l
@@ -139,8 +140,9 @@ pa_7:   ld a,c
 h_node: xor a
         ret
 
-; BSAVE name,start,end[,start of the program][,S] and BLOAD name[,R][,S][,offset], behind the name. S: the video memory. An R or S is told from
-; an address by its letter alone, as elsewhere in Disk BASIC. The addresses go on the stack.
+; BSAVE name,start,end[,S or the start of the program] and BLOAD name[,R or S][,offset], behind the name. S: the video memory. An R or S is told
+; from an address by its letter alone, but only in that one place: BSAVE "A",R,S has two variables (evidence: probes/basic/answers/bsaveletters.bas,
+; bloadletters.msx2.bas). The addresses go on the stack, B = how many.
 bsl:    ei
         ld b,0
 bs_1:   call blanks
@@ -149,27 +151,45 @@ bs_1:   call blanks
         inc hl
         call blanks
         and 0DFh
+        ld c,a
+        ld iy,(SECBUF)
+        ld a,(iy-NV_FL)
+        or b
+        ld a,c
         ld c,1
-        cp 'R'
-        jr z,bs_2
-        inc c
+        jr nz,bs_2
+        cp 'R'                  ; BLOAD's first
+        jr z,bs_5b
+        jr bs_s
+bs_2:   push af
+        ld a,(iy-NV_FL)
+        or b
+        cp 82h                  ; BSAVE's third
+        jr z,bs_2b
+        pop af
+        jr bs_adr
+bs_2b:  pop af
+bs_s:   inc c
         cp 'S'
-        jr z,bs_2
-        push bc
+        jr nz,bs_adr
+bs_5b:  inc hl
+        ld a,(iy-NV_FL)
+        or c
+        ld (iy-NV_FL),a
+        rla
+        jr nc,bs_1
+        jr bs_3
+bs_adr: push bc
         call frmqnt
         pop bc
         push de
         inc b
-        ld a,b
-        cp 4
-        jr c,bs_1
-        jp synerr
-bs_2:   inc hl
         ld iy,(SECBUF)
-        ld a,(iy-NV_FL)
-        or c
-        ld (iy-NV_FL),a
-        jr bs_1
+        bit 7,(iy-NV_FL)
+        jr z,bs_3
+        ld a,b
+        cp 3
+        jr c,bs_1
 bs_3:   call endstmt
         ld iy,(SECBUF)
         bit 7,(iy-NV_FL)
@@ -215,17 +235,13 @@ bs_6:   inc hl
         add hl,sp
         ex de,hl
         ld hl,7
-        ld c,49h
-        call dos
+        call bs_wr
         pop hl
         pop de
-        ld a,CV_H1
         ld iy,(SECBUF)
         bit 1,(iy-NV_FL)
         jr nz,bs_vram
-        call handle
-        ld c,49h
-        call dos
+        call bs_wr
 bs_7:   call bclose
         ld hl,7
         add hl,sp
@@ -233,35 +249,72 @@ bs_7:   call bclose
         pop hl
         call finprt
         jp binend
+; From VRAM, HL bytes from DE, as much at a time as the buffer holds.
 bs_vram:
-        ld a,h                  ; 256 bytes at a time, through the buffer of file 0
+        ld a,h
         or l
         jr z,bs_7
-        call piece256
+        call piece
         push hl
         push de
         push bc
+        push ix
         ex de,hl
-        ld de,(NULBUF)
+        push ix
+        pop de
         call LDIRMV
         ei
+        pop de
         pop hl
         push hl
-        ld de,(NULBUF)
-        ld a,CV_H1
-        call handle
-        ld c,49h
-        call dos
+        call bs_wr
         call advance
         jr bs_vram
 
-; BC = the smaller of HL and 256. Keeps DE, HL.
-piece256:
-        ld bc,256
+; Writes HL bytes from DE to the file of CV_H1. bs_wq: NZ and A = the error. bs_wr: an error ends the statement; the file then ends with a 1Ah
+; where this write began.
+bs_wr:  call bs_wq
+        ret z
+bs_err: push af
+        ld de,(NULBUF)
+        ld a,EOFCHR
+        ld (de),a
+        ld hl,1
+        call bs_wq
+        pop af
+        jp dos_e
+bs_wq:  ld a,CV_H1
+        call handle
+        ld c,49h
+        jp dosq
+; The buffer between VRAM and the disk: the free memory behind the arrays but for 512 bytes of FRE(0), which are for the stack; where that is less than
+; 256 bytes, the 256 of file 0. Out: IX = where it is, BC = the smaller of HL and its size. Keeps DE, HL.
+SPARE   equ 512 + 12            ; from SAVSTK, where the stack of a statement begins; FRE(0) begins 12 bytes below it
+piece:  push hl
+        push de
+        ld hl,(SAVSTK)
+        ld de,(STREND)
+        or a
+        sbc hl,de
+        ld bc,SPARE
+        sbc hl,bc
+        push de
+        pop ix
+        jr c,pi_1
         ld a,h
         or a
-        ret nz
-        ld b,a
+        jr nz,pi_2
+pi_1:   ld ix,(NULBUF)
+        ld hl,256
+pi_2:   ld b,h
+        ld c,l
+        pop de
+        pop hl
+        or a
+        sbc hl,bc
+        add hl,bc
+        ret nc
+        ld b,h
         ld c,l
         ret
 ; Below the return address: BC the bytes done, DE the address, HL the bytes left. They go; DE and HL are moved on.
@@ -276,10 +329,8 @@ advance:
         sbc hl,bc
         jp (ix)
 
-bload:  ld a,b
-        cp 2
-        jp nc,synerr
-        ld de,0
+bload:  ld de,0
+        ld a,b
         or a
         jr z,bl_1
         pop de
@@ -309,7 +360,7 @@ bl_1:   push hl                 ; [the text]
         ld a,l
         cp 7                    ; the header must be whole
         ld a,E_EOF
-        jp c,raise1
+        jp c,dos_e
         ld l,(ix+8)
         ld h,(ix+9)
         push hl
@@ -338,7 +389,7 @@ bl_1:   push hl                 ; [the text]
         call handle
         ld c,48h
         call dosq
-        jp nz,raise1            ; also when there is not one byte behind the header
+        jp nz,dos_e            ; also when there is not one byte behind the header
 bl_end: call finprt
         call bclose
         ld hl,10
@@ -389,23 +440,26 @@ bl_vram:
         ld a,h
         or l
         jr z,bl_end
-        call piece256
+        call piece
         push hl
         push de
+        push ix
         ld h,b
         ld l,c
-        ld de,(NULBUF)
+        push ix
+        pop de
         ld a,CV_H1
         call handle
         ld c,48h
         call dosq
+        pop de
         jr nz,bl_v1
         ld b,h
         ld c,l
+        ex de,hl
         pop de
         push de
         push bc
-        ld hl,(NULBUF)
         call LDIRVM
         ei
         call advance
@@ -413,7 +467,7 @@ bl_vram:
 bl_v1:  pop de
         pop de
         cp E_EOF
-        jp nz,raise1
+        jp nz,dos_e
         jp bl_end
 
 ; The file at (SECBUF) must not be one that BASIC has open. With * or ? in the name the first file that it finds counts. Keeps IX.
@@ -423,6 +477,9 @@ openchk:
         ld de,(SECBUF)
         ld bc,0640h             ; hidden and system files too
         call dosq
+        cp 0F0h                 ; a disk error, also one from what still had to be written: OPEN's
+        jp nc,dos_e
+        or a
         jr nz,oc_x
         ld a,(MAXFIL)
         ld b,a
@@ -447,7 +504,7 @@ oc_1:   ld e,(hl)
         add hl,sp
         ex de,hl
         ld c,4Ch
-        call SYSTEM
+        call bsys
         or a
         ld a,b
         pop hl

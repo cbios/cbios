@@ -8,6 +8,7 @@
 ; nothing: MSX-DOS has used it. The stack is somewhere below HIMEM.
 dbasic: ei
         push af
+        call absinit
         call layout
         ld hl,BUF + 9
         ld (hl),0
@@ -94,7 +95,7 @@ print:  ld a,(hl)
         jr print
 
 ; HIMEM and what BASIC has below it: one file, 200 bytes of string space, no program.
-layout: ld hl,(DOSLOW)
+layout: ld hl,(RESV_TOP)
         ld de,-DBMEM
         add hl,de
         ld (HIMEM),hl

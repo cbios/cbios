@@ -975,6 +975,14 @@ PATWRK:         equ     $FC40
 ; and not changed normally
 BOTTOM:         equ     $FC48
 
+; With a disk ROM: the lowest address the disk system uses. BASIC and MSX-DOS start below it, so whatever takes
+; memory below HIMEM and has to outlive that writes it too. Without a disk ROM the address is free memory.
+RESV_TOP:       equ     $F349
+
+; KANJ_TAB: the disk ROM's (disk/equates.inc): which bytes are the first half of a kanji in a file name, two ranges, each a first byte
+; and the byte behind the last. Zeros but in the kanji mode.
+KANJ_TAB:       equ     $F30F
+
 ; FC4A-FC4B: highest address of the RAM memory that is not reserved by
 ; the OS; string area, filebuffers and stack are below this address
 ; initialized at startup and not changed normally

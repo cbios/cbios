@@ -29,11 +29,17 @@ calbas:
 ; An MSX printer ($F417, NTMSXP, is 0) gets every byte as it is. For any other one the byte goes through CNVCHR first, as on the originals: a
 ; graphic character's $01 is held in GRPHED ($FCA6; A 1, F $42 then), and the code after it goes out as one space. The spaces of a TAB go
 ; the same way. F is LPTOUT's on the byte sent, as on entry after a TAB.
+; With $F418 (RAWPRT) set every byte goes as it is, a TAB too, and only a CR changes LPTPOS. Evidence: probes/basic/answers/rawprt.out.
 ; On a Japanese machine such a printer gets katakana for hiragana, and a space for $80-$85 (outdlp_kana).
 ; Evidence: evidence/OUTDLPHOLD_run1.out, evidence/outdlp_probe.py, probes/basic/answers/printerheader.out.
 bios_outdlp:
                 push    hl
                 push    af                  ; A / F as on entry (a TAB returns them)
+                ld      a,(RAWPRT)
+                or      a
+                jr      nz,odl_msx
+                pop     af
+                push    af
                 cp      9
                 jr      z,odl_tab
                 ld      a,(NTMSXP)
@@ -68,6 +74,9 @@ odl_put:
 odl_count:
                 cp      ' '                 ; a control code takes no place, as on the originals
                 jr      c,odl_done
+                ld      a,(RAWPRT)
+                or      a
+                jr      nz,odl_done
                 inc     (hl)
 odl_done:
                 pop     af

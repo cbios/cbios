@@ -133,8 +133,7 @@ fo_1:   ld hl,fcb
         jp c,fc_ff
 fo_got: jr nz,fo_dev
         ld de,fcb + 1
-        ld bc,11
-        ldir
+        call entname
         ld a,(hl)
         ld (fcb + FC_AT),a
         and 1
@@ -233,17 +232,11 @@ fm_1:   call walk
         ld l,a
         ld (u_own),hl
         call create
-        call nc,fcflush
+        call nc,es_out
         jp c,fc_ff
         call entry
         xor a
         jp fo_got
-
-; To the disk at once, unlike a handle's calls, as on 2.20.
-fcflush:
-        call flushall
-        xor a
-        ret
 
 f_fclose:                       ; 10h: the entry gets what was written; when nothing was, the disk is not looked at
         call fcbget
@@ -251,18 +244,14 @@ f_fclose:                       ; 10h: the entry gets what was written; when not
         jp nz,fc_ok
         bit F_MOD,(ix+R_FLAG)
         jp z,fc_ok
-        call recent1
+        call recplace
         jp c,fc_ff
         ld de,fcb + 1           ; is it still the entry of this file?
-        ld b,11
-fx_1:   ld a,(de)
-        cp (hl)
+        call samename
         jp nz,fc_none
-        inc hl
-        inc de
-        djnz fx_1
         call entry
-        call nc,ensent          ; not ensure: a program that ignored "wrong disk" would be asked again
+        call nc,ensent          ; not ensure alone: a program that ignored "wrong disk" would be asked again
+        call nc,ensure          ; to the disk
         jp c,fc_ff
         call fcstore
         jp fc_put
@@ -271,9 +260,7 @@ fx_1:   ld a,(de)
 fcload: ld ix,fcbrec
         ld hl,fcbrec
         ld b,RECSIZE
-fl_1x:  ld (hl),0
-        inc hl
-        djnz fl_1x
+        call zfill
         ld a,(fcb + FC_IN)
         ld c,a
         ld a,(fcb + FC_CLU + 1)
@@ -632,6 +619,11 @@ zo_1:   call chunk
         ret z
         call give
         jr zo_1
+; B zeros from HL on. Keeps A, C, DE.
+zfill:  ld (hl),0
+        inc hl
+        djnz zfill
+        ret
 zbounce:                        ; BOUNCE := zeros. Keeps BC, DE.
         xor a
 fillb:  push bc                 ; := the byte A
@@ -760,7 +752,7 @@ bk_far: ld hl,(bk_cnt)          ; but "no records to write" never fails
 bk_3:   ld de,0
         ld bc,(fcb + FC_RS)
         call mul
-        jr c,bk_ovf
+        jp c,bk_ovf
         ld a,d
         or e
         jr nz,bk_ovf
@@ -777,7 +769,21 @@ bk_3:   ld de,0
         jr z,bk_add
         ld hl,(x_done)          ; less: the last record is filled up with zeros
         ld bc,(fcb + FC_RS)
-        call div
+        ex de,hl                ; DE = HL / BC, HL = the rest
+        ld hl,0
+        ld a,16
+dq_1:   ex de,hl
+        add hl,hl
+        ex de,hl
+        adc hl,hl
+        or a
+        sbc hl,bc
+        jr nc,dq_2
+        add hl,bc
+        jr dq_3
+dq_2:   inc de
+dq_3:   dec a
+        jr nz,dq_1
         ld a,h
         or l
         jr z,bk_4
@@ -872,23 +878,6 @@ mu_1:   add hl,hl
 mu_2:   dec a
         jr nz,mu_1
         or a
-        ret
-; DE = HL / BC, HL = the rest. Keeps BC.
-div:    ex de,hl
-        ld hl,0
-        ld a,16
-dq_1:   ex de,hl
-        add hl,hl
-        ex de,hl
-        adc hl,hl
-        or a
-        sbc hl,bc
-        jr nc,dq_2
-        add hl,bc
-        jr dq_3
-dq_2:   inc de
-dq_3:   dec a
-        jr nz,dq_1
         ret
 
 ; The file of fcbrec ends at its pointer from now on. Carry, and A = the error.
@@ -995,8 +984,7 @@ sf_out: push af                 ; A = the drive, C = the records in the extent
         call zbounce
         ld hl,t_ent
         ld de,BOUNCE + 1
-        ld bc,11
-        ldir
+        call entname
         ld a,(sn_ext)
         ld (de),a
         inc de
@@ -1061,7 +1049,7 @@ fd_1x:  ld de,11
         ld hl,0
         ld (u_own),hl
         call delete
-        call nc,fcflush
+        call nc,es_out
         jr c,fd_stop
         ld (fc_any),a           ; 0
 fd_2:   call dirnext
@@ -1106,7 +1094,7 @@ fr_1x:  ld hl,fr_pl
         ld (u_new),hl
         ld (u_own),hl
         call rename
-        call nc,fcflush
+        call nc,es_out
         push af
         ld hl,fr_pl
         call plload

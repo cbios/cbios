@@ -6,7 +6,6 @@
 DATA      equ 8000h
 fn        equ DATA + 0          ; the function being done
 lasterr   equ DATA + 1          ; what function 65h gives
-verify    equ DATA + 2          ; 0 or FFh
 dtaptr    equ DATA + 4
 x_ptr     equ DATA + 6          ; a transfer: the caller's address, bytes to go, bytes done
 x_count   equ DATA + 8
@@ -77,7 +76,7 @@ R_NUM     equ 3                 ; its number, from 1
 R_POS     equ 4                 ; 4 bytes: the file pointer
 RECORDS   equ 63
 
-; of a disk file: R_DEV = DEV_FILE, R_POS, and
+; of a disk file: R_DEV = DEV_FILE and 7 bits made of the name (nametag), R_POS, and
 DEV_FILE  equ 80h
 R_DRV     equ 8                 ; the drive, 1 = A:
 R_MODE    equ 9                 ; the open mode, of a device too

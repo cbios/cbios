@@ -551,8 +551,15 @@ pl_voice:
 ; where the real machine comes back without harm.
                 ret
 pl_try:
-    ENDIF
                 call    pl_room
+                jr      pl_tried
+                ds      $0171 - $
+; NSETWR on an MSX2; a few demos call it on an MSX1 too, and it does no harm there.
+                ret
+pl_tried:
+    ELSE
+                call    pl_room
+    ENDIF
                 jp      c,pl_next
                 call    pl_string
                 ld      a,(hl)
@@ -563,7 +570,8 @@ pl_try:
                 pop     ix
                 ld      hl,pl_end
                 push    hl
-                ld      hl,0
+                ld      h,b             ; 0 after LDIR
+                ld      l,b
                 push    hl
                 jp      mcl_fetch
     ENDIF

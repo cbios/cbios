@@ -3,7 +3,7 @@
 ; Part of zerobas-disk, included by disk.asm (build with `pasmo -I disk`).
 ; Page-3 RAM templates and bodies: the console entries (conout_body, DIRIO's input,
 ; const_body, conin_line_body); the int_h_hiram template (the live $0038 handler) with
-; the br_* bridge templates that share its RAM block; dos_go; install_dos_env;
+; the br_* bridge templates that share its RAM block; dos_go; install_bridges;
 ; relocated FCB and file-size helpers.
 ; CLEAN-ROOM: every constant, address and algorithm here traces to a public source
 ; or a black-box oracle probe; nothing is derived from disassembly. See zerobas's disk/PROVENANCE.md.
@@ -253,19 +253,54 @@ dta_fnd:
                 ld      hl, FND_FCB
                 jp      dta_set
 
-; install_dos_env -- at every DOS entry (lay_page0_env), on every host: page 0 zeroed, the
-; $0038 handler and the slot bridges to INT_H_HIRAM (one block). Built here and not at
-; init: INT_H_HIRAM is BASIC's RAM until MSX-DOS starts.
-install_dos_env:
-                ld      bc, $003F           ; page 0 zeroed first
-                ld      h, b
-                ld      l, b
-                xor     a
-                call    fill
-; install_bridges -- the block alone, for its slot routines (set_ramad).
+; install_bridges -- p0_env_tab and the block to DE, the block's own addresses set to where it lies. They are assembled for BR_BASE, whose
+; two pages occur as no other byte in it: every byte that is one of them is the high byte of such an address, and the distance is added.
+; Out: HL = the copy of p0_env_tab. Clobbers A, BC, DE.
 install_bridges:
-                call    put_block
-                dw      int_h_hiram_end - int_h_hiram_tmpl, INT_H_HIRAM
+                ld      hl, p0_env_tab
+                ld      bc, int_h_hiram_end - p0_env_tab
+                ldir
+                ld      hl, -(BR_BASE + (int_h_hiram_end - int_h_hiram_tmpl))
+                add     hl, de
+                ex      de, hl              ; DE = the distance, HL = behind the copy
+ib_lp:
+                dec     hl
+                ld      a, (hl)
+                cp      low (WA_JMPTAB + 3) ; p0_env_tab's first byte
+                ret     z
+                and     $FE
+                cp      high BR_BASE
+                jr      nz, ib_lp
+                dec     hl
+                ld      a, (hl)
+                add     a, e
+                ld      (hl), a
+                inc     hl
+                ld      a, (hl)
+                adc     a, d
+                ld      (hl), a
+                dec     hl
+                jr      ib_lp
+; p0_env_tab -- page 0's jumps for MSX-DOS (dos_go lays them): (cell, routine) pairs up to a 0. It lies in front of the block and is
+; copied with it, so its addresses are fixed in the same pass; the copy's place is the interrupt stack's, free by the time of the
+; first interrupt. Outside the FDC window. The first byte ends install_bridges' pass: no other byte of the block may be that one.
+; Page 0 is zero (dos_go's fill) before these go in, as on the CF-3300 at the
+; boot code's entry ($0000-$003F: vectors at $000C/$0014/$001C/$0024/$0030/$0038 only, every
+; other byte 0; read black-box). The CF-3300's `jp 0` NOP-slides through the zeros, and
+; CALCULUS reads $0006 as its TPA top (0 there; "Not enough TPA-memory" otherwise). There is no $0005 entry either: $F37D's door is a
+; CALLF through the $0030 entry.
+; CLEAN-ROOM: page-0 RAM read as RAM on the CF-3300; own code.
+; Evidence: evidence/AE_bootp0_page0.out.
+p0_env_tab:
+                dw      WA_JMPTAB + 3, WA_SEG_RAM   ; the $F368 table's two MSX-DOS entries
+                dw      WA_JMPTAB, WA_SEG_ROM
+                dw      $000C, BR_RDSLT ; RST 8  RDSLT  -- page-3 bridges to the
+                dw      $0014, BR_WRSLT ; RST 10 WRSLT     main BIOS's own entries
+                dw      $001C, BR_CALS  ; RST 18 CALSLT    (br_cals_tmpl)
+                dw      $0024, BR_ENASLT ; ENASLT
+                dw      $0030, BR_CALLF ; RST 30 CALLF
+                dw      $0038, BR_BASE  ; the interrupt, in high RAM: page 1 is the program's
+                dw      0               ; end of table
 ; The interrupted stack can be anywhere, page 0 or 1 included (a program's own stack in its image): the
 ; bridge pages the main BIOS into page 0 and KEYINT's H.TIMI pages the disk ROM into page 1, either of which
 ; would unmap it. So the handler runs on its own stack and puts the caller's SP back before returning.
@@ -275,12 +310,14 @@ install_bridges:
 int_h_hiram_tmpl:
                 push    af
                 push    hl
+                ld      hl, BR_BASE         ; the stack's top is the block's start
+                sbc     hl, sp              ; (the carry does not matter: SP is below it by two or more)
+                ld      a, h                ; 0: SP is in the 256 bytes below it
                 ld      hl, 0
                 add     hl, sp
-                ld      a, h
-                cp      high (INT_STK_TOP - 1)
+                or      a
                 jr      z, ih_nested
-                ld      sp, INT_STK_TOP
+                ld      sp, BR_BASE
 ih_nested:      push    hl                  ; the caller's SP
                 push    bc
                 push    de
@@ -299,58 +336,6 @@ ih_nested:      push    hl                  ; the caller's SP
                 pop     hl
                 pop     af
                 ei
-                ret
-; br_mainin / br_p0in -- the page-0 switch, in RAM or from this ROM: the main BIOS (br_mainin) or the slot in C (br_p0in, ENASLT's
-; page-0 case) into page 0. The caller keeps the $A8 to go back to.
-; Caller DI; clobbers A..L.
-br_mainin_tmpl:
-                ld      a, (EXPTBL)
-                ld      c, a
-br_p0in_tmpl:
-                ld      d, $03              ; page 0's field
-; br_pnin -- ENASLT from page-3 RAM: slot C into the page whose 2-bit field D names ($03 / $0C / $30). The
-; primary goes into $A8. An expanded slot's subslot goes into its secondary register ($FFFF) and SLTTBL[P], which
-; this code reaches only when P is page 3's own primary: parking page 3 elsewhere would unmap it. Otherwise the
-; subslot is left as it is and Cy = 1 (ENASLT's pages 1-2 then take the BIOS's). CLEAN-ROOM: MSX2 TH ch.2 slot
-; registers and SLTTBL; own code.
-;   in: C = the slot id (F000SSPP), D = the field; DI.   out: A = $A8, Cy = 1 subslot not reachable.
-;   clobbers B, E, H, L.
-br_pnin_tmpl:
-                ld      a, c
-                rrca
-                rrca                        ; S first, then P
-                ld      b, 2
-; Both fields copied into all four 2-bit fields: H = S's, L = P's. A loop here and not a call: this code also
-; runs from the ROM, through bios_in and dos_clear_screen, where no RAM copy of it exists.
-bpn_x55:        and     $03
-                ld      e, a
-                rlca
-                rlca
-                or      e
-                ld      e, a
-                rlca
-                rlca
-                rlca
-                rlca
-                or      e
-                ld      h, l
-                ld      l, a
-                ld      a, c
-                djnz    bpn_x55
-                ld      b, l                ; B = P in every field
-                in      a, ($A8)
-                ld      l, a
-                xor     b
-                and     d
-                xor     l
-                out     ($A8), a            ; the page's primary := P (Cy = 0)
-                bit     7, c
-                ret     z                   ; not expanded: done, A = $A8
-                xor     b
-                and     $C0
-                jr      z, bpn_sub          ; (behind the part that has to work from BASIC)
-                scf                         ; P is not page 3's primary: its $FFFF is out of reach
-                in      a, ($A8)
                 ret
 ; What has to work from BASIC as well lies first, below FCB #0 ($DE90): BASIC's start writes the file blocks over the rest. A program
 ; that puts RAM into page 0 from BASIC can still use RDSLT, WRSLT, and CALSLT and RST $30 to a BIOS entry, as on six reference machines, and the
@@ -388,10 +373,13 @@ br_callf_tmpl:
 ; Evidence: evidence/getdpb_entry.out.
 br_cals_tmpl:
                 push    af
+                ld      a, (WA_JMPTAB)      ; $C3 when MSX-DOS runs, or a boot sector's program
+                sub     $C3
+                jr      nz, brc_bios        ; BASIC: the BIOS's CALSLT for every page
                 ld      a, ixh
                 add     a, $40
-br_p12_jp:      jp      m, BC_P12           ; page 1 or 2 (under BASIC a load of A: the BIOS's CALSLT for these too)
-                pop     af                  ; page 0 or 3: the BIOS's CALSLT
+                jp      m, BC_P12           ; page 1 or 2
+brc_bios:       pop     af                  ; page 0 or 3: the BIOS's CALSLT
                 push    hl
                 ld      l, $1C              ; CALSLT, through the BIOS
                 jr      br_go_tmpl
@@ -446,7 +434,13 @@ brb_iff:        push    af
                 ; too) -- the CF-3300 hands back the caller's, the bridge's BIOS call saw $FC.
                 ; Evidence: evidence/sdsboot_ena_zb3.out.
                 ld      l, a                ; L = the $A8 now written
+                push    hl
+                push    de
+                push    bc
                 call    BR_P0OUT            ; page 0: DOS's RAM again
+                pop     bc
+                pop     de
+                pop     hl
                 ld      a, (BR_TGT)
                 cp      $18
                 jr      nc, brb_a
@@ -467,11 +461,66 @@ br_back_di_tmpl:
                 ret
 ; br_p0out -- page 0 back as it was: A = the caller's $A8, whose page 0 is RAM (this code is entered through page 0's own vectors),
 ; or the BIOS under BASIC (dirioin_done). In slot 0 the RAM shares its primary slot with the BIOS: the subslot too, then.
-; Caller DI; clobbers A, F.
+; Caller DI; clobbers A..L. It runs from the ROM too, so it uses no address of the block.
 br_p0out_tmpl:
                 out     ($A8), a
                 and     $03
                 jr      z, bpo_sub
+                ret
+; br_mainin / br_p0in -- the page-0 switch, in RAM or from this ROM: the main BIOS (br_mainin) or the slot in C (br_p0in, ENASLT's
+; page-0 case) into page 0. The caller keeps the $A8 to go back to.
+; Caller DI; clobbers A..L.
+br_mainin_tmpl:
+                ld      a, (EXPTBL)
+                ld      c, a
+br_p0in_tmpl:
+                ld      d, $03              ; page 0's field
+; br_pnin -- ENASLT from page-3 RAM: slot C into the page whose 2-bit field D names ($03 / $0C / $30). The
+; primary goes into $A8. An expanded slot's subslot goes into its secondary register ($FFFF) and SLTTBL[P], which
+; this code reaches only when P is page 3's own primary: parking page 3 elsewhere would unmap it. Otherwise the
+; subslot is left as it is and Cy = 1 (ENASLT's pages 1-2 then take the BIOS's). CLEAN-ROOM: MSX2 TH ch.2 slot
+; registers and SLTTBL; own code.
+;   in: C = the slot id (F000SSPP), D = the field; DI.   out: A = $A8, Cy = 1 subslot not reachable.
+;   clobbers B, E, H, L.
+br_pnin_tmpl:
+                ld      a, c
+                rrca
+                rrca                        ; S first, then P
+                ld      b, 2
+; Both fields copied into all four 2-bit fields: H = S's, L = P's. A loop here and not a call: this code also
+; runs from the ROM, through bios_in and dos_clear_screen, where no RAM copy of it exists.
+bpn_x55:        and     $03
+                ld      e, a
+                rlca
+                rlca
+                or      e
+                ld      e, a
+                rlca
+                rlca
+                rlca
+                rlca
+                or      e
+                ld      h, l
+                ld      l, a
+                ld      a, c
+                djnz    bpn_x55
+                ld      b, l                ; B = P in every field
+                in      a, ($A8)
+                ld      l, a
+                xor     b
+                and     d
+                xor     l
+                out     ($A8), a            ; the page's primary := P (Cy = 0)
+                bit     7, c
+                ret     z                   ; not expanded: done, A = $A8
+                xor     b
+                and     $C0
+                jr      z, bpn_sub          ; (behind the part that has to work from BASIC)
+br_closed:      nop                         ; The copy's byte here is the first of BASIC's file block 1, and 0 there says that
+                                            ; the file is closed: a boot sector that lets BASIC run a statement (CALL SYSTEM)
+                                            ; has BASIC close its files (disk/disk.asm checks the place).
+                scf                         ; P is not page 3's primary: its $FFFF is out of reach
+                in      a, ($A8)
                 ret
 br_low_end:
 bpn_sub:
@@ -494,6 +543,15 @@ bpn_sub:
                 ld      h, high SLTTBL
                 ld      (hl), b             ; SLTTBL[P] follows
                 in      a, ($A8)
+                ret
+bpo_sub:
+                ld      a, (WA_JMPTAB)      ; $C3 when MSX-DOS runs, or a boot sector's program; $C9 under BASIC
+                sub     $C3
+                ld      hl, (RAMAD0)
+                ld      c, l
+                or      l                   ; MSX-DOS runs and its RAM is in slot 0: bits 1-0 clear
+                and     $03
+                jr      z, br_p0in_tmpl
                 ret
 br_enaslt_tmpl:
                 push    bc
@@ -524,18 +582,6 @@ bre_out:        pop     hl
                 pop     de
                 pop     bc
                 ret
-bpo_sub:
-                push    bc
-                push    de
-                push    hl
-                ld      a, (WA_JMPTAB)      ; $C3 when MSX-DOS runs, or a boot sector's program; $C9 under BASIC
-                sub     $C3
-                ld      hl, (RAMAD0)
-                ld      c, l
-                or      l                   ; MSX-DOS runs and its RAM is in slot 0: bits 1-0 clear
-                and     $03
-                call    z, BR_P0IN
-                jr      bre_out
 bcs_p12:                                    ; CALSLT to page 1 or 2 (AF on the stack)
                 ld      a, ixh
                 and     $C0
@@ -655,7 +701,6 @@ ram_tst_tmpl:
 bc_jpix_tmpl:
                 jp      (ix)
 int_h_hiram_end:                            ; BC_TMP lies behind the block's copy (disk/pageenv.asm)
-                ret
 ; g_init -- INIT behind another disk ROM: the RAM, our drives behind those already in DRVTBL and DPBLIST, and H.TIMI for
 ; the motor. One drive counts as two letters unless $F33F is 0, which the first disk ROM leaves with CTRL held at power-on.
 ; Evidence: evidence/fardrive_calls.out, evidence/dos2k_slave_which.out.
@@ -715,22 +760,6 @@ g_init:
                 call    hook_a
                 ei
                 ret
-; init_dev -- INIT: our drives counted (drv_find), DRVTBL and DRVINT emptied behind our entry, and DEVICE = 1, as the
-; references: a later disk ROM adds its drives, puts the H.TIMI it finds at DRVINT + 3 * DEVICE and counts DEVICE up.
-; Each one takes bytes below HIMEM, 50 on the references (8 of its own and a DPB per drive) and 62 for this ROM as the
-; later one (guest.asm): $F119-$F194 has room for two.
-; Evidence: evidence/fardrive_calls.out. Out: HL = 0.
-init_dev:
-                call    drv_find
-                ld      hl, DRVTBL_S + 2
-                xor     a
-                ld      bc, 17
-                call    fill
-                inc     a
-                ld      (DEVICE), a
-hl_zero:
-                ld      hl, 0
-                ret
 ; dio_drv -- the DSKIO entry (dskio_phy): the drive, then dskio_ext with its registers.
 dio_drv:
                 call    gate
@@ -773,25 +802,24 @@ dskio_ext:
                 jp      nz, dskio
                 push    af
                 push    bc
-                push    de
                 push    hl
+                push    de
                 ld      b, 128
                 call    dskio
-                pop     hl
-                pop     de
-; dxe_go's second run of 128 (DE + 128, the entry C and direction), or the first run's failure (db_fail).
+                pop     hl                  ; the sector
                 jp      c, db_fail
-                ld      a, 128
-                add     a, e
-                ld      e, a
-                adc     a, d
-                sub     e
-                ld      d, a                ; DE + 128
+                ld      de, 128
+                add     hl, de
+                ex      de, hl              ; DE + 128
+                pop     hl
                 pop     bc
                 ld      b, 128
 db_go:
                 pop     af
                 jp      dskio               ; its B left is the whole count's
+dxw_bad:                                    ; disk/runtime.asm's: A = 2, Cy
+                pop     af
+                jp      fsr_no
                 include "guest.asm"
                 IF (FDC_WIN_HI - $7FC0)
 FDC_WIN_PIN_IS_LITERAL: equ the_pin_below_is_FDC_WIN_HI_spelled_out_for_the_placer_and_the_wall_check
@@ -806,11 +834,11 @@ row_is0:
                 or      a
                 sbc     hl,de
                 ret
-; dbuf_drop -- forget the held sector unwritten (BASENT's text overwrites FAT_DBUF; the
-; unclosed file's last sector is lost there, as ruled). HL kept.
-dbuf_drop:
-                xor     a
-                ld      (DBUF_HELD), a
+; dw_dev -- A := the device of the FCB IX: CON 0 (its +24 $FF, or $BF after its read's ^Z), PRN $3C, LST $3D; Z = CON.
+dw_dev:
+                ld      a, (ix+24)
+                inc     a
+                and     $3F
                 ret
 ; The line ends with its CR, so "Invalid date" opens with the LF and stands right under it; the question opens
 ; with CR LF, below the cleared screen's top row as below "Invalid date" (the VG-8020's rows).
@@ -844,17 +872,18 @@ CODE_RUNS_INTO_THE_FDC_WINDOW: equ code_below_the_window_must_end_at_FDC_WIN_LO
 ; fw_done -- fren_wild's end (disk/kernel.asm), [idx][cnt] dropped: A =
 ; $FF when nothing was renamed, else 0.
 fw_done:                                    ; Z = nothing renamed (fw_end's `or`)
-                jp      z, fren_miss        ; nothing matched: $FF
+                jp      z, ds_none          ; nothing matched: $FF
 fw_hl0:                                     ; (fdel_body's and wrrnd_zero's exit too)
                 call     clr_f306   ; dispatcher-flag rule
                 ld      h, a
                 ld      l, a                ; HL = 0, as the CF-3300 leaves it (BDOSX3 rec 14)
                 ret
-; dph_sel -- dsk_phyd's drive C: Bad drive name when there is none such, else selected (B: asks for its disk).
-dph_sel:
-                ld      e, c
-                call    hkd_drvb
-                jp      dsel_bdos           ; DSKIO moves the sector, past fat_mount
+; g_prm -- the prompt for drive A. It must stay a routine: a kernel of MSX-DOS 2 has its prompt at $F24F, drops one return
+; address and goes back to g_sel. The RET that MSX-DOS 1 has there comes back here. Evidence: evidence/dos2k_second_hbf700p.out.
+g_prm:
+                add     a, 'A'
+                call    $F24F
+                jp      dsl_ask
                 ds      $7FD1 - $, $00
 ; conout_body's stub + conout_tab (below the window) reach conout_emit_e by absolute call.
 ; The `ds` above pins it at $7FD1, above the window top $7FBF, so its own instruction fetches
@@ -872,6 +901,10 @@ CONOUT_EMIT_IN_HOLE: equ conout_emit_e_would_start_in_or_below_the_FDC_register_
 ; TABTEST files' observable output + the published _CONOUT contract; no stock bytes decoded.
 ;   in: E=char ; out: A = the UPDATED $F237 column (NOT the char -- the TAB loop tests
 ;   A & 7; conout_body's normal path reloads the char via `ld a,e`); BC/DE/HL/IX/IY preserved.
+conout_echo:                                ; with Ctrl-P's printer echo on, the char goes to the printer first: a TAB as its spaces
+                ld      a, (PRN_ECHO)
+                dec     a                   ; only when exactly 1: under BASIC the cell keeps the RAM fill $FF
+                call    z, lstout_body      ; keeps BC/DE/HL
 conout_emit_e:
                 call    bios_in             ; no interrupt while the BIOS is half-mapped (E kept)
                 ld      a, e                ; the character arrives in E ($5454 CONOUT contract)
@@ -879,13 +912,11 @@ conout_emit_e:
                 jp      ce_col              ; the column rule (ce_col) and this routine's exit: A := the
                                             ; updated column. A JP, not a call: no deeper on the stack than
                                             ; before -- a `call` here (2 B more) broke calculus.dsk's boot loader
-; fcb_ixn / fcb_drv -- fcb_ix (disk/kernel-errtext.asm) for the calls that take a name: a drive that does not exist gives A = $FF.
-fcb_ixn:
-                push    de
-                pop     ix
-fcb_drv:
-                call    drv_ff
-                jp      fcb_go
+; ldir_11 -- LDIR of 11 bytes.
+ldir_11:
+                ld      bc,11
+                ldir
+                ret
 ; const_take -- const_body's: the waiting key out of the BIOS buffer (CHGET) into the hold; A = $FF.
 const_take:
                 call    $009F

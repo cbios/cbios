@@ -31,7 +31,10 @@ fsize_body:
                 inc     de
 fsize_noc:
                 ; DE:HL >>= 7, as (DE:HL << 1) >> 8; B = 0 from `ld bc, 127`.
-                call    dhl_2
+                ; DE:HL := 2 x DE:HL, Cy the bit out.
+                add     hl, hl
+                rl      e
+                rl      d
                 ld      l, h
                 ld      h, e
                 ld      e, d
@@ -77,12 +80,26 @@ wrblk_body:
                 ld      hl, (WRBLK_REQ)
                 ld      a, h
                 or      l
-                jr      z, wrblk_zero_path
+                jp      z, wrblk_zero_path
                 ; Byte transfer: start = RR * RS, budget = (HL * RS) & $FFFF, one sector a step. WRBLK_REC holds the
                 ; 24-bit byte offset, WRBLK_CNT the bytes still to write. RS = 1 (MSX-DOS1's ordinary block-I/O idiom) takes
                 ; one cluster for 256 bytes, as the CF-3300. Nothing here touches WBUF before the loop.
                 ; Evidence: probes/disk/disk_probe_wrblk_alt.py. DE = RS still.
-                call    mul16               ; HL := (HL * DE) & $FFFF, the byte budget
+                ; HL := (HL * DE) & $FFFF, MSB-first shift-and-add. Trashes A, BC, DE.
+                ld      b, h
+                ld      c, l                ; BC = the multiplicand
+                ld      hl, 0
+                ld      a, 16
+wm16_lp:
+                add     hl, hl
+                ex      de, hl
+                add     hl, hl              ; DE <<= 1, CY = its old MSB
+                ex      de, hl
+                jr      nc, wm16_no
+                add     hl, bc
+wm16_no:
+                dec     a
+                jr      nz, wm16_lp
                 ld      (WRBLK_CNT), hl
                 call    wrblk_fits          ; the whole request is checked before a byte is written
                 jp      c, wrblk_full       ; A 1, HL 0, nothing written, as the CF-3300
@@ -158,6 +175,16 @@ wzp_decided:
                 call    nz, wzp_grow        ; past it: the size, and the chain to ceil(size / cluster) clusters (Z, equal: Cy = 0)
                 jp      c, wrblk_full       ; disk full mid-grow: A = 1, as the record path
                 jr      wzp_keep
+fmt_t_paren:    db      ") ",0              ; (disk/kernel-dskfmt.asm)
+; hke_cp -- the string at HL goes behind what is at DE, without its 0; A = 0, HL past the 0, DE behind the copy.
+hke_cp:
+                ld      a, (hl)
+                inc     hl
+                or      a
+                ret     z
+                ld      (de), a
+                inc     de
+                jr      hke_cp
 wzp_shrink:
                 call    wrblk_shrink        ; frees the tail chain + EOF-marks; sets the size too
                 jp      c, wrblk_ioerr2
@@ -198,18 +225,6 @@ wf_walk:                                    ; less the ones the chain has
                 ret     z                   ; all of them there: it fits
                 call    fat_next_cluster    ; (BC kept)
                 jr      wf_walk
-wpe_fresh:
-                call    fcb_first
-                call    fat_open_at         ; iterator -> the first cluster, clussec 0
-                ; A file that already has a cluster seeks by clusters from the FCB's running cluster (wrblk_seek, no data reads),
-                ; as the CF-3300; an empty one keeps the head walk, which allocates its first cluster.
-                ld      a, l                ; (HL = the first cluster still: fat_open_at)
-                and     $FE
-                or      h
-                jr      z, wpe_head         ; cluster 0 / 1: empty
-wpe_seek:
-                call    wrblk_seek          ; BC = the wrblk_read_or_extend_sector steps left
-                jr      wpe_walk
 ; put_block -- the bytes behind the call to RAM: `call put_block`, a word (their count), a word (their place), the
 ; bytes; returns behind them. Out BC = 0, DE = past the copy; A and F's carry kept; clobbers HL.
 put_block:
@@ -249,10 +264,10 @@ wr_run:
 ; wh_pre: WRBLK's whole-sector chunk, before its copy: a held sector that is the target is dropped
 ; (the write covers it -- WRSEQ's record 0 held in sector 0, then a WRBLK of sector 0 whole; the
 ; CF-3300 writes it once), any other held sector is written first (nothing read the buffer in, so it
-; would be overwritten). Keeps HL, BC. Cy = 0 for the sbc: rrnd_sector's clus_sec ends in an `add`
-; that does not carry for a data sector, and `ld` keeps it. A failed flush is dropped, as dbuf_chk's.
-                push    hl
-                push    bc
+; would be overwritten). When that write fails the call ends with its error, as on the references: BSAVE's
+; first sector waits here. Cy = 0 for the sbc: rrnd_sector's clus_sec ends in an `add` that does not carry
+; for a data sector, and `ld` keeps it.
+; Evidence: probes/programs/random_baddisk.py.
                 call    rrnd_sector         ; DE = the target
                 ld      a, (DBUF_HELD)
                 dec     a                   ; (Cy kept)
@@ -260,10 +275,9 @@ wr_run:
                 jr      nz, whp_fl
                 sbc     hl, de
 whp_fl:
-                call    nz, dbuf_flush      ; another one: written (keeps BC, DE, HL)
+                call    nz, dbuf_flush      ; another one: written
+                ret     c
                 call    dbuf_drop           ; the target itself: dropped
-                pop     bc
-                pop     hl
                 ld      a, (WRBLK_CNT + 1)
                 srl     a
                 ld      c, a                ; C = the whole sectors owed (1..127)
@@ -322,6 +336,35 @@ wrblk_full:                                 ; A 1, HL 0: the CF-3300's answer to
                 ld      hl, 0               ; it answered HL = the request
                 ld      (ix+24), h          ; +24 := 0, the CF-3300's FCB after a refusal; IX = the FCB
                 jp      wrblk_finish        ; copy on every way in (wrblk_body's)
+; date_fat_word -- DE := DATE_DAYS as a FAT date word: (year - 1980) << 9 |
+; month << 5 | day (1984-01-01 = 0821h, 1999-12-31 = 279Fh). Trashes AF, BC, HL.
+date_fat_word:
+                call    gdate_core          ; HL = year, D = month, E = day
+                ; built in place in DE, one rotate of the month serving both bytes, and year - 1980
+                ; from L alone (1980 = $07BC; year - 1980 < 120)
+                ld      a, l
+                sub     $BC
+                add     a, a                ; (year - 1980) << 1: bits 15..9
+                ld      h, a
+                ld      a, d
+                rrca
+                rrca
+                rrca                        ; bit 0 = month >> 3, bits 7..5 = month << 5
+                ld      l, a
+                and     1                   ; month >> 3: bit 8
+                or      h
+                ld      d, a
+                ld      a, l
+                and     $E0                 ; (month << 5) & $E0: bits 7..5
+                or      e                   ; day: bits 4..0
+                ld      e, a
+                ret
+drb_n:
+                ld      de, 37
+drb_lp:
+                add     hl, de
+                djnz    drb_lp
+                ret
 ; wrblk_read_or_extend_sector: like fat.asm's fat_read_file_sector, but when the chain runs out (cluster < 2: empty
 ; file; cluster >= $0FF8: end of chain) it allocates a new cluster and links it contiguously instead of returning EOF.
 ; The current cluster is saved in WRBLK_PREVCLUS first, so a new cluster links onto the true last cluster, not a stale
@@ -502,21 +545,6 @@ rrnd_finish:                                ; shared tail: dispatcher-flag rule,
                 call     clr_f306
                 pop     af
                 ret
-; wz_out is in disk/kernel-basent.asm.
-
-; ent_ix -- Z: the directory entry at HL has the name of the FCB at IX, and an attribute the call sees (attr_hl). HL and IX kept.
-; Clobbers AF, BC, DE.
-ent_ix:
-                push    hl
-                push    ix
-                pop     hl
-                inc     hl
-                call    name_set
-                pop     hl
-                push    hl
-                call    nc_ptr
-                pop     hl
-                ret
 ; fren_wild: BDOS $17 FREN. Contract: disk/docs/bdos/FREN.md (oracle). Entries match through nc_ptr, volume
 ; labels and directories skipped; an I/O error answers 2. One pass by entry index (fr_entry), so a renamed entry that still matches is not
 ; visited again. The new name is built where the search for it reads it, SRCH_NAME. Any entry of that name is in the way, a hidden or
@@ -524,8 +552,14 @@ ent_ix:
 ; Neither the DTA nor SFIRST / SNEXT's BDOS_SRCHIDX is touched. Evidence for a device's name: probes/basic/answers/renamedevice.out.
 ; Evidence: probes/disk/dosl/d5rendel.asm, evidence/dosl_d5_1.out.
 fren_wild:
-                call    fcb_mount             ; IX = the FCB, its drive selected
-                jp      c, fren_miss
+                push    de
+                ld      hl, 16
+                add     hl, de
+                ex      de, hl
+                call    name_fcb            ; the new name first, as the originals: nothing is read for one that is none
+                pop     de
+                call    nc, fcb_mount       ; IX = the FCB, its drive selected
+                jp      c, ds_none
                 ld      hl, 0
                 push    hl                  ; [cnt]
                 push    hl                  ; [idx][cnt]
@@ -555,7 +589,9 @@ fw_q1:
                 inc     ix
                 djnz    fw_q
                 pop     ix
-                call    name_e5s            ; HL = SRCH_NAME
+                ld      hl, SRCH_NAME
+                call    name_set            ; HL = SRCH_NAME
+                jp      c, fw_refuse
                 ex      de, hl
                 dec     de
                 call    dev_name            ; a device's name is refused as a file that exists
@@ -572,12 +608,11 @@ fw_q1:
                 jp      c, fw_io
                 ex      de, hl
                 ld      hl, SRCH_NAME
-                call    cpy_up11            ; in capitals, as FMAKE. Evidence: probes/basic/answers/fcbnames.out
+                call    ldir_11             ; in capitals, as FMAKE. Evidence: probes/basic/answers/fcbnames.out
                 pop     hl
                 push    hl
                 ld      a, l
-                call    root_pos            ; DE = its sector
-                call    fws_mbuf            ; (a failed write leaves FAT_MBUF untagged)
+                call    fws_ent             ; (a failed write leaves FAT_MBUF untagged)
                 jp      c, fw_io
                 pop     hl
                 pop     de

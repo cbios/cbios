@@ -33,6 +33,10 @@ ki_top: dec l
         djnz ki_top
         xor a
         ld (rd_set),a
+        IF KERNEL = 0231h
+        dec a                   ; it starts with VERIFY on (evidence/dos2k_calls_231.out)
+        ENDIF
+        ld (VERIFY),a
         call segtab          ; what the states leave of the segment is for the environment, processes and sector buffers
 ki_map: ld c,(ix+1)
         call nextmap
@@ -81,7 +85,15 @@ kbdos:  ld a,(r_bc)
         push hl
         ld hl,callno            ; a drive's disk is looked at once per call
         inc (hl)
-        call z,newround
+        jr nz,nr_2
+        inc (hl)
+        ld hl,drvtab + D_CALL
+        ld de,32
+        ld b,MAXDRV
+nr_1:   ld (hl),d
+        add hl,de
+        djnz nr_1
+nr_2:
         xor a
         ld (mt_path),a          ; an aborted call can have left them
         ld (io_sys),a
@@ -184,15 +196,6 @@ f_cpmver:                       ; 0Ch
         ld a,l
         ld b,h
         ret
-newround:
-        inc (hl)
-        ld hl,drvtab + D_CALL
-        ld de,32
-        ld b,MAXDRV
-nr_1:   ld (hl),d
-        add hl,de
-        djnz nr_1
-        ret
 f_login:                        ; 18h: a bit per drive
         ld hl,0
         ld b,MAXDRV
@@ -230,7 +233,7 @@ f_verify:                       ; 2Eh
         cp 1
         sbc a,a
         cpl                     ; 0, or FFh
-        ld (verify),a
+        ld (VERIFY),a
         xor a
         ret
 f_getdta:                       ; 57h
@@ -238,7 +241,7 @@ f_getdta:                       ; 57h
         xor a
         ret
 f_getvfy:                       ; 58h
-        ld a,(verify)
+        ld a,(VERIFY)
         ld b,a
         xor a
         ret
@@ -249,7 +252,7 @@ f_error:                        ; 65h
         ld (hl),a
         ret
 f_dosver:                       ; 6Fh: the kernel's version, and MSXDOS2.SYS's, which is not there
-        ld bc,0220h
+        ld bc,KERNEL
         ld de,0
         xor a
         ret

@@ -24,11 +24,19 @@ ms_fiel:
                 inc     hl
 mfl_n:
                 call    hkd_byt             ; A = E = the file number
-                jr      z,mfl_syn           ; nothing follows: 2, before the file is looked at
+                jp      z,mfl_syn           ; nothing follows: 2, before the file is looked at
                 push    hl
                 call    ms_blk              ; HL = the block; raises 52 / 59
                 push    hl
-                call    mfl_rec             ; HL = the block's record; a device's file has none: 5
+                ; FIELD (disk/kernel-console.asm): HL = a block -> HL = its record.
+                ld      de,4
+                add     hl,de
+                ld      a,(hl)
+                cp      9                   ; a drive is 0 to 8
+                ccf
+                jp      c,fc_if_cy          ; a device's file has no record: Illegal function call
+                inc     de                  ; 9 - 4
+                add     hl,de
                 ex      (sp),hl             ; [the record]
                 ld      a,(hl)
                 cp      4
@@ -53,7 +61,7 @@ mfl_item:
                 call    hkd_byt             ; E = the width
                 push    de
                 call    skip_as
-                jr      nz,mfl_syn
+                jp      nz,mfl_syn
                 call    ms_strvar           ; DE = the variable
                 pop     bc                  ; C = the width
                 push    hl
@@ -67,7 +75,7 @@ mfl_item:
                 or      a
                 sbc     hl,de               ; CF iff it runs past the record: the variable stays as it was
                 ld      a,50                ; Field overflow
-                jr      c,hdg_raise
+                jp      c,hdg_raise
                 ld      (FLD_CUROFF),de
                 pop     de                  ; its place in the record
                 pop     hl
@@ -78,15 +86,6 @@ mfl_item:
                 ld      (hl),d              ; ... and the place
                 pop     hl
                 jr      mfl_item
-mfl_syn:
-                jp      hsy_syn             ; Syntax error
-ms_strfrm:
-                call    hkd_frm             ; FRMEVL
-ms_strchk:
-                ld      a,(FACTYP)
-                cp      3
-                ret     z
-                jr      mls_tm
 
 ; ms_lset / ms_rset -- H.LSET / H.RSET. Contract: disk/docs/hooks/H.LSET.md, H.RSET.md.
 ms_rset:
@@ -101,14 +100,46 @@ ms_lset:
                 push    de                  ; [the target's descriptor]
                 call    skip_sp
                 cp      $EF                 ; `=`
-                jr      nz,mfl_syn
+                jp      nz,mfl_syn
                 inc     hl
                 call    ms_strfrm
                 pop     de                  ; the target's descriptor
                 ex      (sp),hl
                 push    hl                  ; [the text] [NZ = RSET]
                 push    de
-                call    own_text            ; a target in the program's own text gets a copy first
+                ; DE = a string variable. When its text lies in the program (below VARTAB), it gets a copy in the string space, so
+                ; that LSET and RSET don't write into the program: STRINI ($6627), as ms_mkstr. DE and DAC kept.
+                ; Evidence: evidence/lsetown_probe.out.
+                push    de                  ; [the variable]
+                ex      de,hl
+                ld      a,(hl)
+                inc     hl
+                ld      e,(hl)
+                inc     hl
+                ld      d,(hl)              ; DE = its text
+                or      a
+                jr      z,own_end           ; an empty string
+                ld      hl,(VARTAB)
+                scf
+                sbc     hl,de
+                jr      c,own_end
+                push    de
+                ld      ix,$6627            ; A bytes: DE = the new place, DSCTMP = [length, place]
+                call    hkd_calbas
+                pop     bc                  ; the old text
+                pop     hl
+                push    hl
+                inc     hl
+                ld      (hl),e
+                inc     hl
+                ld      (hl),d
+                ld      h,b
+                ld      l,c
+                ld      bc,(DSCTMP)
+                ld      b,0
+                ldir
+own_end:
+                pop     de
                 call    hkd_frestr          ; HL = the source's descriptor, its temporary freed
                 pop     de                  ; DE = the target's descriptor
                 ld      c,(hl)              ; C = the source's length
@@ -136,21 +167,38 @@ mls_copy:
                 inc     hl
                 inc     de
                 jr      mls_copy
-; f83_char -- may the character A = (HL) follow C in a field of a name? Cy = no: f83_chk refuses it, or C is a
-; blank and A is not. A, BC, DE, HL kept.
-f83_char:
-                call    f83_chk
-                ret     c
-                cp      ' '
-                ret     z                   ; NC
-                ld      a, c
-                call    is_blank            ; Cy = C is a blank
-                ld      a, (hl)
+wf_count:
+                call    fcf_count           ; DE = the free clusters, counted up to BC (kept), in the FAT image as
+                ex      de, hl              ; FOPEN / FMAKE left it: no mount, as the CF-3300 (no FAT read at a growing WRBLK,
+                                            ; evidence/AE_blkseccache_grow.out); a disk taken out fails at the first sector read
+                sbc     hl, bc              ; instead (fcf_count's Cy = 0). CF iff free < needed
                 ret
 mls_end:
                 call    mls_bl              ; LSET: the blanks after the bytes
                 pop     hl                  ; the text past the statement
                 jp      stmt_ret
+mna_end:
+                jp      nz,msn_rdf          ; a failed read (Cy)
+mna_back:
+                ld      l,(ix+34)
+                ld      h,(ix+35)
+                ld      a,(ix+33)
+                or      a
+                jr      nz,mna_set
+                or      h
+                or      l
+                jr      z,mna_set           ; an empty file
+                dec     hl                  ; it stood at the next record's start
+mna_set:
+                ld      (ix+35),h
+                ld      h,l
+                ld      l,0
+                call    set_rr
+                call    din_held
+                ld      (hl),$1A
+                call    hl_3
+                ld      (hl),c
+                ret
 ; num_chk -- the value's type (VALTYP): a string is Type mismatch, else CF = an integer. A = the type.
 num_chk:
                 ld      a,(FACTYP)
@@ -160,23 +208,17 @@ mls_tm:
                 ld      a,13                ; Type mismatch
 hdg_raise:
                 jp      hk_err_exit         ; A = the code; never returns
-rdrnd_ex:
-                call    rr_rec
-                ; +28..31 = the record's cluster and its index in the chain (record 199 of a
-                ; 200-record file -> $198 / $18 on the CF-3300): rrnd_position left FAT_CURCLUS on the
-                ; record's cluster; the index comes from the record's sector in the file (RR >> 2: four
-                ; 128-byte records a sector), through wrblk_fcb_keep's cluster-cache tail.
-                call    hl_shr1
-                call    hl_shr1
-                ld      (WRBLK_CURSEC), hl
-                jp      wfk_cache
-; drv_ff -- fcb_drv's check: no such drive is answered here, for the body's caller, as a file that is not there.
+; drv_ff -- fcb_drv's check: an impossible name (name_fcb) and a drive that does not exist are answered here, for the body's
+; caller, as a file that is not there. The name goes into SRCH_NAME. Clobbers AF, BC, HL.
 drv_ff:
-                call    drv_chk
+                push    de
+                call    name_fcb
+                pop     de
+                call    nc, drv_chk
                 ret     nc
                 pop     hl
                 pop     hl                  ; the body's own return
-                jp      fren_miss
+                jp      ds_none
 ; mpd_scan -- a name without a drive prefix: no `:` in it is a disk name on the default drive. HL = the
 ; name, E = its length; HL, DE and BC kept.
 mpd_scan:
@@ -271,13 +313,13 @@ drv_cnt:
                 ccf
                 pop     hl
                 ret
-; kr_avail -- k47b2_run's (disk/kernel.asm) first two limits: B := min(B, what the file has left, 512 - RDBLK_BUFPOS).
-kr_avail:
-                call    fcb_left
-                call    z, kr_clip          ; under 64 KB left: n <= it
-                ld      hl, 512
-                ld      de, (RDBLK_BUFPOS)
-                jp      kr_clip_sub
+lpe_end:        ld      ix,(DPBLIST)
+dos_handoff_keep:
+                xor     a
+                ld      ($F23B), a          ; no printer echo
+                ld      ($F237), a          ; the console's column: TAB expansion starts clean
+                scf                         ; Cy = 1 -> step-7 "load the system" entry
+                jp      boot_callc          ; a DOS disk JPs into MSXDOS.SYS (no return), a data disk returns to our caller
 ; conout_tab ($09): emit spaces to the next 8-column stop (at least one). conout_emit_e does
 ; col++ per space and returns A = the new column, so the loop re-tests A & 7. The stop is the
 ; LOGICAL column ($F237), not the screen cursor (§5.3). Exits A=$00 as stock does (§8.1).
@@ -286,7 +328,7 @@ conout_tab:
                 push    de                  ; preserve caller DE (loop clobbers E with $20)
 conout_tab_loop:
                 ld      e, $20              ; a space
-                call    conout_emit_e       ; CHPUT ' ' + col++ ; returns A = the new column
+                call    conout_echo         ; CHPUT ' ' + col++ ; returns A = the new column
                 and     $07                 ; stop at an 8-column boundary
                 jr      nz, conout_tab_loop
                 pop     de                  ; restore caller DE
@@ -329,21 +371,21 @@ conout_body:
                 push    af                  ; preserve caller AF/flags before any check
 conout_not_dispatch:
                 call    con_chk             ; the waiting key looked at
-                ld      a, (PRN_ECHO)       ; Ctrl-P's printer echo: the char to the
-                dec     a                   ; printer too. Only when exactly 1: under BASIC the cell keeps
-                call    z, lstout_body      ; the RAM fill $FF. lstout_body keeps BC/DE/HL.
                 ld      a, e                ; char arrives in E ($5454 CONOUT contract)
                 cp      $09                 ; TAB? -> expand to the next 8-column stop
                 jr      z, conout_tab
-                call    conout_emit_e       ; CHPUT the char + $F237 column bookkeeping
+                call    conout_echo         ; CHPUT the char + $F237 column bookkeeping
                 pop     af                  ; restore caller AF/flags (pushed at entry)
                 ld      a, e                ; return A := E (the emitted char, §5.1)
                 ret
-; msr_have -- A = B, Z when it is 0: a tail of disk/kernel-chanrand.asm's record read.
-msr_have:
-                ld      a,b
-                or      a
-                ret
+; rrnd_sector: recover the absolute logical sector number rrnd_position's seek loop last landed on
+; (FAT_CLUSSEC - 1, FAT_CURCLUS as-is).
+;   out: DE = absolute logical sector number; trashes AF, BC, HL
+rrnd_sector:
+                ld      a, (FAT_CLUSSEC)
+                dec     a                   ; the seek loop's sector: FAT_CLUSSEC - 1
+                ld      hl, (FAT_CURCLUS)
+                jp      clus_sec            ; DE = the absolute sector
 ; --- console / info functions at $F37D (oracle; MSX2 TH BDOS) ---
 ; Both references answer these from a BASIC program. Most bodies serve the same functions under
 ; MSX-DOS (the k_ entries); the DOS kernel finishes their registers there, so where the measured
@@ -439,11 +481,11 @@ dout_pos:
                 ds      $5445 - $, $00  ; entry at $5445
 k_5445:
                 jp      conin_body      ; $5445: BDOS $01 CONIN canonical entry
-; dout_secread -- FAT_DBUF := the sector at (FAT_CURCLUS, FAT_CLUSSEC). Cy = I/O error. The address
-; arithmetic is clus_sec, shared with the random record engine's chain walk (frnd_locate).
-dout_secread:
-                call    fwr_sec             ; DE = the sector
-                jp      rs_dbuf
+; bin_wr -- NZ: the file in use is written (BSAVE), Z: read (BLOAD). HL := its block.
+bin_wr:
+                ld      hl,(PTRFIL)
+                bit     1,(hl)
+                ret
                 ds      $544E - $, $00  ; entry at $544E
 k_544E:
                                         ; $544E: BDOS $08 INNOE canonical entry
@@ -541,23 +583,12 @@ dw_char:
                 jp      z, conout_body
                 jr      lstout_body
 ; dpb_mnt: fat_mount's success tail: the drive number at +0, the encoding from +1 (dpb_fill), then
-; A = 0 / Cy = 0 as fat_mount always returned. Trashes BC, DE, HL.
+; A = the root's first sector and Cy = 0, which img_load takes. Trashes BC, DE, HL.
 dpb_mnt:
                 call    dpb_ptr
                 ld      (hl), a             ; +0 = the drive (0 / 1)
                 inc     hl
                 jp      dpb_fill
-; dsl_say -- the swap prompt's text (dsel_bdos). CR LF first, at column 1
-; too: the CF-3300's blank row. fmt_pr prints from BASIC and from MSX-DOS alike.
-;   in   A = the new drive's letter. Keeps IX.
-dsl_say:
-                push    af
-                ld      hl,dsl_text_1
-                call    fmt_pr
-                pop     af
-                call    fmt_echo            ; the drive letter
-                ld      hl,dsl_text_2
-                jp      fmt_pr              ; ":" CR LF "and strike a key when ready"
 ; k402d_body -- the $402D entry MSXDOS.SYS calls: this disk ROM's slot, also as the second one: a DOS 2 kernel's
 ; prompt ($F24F) asks for it and comes back to page 1 by it. Out: A = the slot ID, page 1's, with
 ; the flags of `or a`, B = 0, DE kept. In an expanded slot C = $80 + its primary slot and HL = that slot's SLTTBL cell ($FCC5 + it),

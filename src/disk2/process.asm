@@ -45,6 +45,10 @@ fk_3:   inc hl
         ld b,(hl)               ; processes count from 1
         xor a
         ret
+; What ends a process: its memory is free again, and jointab gets the numbers of its handles' records.
+joinsave:
+        call freepid
+        ld de,jointab
 ; The record's number of every handle, 0: closed, to DE.
 hndsave:
         ld hl,handles
@@ -81,7 +85,21 @@ nu_1:   add hl,de
 ; HL = the end of what grows from envbeg on: the environment, and then for every process that waits 64 bytes, its table of handles.
 ; Keeps DE.
 lowend: ld hl,(envbeg)
-        call envleft
+        ; BC = how many bytes there are from HL to the last 0, that one included
+        push hl
+vl_1:   ld a,(hl)
+        or a
+        jr z,vl_2
+        call envskip
+        jr vl_1
+vl_2:   inc hl
+        pop bc
+        push bc
+        or a
+        sbc hl,bc
+        ld b,h
+        ld c,l
+        pop hl
         add hl,bc
         ld a,(level)
         ld b,a                  ; 64 * the level
@@ -133,9 +151,7 @@ jo_lp:  ld a,(level)            ; level by level: the parent is back first, then
         dec a
         jr z,jo_end
         push bc
-        call freepid
-        ld de,jointab
-        call hndsave
+        call joinsave
         ld hl,level
         dec (hl)
         call lowend
@@ -159,9 +175,7 @@ jo_end: call flushall
         ld bc,0                 ; the program that called knows its child's code
         ld a,b
         ret nz
-        call freepid
-        ld de,jointab
-        call hndsave
+        call joinsave
         ld hl,handles
         ld de,handles + 1
         ld bc,HANDLES * 2 - 1
@@ -174,8 +188,11 @@ jo_end: call flushall
         ld c,a
         ret
 
-; Closes what is in jointab.
+; Closes what is in jointab. An abort of one of its writes comes to closerest: the others are closed too, and their changes are lost, as
+; on 2.20.
 closeall:
+        ld c,1
+closerest:                      ; C <> 1: without writing
         ld hl,jointab
         ld b,HANDLES
 cl_1x:   ld a,(hl)
@@ -189,6 +206,8 @@ cl_1x:   ld a,(hl)
         push hl
         pop ix
         dec (ix+R_REFS)
+        dec c
+        jr nz,cl_3
         bit 7,(ix+R_DEV)
         jr z,cl_3
         bit F_DEAD,(ix+R_FLAG)
@@ -479,20 +498,4 @@ strsize:                        ; HL = the size of the string at HL, with its 0.
         call es_one
         or a
         sbc hl,de
-        ret
-envleft:                        ; BC = how many bytes there are from HL to the last 0, that one included. Keeps HL.
-        push hl
-vl_1:   ld a,(hl)
-        or a
-        jr z,vl_2
-        call envskip
-        jr vl_1
-vl_2:   inc hl
-        pop bc
-        push bc
-        or a
-        sbc hl,bc
-        ld b,h
-        ld c,l
-        pop hl
         ret

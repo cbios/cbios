@@ -33,19 +33,7 @@ f_gdate:                        ; 2Ah: HL = the year, D = the month, E = the day
         pop af
         push af
         push de
-        call weekday
-        pop de
-        pop bc
-        push af
-        ld l,b
-        ld h,0
-        ld bc,1980
-        add hl,bc
-        pop af
-        ret
-
-; A = the day of the week of day E of month D, A years from 1980.
-weekday:
+        ; A = the day of the week of day E of month D, A years from 1980.
         ld c,a                  ; a day more per year, and one more for every leap year that has had its 29 February
         ld a,d
         cp 3
@@ -66,7 +54,16 @@ wk1:    sra a
 wk2:    sub 7
         jr nc,wk2
         add a,7
+        pop de
+        pop bc
+        push af
+        ld l,b
+        ld h,0
+        ld bc,1980
+        add hl,bc
+        pop af
         ret
+
 
 bad:    ld a,0FFh
         ret

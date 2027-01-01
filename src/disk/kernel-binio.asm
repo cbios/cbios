@@ -76,7 +76,7 @@ bsv_rng:
                 jp      nz,bld_vram         ; ,S: through the free RAM, as BLOAD ,S
                 xor     a
                 ld      (FLBMEM),a
-                call    bsv_blk             ; the RAM, one WRBLK straight from the start (the CF-3300's last)
+                call    wr_blk              ; the RAM, one WRBLK straight from the start (the CF-3300's last)
                 jp      bin_end
 ; bsv_arg -- Z: a `,` was there, HL on the argument's first character, in A. NZ: no `,`. BC, DE kept.
 bsv_arg:
@@ -157,63 +157,12 @@ bld_ofs:
                 jp      nz,bld_vram
                 call    rd_blkc
                 jp      bin_end
-; sfirst_body: BDOS SFIRST ($11): find the first matching root-dir entry.
-;   in:  DE -> search FCB (name pattern at DE+1) ; out: A=$00 found / $FF none
-; SFIRST is "from the start, then SNEXT". The index is reset before the mount, so a SFIRST whose mount fails
-; leaves it reset; fat_mount and the DTA copy do not read it.
-snx_full:
-                call    fat_mount           ; no image: the full mount
-                jr      c, ds_none          ; disk error -> no entry
-snx_go:
-                ; falls through
-
-; dirscan_match: walk the root dir from the entry behind BDOS_SRCHIDX; on the first entry matching the pattern (name_cmp,
-; `?` = any) copy its drive byte + 32-byte image to the DTA, leave its index in BDOS_SRCHIDX, return
-; A=$00. On a $00 end-mark, past the root, or a read error, return A=$FF. Each entry comes from fr_entry by
-; its index, which reads a root sector only when it changes; a
-; sector held across calls is served by the read cache's tag (DIR_TAG), as the references read it once.
-dirscan_match:
-                ld      hl, BDOS_SRCHIDX
-                inc     (hl)
-                ld      hl, (BDOS_SRCHIDX)  ; a byte
-                ld      h, 0
-                call    fr_entry            ; HL = the entry in FAT_MBUF; Cy: past the root, or the read failed
-                jr      c, dsm_past
-                ld      a, (hl)
-                or      a
-                jr      z, dsm_end          ; $00 = end of directory -> exhausted
-                cp      $E5
-                jr      z, dirscan_match    ; deleted entry -> skip
-                push    hl                  ; Z if the 8.3 name matches the pattern and attr_hl lets the entry
-                call    nc_ptr              ; by: not the volume label, nor a hidden, system or
-                pop     hl                  ; directory entry, unless the FCB asked for them
-                jr      nz, dirscan_match
-                call    dsm_last            ; a real entry matched: the search stopped there (DLOC steps 4, 5);
-                jr      dsm_found           ; sf_dev's made-up device entry does not pass here
-; ms_close -- the file at PTRFIL closed: its block's mode := 0, PTRFIL := 0. Out A = 0, HL = 0.
-ms_close:
-                ld      hl,(PTRFIL)
-                xor     a
-                ld      (hl),a
-                ld      h,a
-                ld      l,a
-                ld      (PTRFIL),hl
-                ret
-dsm_end:
-                call    dsm_last            ; the end mark: the search stopped there (FILES on an empty disk:
-                                            ; $00, evidence/MSTATE_cf.out)
-dsm_past:
-                ld      hl, BDOS_SRCHIDX
-                dec     (hl)                ; another SNEXT ends here again
-; ds_none: no (more) matching entry: A $FF, carry set, HL $00FF. Both references set the carry on every $FF
-; answer (disk/docs/bdos/SFIRST.md, Errors); HL $00FF is the CF-3300's after an SFIRST that finds nothing.
-; fren_miss is FOPEN's miss exit (clr_f306, scf, A $FF).
-; Evidence: evidence/AE_carry_sfirst.out.
-ds_none:
-                ld      hl, $00FF
-fren_miss:
-                call     clr_f306   ; dispatcher-flag rule
-                scf
-frm_ff:
-                ld      a, $FF
+; ed_at -- HL := ED_LINE + B.
+ed_at:
+                ld      a, b
+                add     a, low ED_LINE
+                ld      l, a
+                adc     a, high ED_LINE
+                sub     l
+                ld      h, a
                 ret

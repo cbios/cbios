@@ -58,23 +58,26 @@ fd_field:
         pop bc
         pop ix                  ; the end
         ex (sp),hl              ; HL = the place; [the text]
-        ld a,c
-        ld (de),a
-        inc de
-        ld a,l
-        ld (de),a
-        inc de
-        ld a,h
-        ld (de),a
+        push hl
         ld b,0
         add hl,bc
+        ex (sp),hl              ; [the next place]
+        push de                 ; [the variable]
+        ex de,hl                ; DE = the place
         push ix
-        pop de
-        ex de,hl
+        pop hl
         or a
         sbc hl,de
+        sbc hl,bc
         ld a,X_FIELD
-        jp c,raise
+        jp c,raise              ; before the variable changes
+        pop hl
+        ld (hl),c
+        inc hl
+        ld (hl),e
+        inc hl
+        ld (hl),d
+        pop de
         pop hl
         push de
         push ix
@@ -90,9 +93,20 @@ ls_0:   ei
         push de                 ; [the variable]
         ld a,0EFh               ; =
         call expect
-        call strexp
-        ld c,a                  ; DE, C: the text
+        call frmevl
+        ld a,(VALTYP)
+        cp 3
+        jp nz,tmerr
         ex (sp),hl              ; HL = the variable; [BASIC's text]
+        push hl
+        call ownstr             ; while the text is still a value BASIC looks after: this can move the strings
+        call frestr
+        ld c,(hl)
+        inc hl
+        ld e,(hl)
+        inc hl
+        ld d,(hl)               ; DE, C: the text
+        pop hl
         ld b,(hl)
         inc hl
         ld a,(hl)
@@ -122,6 +136,37 @@ ls_3:   dec c
         call ls_bl
         pop hl
         jp stmtret
+; HL = a string variable. When its text lies in the program, below VARTAB, it gets a copy in the string space, so that LSET and RSET do not write into the
+; program (evidence/lsetown_probe.out). Out of string space is BASIC's error.
+ownstr: ld a,(hl)
+        or a
+        ret z
+        push hl
+        inc hl
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        ld hl,(VARTAB)
+        scf
+        sbc hl,de
+        pop hl
+        ret c
+        push hl
+        push de
+        ld ix,B_STRINI
+        call calb               ; DE = A bytes of the string space, described in DSCTMP
+        pop bc
+        pop hl
+        inc hl
+        ld (hl),e
+        inc hl
+        ld (hl),d
+        ld h,b
+        ld l,c
+        ld bc,(DSCTMP)
+        ld b,0
+        ldir
+        ret
 ls_bl:  inc b
 ls_4:   dec b
         ret z

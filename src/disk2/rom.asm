@@ -36,6 +36,7 @@ init:   ld a,(DEVICE)
         jr c,in_go
         ld a,0FFh
         ld (DEVICE),a
+        call BEEP               ; the key has been seen
         jp extinit
 in_go:  di
         call staletimi
@@ -80,8 +81,11 @@ in_stk: ld hl,DEVICE
         call clear
         xor a
         jr in_cells
-in_late:                        ; another disk ROM came first. On a turbo R it starts as if we were not there when DOS 1 is wanted: nothing of
-        ld a,(MSXVER)           ; it has been touched yet
+in_late:                        ; another disk ROM came first. A kernel of our number or a newer one stays the master (evidence/kernelyield_probe.out)
+        ld a,(DOSVER)
+        cp KERNEL / 16
+        ret nc
+        ld a,(MSXVER)           ; on a turbo R it starts as if we were not there when DOS 1 is wanted: nothing of it has been touched yet
         cp 3
         jr c,in_2nd
         call bascart
@@ -95,8 +99,11 @@ in_cells:
         ld hl,RAMAD0
         ld b,MASTER + 1 - RAMAD0
         call clear
-        ld a,22h
-        ld (DOSVER),a           ; from here on already: a ROM after us can see it
+        ld hl,STARTCLR          ; a Nextor behind us counts on zeros: no version of Nextor's yet in NEXTORVER and the four cells
+        ld b,NEXTORVER + 5 - STARTCLR ; after it, no start drive in BOOTDRV, and the first cell of the range
+        call clear
+        ld l,low DOSVER         ; from here on already: a ROM after us can see it
+        ld (hl),KERNEL / 16
         ld a,6                  ; CTRL held: no second drive on a single mechanism
         call SNSMAT
         and 2
@@ -384,8 +391,9 @@ st_dev: xor a
         call dos1disk
         jp c,st_dos1
 st_r800:
-        ld a,82h                ; and DOS 2 is for the R800, as 2.30 and 2.31 have it
+        ld a,81h                ; the R800 without its DRAM mode, which hides the last four segments: they are counted
         call CHGCPU
+        di
 st_dos2:
         call pickmap
         ld a,c
@@ -410,12 +418,12 @@ st_dos2:
         add hl,de
         or a
         sbc hl,bc
-        ld (DOSLOW),hl
+        ld (RESV_TOP),hl
         ld de,rompage1 - SLOTS
         add hl,de
         ld (ROMPAGE1 + 1),hl    ; from here on `down` works
         ld hl,0
-        ld (DOSLOW + 2),hl
+        ld (RESV_TOP + 2),hl
         ld hl,INITTOP - DOS2TOP
         add hl,bc
         ld b,h
@@ -425,6 +433,11 @@ st_dos2:
         pop af
         call tomapper
         call ramslot
+        ld a,(MSXVER)
+        cp 3
+        ld a,82h                ; now with it: DOS 2 is for the R800 in that mode, as 2.30 and 2.31 have it
+        call nc,CHGCPU
+        di
         push bc
         push ix
         call install
@@ -439,11 +452,11 @@ st_dos2:
         ld a,0C9h
         ld (H_RUNC),a           ; who had it before is not called, and the hook is free
         call bascart            ; BASIC sees to it by itself
-        jr nz,st_end
-st_dos: ld a,7                  ; the bell, and an empty screen
+        jr z,st_dos
+        call absinit
+        jr st_end
+st_dos: ld a,7                  ; the bell
         rst 18h                 ; OUTDO, as 2.20
-        ld a,12
-        rst 18h
         call boot
         ld a,0F3h
         ld (WARMF),a
@@ -512,7 +525,7 @@ basicvar:
         ld (hl),b
         ld de,CV_X - CV_RL
         add hl,de
-        ld (hl),'\'
+        ld (hl),' '             ; FILNAM gets blanks for a path, as with the original kernels
         ret
 
 ; Disk BASIC's hooks: RST $30, this ROM's slot, the entry, RET. Changes AF, BC, DE, HL.
@@ -1017,7 +1030,7 @@ is_3:   ld (hl),a
         call romslot
         pop de
         ld (MASTER),a
-        ld a,22h
+        ld a,KERNEL / 16
         ld (DOSVER),a
         ld hl,DRVTBL            ; the drives of all disk ROMs
         ld bc,4 * 256
@@ -1391,7 +1404,7 @@ re_2:   push hl
         ld (hl),b
         pop hl
         jr reloc
-; HL = where the page-3 part has what lies at HL nominally: as much lower as the routine behind ROMPAGE1 is than its label. Not by DOSLOW: a
+; HL = where the page-3 part has what lies at HL nominally: as much lower as the routine behind ROMPAGE1 is than its label. Not by RESV_TOP: a
 ; program that keeps memory for itself lowers that. Changes BC and carry.
 down:   ld bc,(ROMPAGE1 + 1)
         add hl,bc

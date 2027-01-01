@@ -241,7 +241,7 @@ isstop: cp '\'
         ret z
         jp isend
 
-; A = the device that pat names, or FFh and carry. What follows its dot does not matter.
+; A = p_dev = the device that pat names, or FFh and carry. What follows its dot does not matter.
 isdev:  ld hl,devnames
 iv_dev: ld c,(hl)
         inc hl
@@ -261,15 +261,16 @@ iv_sp:  ld a,(de)
         djnz iv_sp
         ld a,c
         or a
-        ret
+        jr iv_end
 iv_next:
         inc hl
         djnz iv_next
 iv_nx1: ld a,(hl)
         inc a
         jr nz,iv_dev
-        ld a,0FFh
+        dec a
         scf
+iv_end: ld (p_dev),a
         ret
 
 ; From the string in pathbuf to its last item. Out: p_dev; when that is FFh: IY = the drive, d_dir = the directory, pat = the last item.
@@ -304,7 +305,6 @@ wk_ok:  ld a,(w_dirs)
         or (hl)
         jr nz,wk_0
         call isdev              ; a device without a directory: the drive does not matter
-        ld (p_dev),a
         jr c,wk_0
         call savename
         jr wk_junk
@@ -343,7 +343,6 @@ wk_lp:  ld (p_cur),hl
         ld hl,(p_cur)
         jr wk_lp
 wk_end: call isdev
-        ld (p_dev),a
         ld a,(w_dirs)
         or a
         jr nz,wk_dir
@@ -353,7 +352,7 @@ wk_junk:
         ld a,(p_junk)
         or a
         ret z
-        jp wk_bad
+        jr wk_bad
 
 ; The directory that the string in pathbuf names: d_dir. Carry, and A = the error.
 walkdir:
@@ -423,7 +422,7 @@ isend:  cp 21h
         push bc
         ld hl,endchars
         ld bc,ENDCHARS
-        cpir
+is_tab: cpir
         pop bc
         pop hl
         scf

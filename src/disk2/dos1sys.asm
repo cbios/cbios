@@ -28,9 +28,11 @@ sys:    push af
         jp SYSTEM
 
 ; $50A9, at every return to COMMAND.COM: what is still in the sector buffers goes to the disk. Keeps HL. Out: A = 0.
-flush:  ld bc,0FF5Fh            ; all drives
+flush:  push hl
+        ld bc,0FF5Fh            ; all drives
         ld d,0                  ; the buffers stay valid
         call sys
+        pop hl
         xor a
         ret
 

@@ -48,16 +48,6 @@ ms_row:
                 jp      z,a0_ix
                 call    dout_row            ; A = the file number: HL = its row
                 jp      hl_ix
-; dskio_bump -- the frame moved on by one sector: its buffer, its number, the count left.
-dskio_bump:
-                inc     (ix+DF_DEST+1)
-                inc     (ix+DF_DEST+1)      ; + 512
-                inc     (ix+DF_LSEC)
-                jr      nz, dbp_cnt
-                inc     (ix+DF_LSEC+1)
-dbp_cnt:
-                dec     (ix+DF_CNT)
-                ret
 ; din_fetch -- A = an INPUT channel's next record byte, +6 moved onto it; at the record's last index (255, or
 ; (size - 1) mod 256 once the random record has reached the size: the file's last record) the next record is
 ; loaded first (din_fill, disk/kernel.asm). CF = none (Z and A as din_fill's). In HL = the block's +3 (din_peek's
@@ -104,27 +94,16 @@ wrblk_size_set:
                 ld      de, WRBLK_MULACC
 ; fcb16_de -- the FCB's +16..19 := the 4 bytes at DE. Clobbers BC, DE, HL.
 fcb16_de:
-                call    fcb_16
+                ; HL := the address of the FCB's +16, its size. BC = 16; flags: only Cy = 0.
+                push    ix
+                pop     hl
+                ld      bc, 16
+                add     hl, bc
                 ex      de, hl              ; DE = the FCB's size, +16
 ; copy4 -- (DE) := the 4 bytes at HL. Clobbers BC; HL / DE end past the copy.
 copy4:
                 ld      bc, 4
                 ldir
-                ret
-; chd_top -- IX = the address of the first word BASIC keeps: its entry SP + the frame + IY. AF, DE kept.
-chd_top:
-                push    af
-                push    de
-                ld      ix,6                ; DE, AF, our return
-                add     ix,sp               ; the SP ch_drop is entered with
-                push    iy
-                pop     de
-                add     ix,de
-                call    cf_frame
-                ld      e,a                 ; the frame (D = 0: IY < 256)
-                add     ix,de
-                pop     de
-                pop     af
                 ret
 ; (The ROM header's CALL handler, disk/kernel-basent.asm.)
 ; BLOAD: BASIC's $4AFF (H.FINP; A = 0), then its own end of a BLOAD ($6EF4), which closes file 0, calls the loaded code for `,R` and
@@ -176,8 +155,9 @@ fac_free:
                 ret
 ; bde_err -- A = the disk error's code after a call through $F37D (bde_ret; the answer's AF on the stack). While Disk BASIC runs
 ; ($F368 a RET, hrunc_tail's) and no program has put a handler at DISKVE, it is BASIC's error, as on the original machines.
-; Not a full disk (66): that is an answer. Nor in a boot sector or MSX-DOS. Evidence: evidence/bdosprot_probe.out.
+; Not a full disk (66) and no place in the directory (67): these are answers. Nor in a boot sector or MSX-DOS. Evidence: evidence/bdosprot_probe.out, probes/basic/answers/kanjifcb.out.
 bde_err:
+                and     $FE
                 cp      66
                 jr      z, bde_no
                 ld      a, (DISKVE + 1)
@@ -252,7 +232,7 @@ ms_getp:
                 ld      a,(hl)
                 and     a                   ; Z = not open, CF clear: the flags the reference leaves
                 ld      iy,4
-                jr      ch_drop
+                jp      ch_drop
 ; dnb_z -- a ^Z from CON (dnb, disk/runtime.asm): first on its line it is the last byte delivered, the line's
 ; LF echoed (not delivered), and +24 := $BF; after other keys it is an ordinary key. E = its index.
 dnb_z:
@@ -265,16 +245,6 @@ dnb_z:
                 ld      a, $1A
 dnb_ok_x:
                 jp      dnb_ok
-fmt_t_paren:    db      ") ",0              ; (disk/kernel-dskfmt.asm)
-; hke_cp -- the string at HL goes behind what is at DE, without its 0; A = 0, HL past the 0, DE behind the copy.
-hke_cp:
-                ld      a, (hl)
-                inc     hl
-                or      a
-                ret     z
-                ld      (de), a
-                inc     de
-                jr      hke_cp
 ; ed_save -- the line into the buffer: [+1] := B, [+2..] := ED_LINE's B characters. Out: HL past the last.
 ; Keeps BC; trashes A, DE.
 ed_save:
@@ -319,6 +289,41 @@ wo_top:
                 ret     z
                 scf
                 ret
+f83_chk:
+                push    hl
+                ld      hl, f83_bad
+f83_tab:
+                cp      ' '
+                jr      c, f83_out
+                push    bc
+                ld      bc, 10
+                cpir
+                pop     bc
+                scf
+                jr      z, f83_out
+                or      a
+f83_out:
+                pop     hl
+                ret
+; month_len -- A := the length of month B (0 = January) in year 1980 + C.
+; Keeps BC, DE, HL.
+month_len:
+                ld      a, b
+                dec     a
+                jp      z, ml_feb
+                inc     a
+                cp      7                   ; 31 days: the even ones up to July (6), the odd ones from August
+                adc     a, 0                ; bit 0 set for those
+                or      30                  ; 30 or 31
+                ret
+fbp_baddrv:
+                ld      a, 62               ; Bad drive name
+                jp      fbf_raise
+; hl_plus_dbuf -- HL += FAT_DBUF (= SECTOR_BUF), DE = FAT_DBUF; Cy as the add leaves it.
+hl_plus_dbuf:
+                ld      de,FAT_DBUF
+                add     hl,de
+                ret
                 ds      $5C11 - $, $00
 ; k_5C11 -- a CF-3300 disk-kernel address that software calls: ROBOCOP.DSK's boot code CALSLTs $5C11
 ; (IY $87) with A $F1, BC 0, DE $8780, HL $8680. There it returns with no effect our own calls
@@ -326,25 +331,6 @@ wo_top:
 ; (measured). A bare `ret`, as the other bodiless canonical entries (k_4919 ..). Must stay at $5C11.
 ; Evidence: evidence/k5c11_run2.out, disk/docs/fixed/5C11.md.
 k_5C11:         ret
-; --- dos_clear_screen: blank the SCREEN-1 name table and home the cursor -----
-; (tier2-oi3-spec.md §2) Stock's DOS boot handoff clears the leftover BASIC power-on banner before the DOS
-; sign-on with a direct name-table fill of spaces (characterised black-box: 0 CHPUT form-feeds, no mode
-; switch) and homes the cursor (stock's CSRY/CSRX = $01/$01 at COMMAND.COM $0100), so A> lands at ROW09 as
-; on stock.
-;   (i) FILVRM ($0056): A=byte, BC=length, HL=VRAM addr -> VRAM[$1800..$1AFF] := $20 (768 = 32*24 SCREEN-1
-;       name-table cells; base $1800 as on both machines). Page 0 is still the main BIOS here: INIT calls this
-;       before dos_go maps RAM in.
-;   (ii) cursor-home: CSRY ($F3DC) := 1, CSRX ($F3DD) := 1 (documented work-area sysvars).
-; CLEAN-ROOM: FILVRM $0056 + the $1800/768 SCREEN-1 name-table geometry + CSRY/CSRX
-; $F3DC/$F3DD are all documented MSX BIOS ABI / work-area sysvars (cited, not decoded).
-dos_clear_screen:
-                ld      a, $20              ; A = space
-                ld      bc, $0300           ; BC = 768 = 32*24 name-table cells
-                ld      hl, $1800           ; HL = SCREEN-1 name-table base
-                call    $0056               ; FILVRM: VRAM[$1800..$1AFF] := $20
-                ld      hl, $0101           ; one word store
-                ld      ($F3DC), hl         ; CSRY := 1, CSRX := 1 (home row/col, 1-based)
-                ret
 mdg_ok:
                 ld      hl,0
                 ld      (PTRFIL),hl         ; PTRFIL := 0, A = 0, as the reference leaves them
@@ -385,6 +371,11 @@ ch_drop:
                 pop     af
                 exx
                 ret
+ep_full:
+                pop     af
+                pop     de
+                scf
+                ret
 ; dck_wr -- dbuf_chk's held sector written before a read into its buffer: when that fails, so does the read (Cy = 1).
 dck_wr:
                 pop     hl
@@ -404,25 +395,25 @@ fcb_first:
 sd_days:
                 ld      bc, -1980
                 add     hl, bc
-                jr      nc, sd_bad          ; before 1980
+                jr      nc, frm_ff          ; before 1980
                 ld      a, h
                 or      a
-                jr      nz, sd_bad
+                jr      nz, frm_ff
 sd_year:
                 ld      a, l
                 cp      120
-                jr      nc, sd_bad          ; after 2099
+                jr      nc, frm_ff          ; after 2099
                 ld      c, a                ; C = year - 1980
                 ld      a, d
                 dec     a
                 cp      12
-                jr      nc, sd_bad          ; month not 1..12 (0 wraps to 255)
+                jr      nc, frm_ff          ; month not 1..12 (0 wraps to 255)
                 ld      b, a                ; B = month - 1
                 dec     e                   ; E = day - 1 (day 0 wraps to 255)
                 call    month_len           ; A = this month's length (keeps DE)
                 dec     a
                 cp      e                   ; length - 1 < day - 1, tested in E
-                jr      c, sd_bad           ; past the month's last day
+                jr      c, frm_ff           ; past the month's last day
                 ld      l, e
                 ld      h, 0                ; HL = day - 1
 sd_mon:
@@ -450,7 +441,34 @@ sd_store:
                 ld      (DATE_DAYS), hl
                 xor     a
                 ret
-sd_bad:
+; snx_full: a search goes on after a full mount (an image is there but old). Its index is reset before the mount, so a SFIRST whose
+; mount fails leaves it reset; fat_mount and the DTA copy do not read it.
+snx_full:
+                call    fat_mount           ; no image: the full mount
+                jr      c, ds_none          ; disk error -> no entry
+; dirscan_match: walk the root directory from the entry behind BDOS_SRCHIDX (fat_find's walk, so what a search passes by is the same);
+; the first entry that matches goes to the DTA with the drive byte, its index to BDOS_SRCHIDX, A = 0. At the end mark, past the root
+; or after a read error: A = $FF, and the index is the one before, so another SNEXT ends there again.
+dirscan_match:
+                ld      hl, (BDOS_SRCHIDX)  ; a byte
+                inc     l
+                call    ff_index            ; HL = the entry, E = its index; or Cy, and HL = where the walk ended
+                jr      nc, dsm_idx
+                dec     l
+                ld      e, l
+dsm_idx:
+                ld      a, e
+                ld      (BDOS_SRCHIDX), a
+                jp      nc, dsm_found
+; ds_none: no (more) matching entry: A $FF, carry set, HL $00FF. Both references set the carry on every $FF
+; answer (disk/docs/bdos/SFIRST.md, Errors); L is A, as in CP/M. fren_miss: the same with HL left alone.
+; Evidence: evidence/AE_carry_sfirst.out.
+ds_none:
+                ld      hl, $00FF
+fren_miss:
+                call     clr_f306   ; dispatcher-flag rule
+                scf
+frm_ff:
                 ld      a, $FF
                 ret
 
@@ -506,17 +524,6 @@ gc_yr:
                 jr      c, gc_yrd           ; inside this year
                 inc     c
                 jr      gc_yr
-abs_ign:
-                ; After Ignore the CF-3300 returns A = $FF, B = 1, C = the code the handler
-                ; was given (bdos_dskio's B / C), DE = the sector, H = 1, L = $FF.
-                ; Evidence: evidence/XE2_ign_stock.out.
-                pop     hl                  ; (the count)
-                pop     de                  ; the sector
-                ld      hl, $01FF
-                ld      ($F306), a          ; dispatcher-flag rule (A = 0 here: the `inc a`
-                                            ; above gave Z); clr_f306 inlined
-                dec     a                   ; A = $FF
-                ret
 ; dp_err -- dskio_phy's F for a failure code A: 2 (past the disk) $41, 8 (a write past it) $11, 12 (a media byte
 ; not taken) $89, as both references. A write past the disk also leaves B = the count as entered (H), as the
 ; CF-3300 does after writing the sectors before the end (the VG-8020's NMS 1200 leaves the sectors not written).
@@ -537,14 +544,23 @@ gc_yrd:
                 add     hl, de              ; HL = the day of the year, from 0
                 ld      b, 0                ; B = month - 1
 gc_mon:
-                call    month_len
+                call    month_len           ; Cy = 0
                 ld      e, a
                 ld      d, 0
-                or      a
                 sbc     hl, de
                 jr      c, gc_mond          ; inside this month
                 inc     b
                 jr      gc_mon
+; dskio_bump -- the frame moved on by one sector: its buffer, its number, the count left.
+dskio_bump:
+                inc     (ix+DF_DEST+1)
+                inc     (ix+DF_DEST+1)      ; + 512
+                inc     (ix+DF_LSEC)
+                jr      nz, dbp_cnt
+                inc     (ix+DF_LSEC+1)
+dbp_cnt:
+                dec     (ix+DF_CNT)
+                ret
 ; spc_a -- A := the mounted drive's sectors per cluster: its DPB's cluster mask (+6) + 1, where the CF-3300 keeps
 ; it (no cell of its own). Keeps BC, DE, HL; trashes F.
 spc_a:
@@ -594,29 +610,6 @@ spd_lp:
                 ret     c
                 call    hl_shr1
                 jr      spd_lp
-; date_fat_word -- DE := DATE_DAYS as a FAT date word: (year - 1980) << 9 |
-; month << 5 | day (1984-01-01 = 0821h, 1999-12-31 = 279Fh). Trashes AF, BC, HL.
-date_fat_word:
-                call    gdate_core          ; HL = year, D = month, E = day
-                ; built in place in DE, one rotate of the month serving both bytes, and year - 1980
-                ; from L alone (1980 = $07BC; year - 1980 < 120)
-                ld      a, l
-                sub     $BC
-                add     a, a                ; (year - 1980) << 1: bits 15..9
-                ld      h, a
-                ld      a, d
-                rrca
-                rrca
-                rrca                        ; bit 0 = month >> 3, bits 7..5 = month << 5
-                ld      l, a
-                and     1                   ; month >> 3: bit 8
-                or      h
-                ld      d, a
-                ld      a, l
-                and     $E0                 ; (month << 5) & $E0: bits 7..5
-                or      e                   ; day: bits 4..0
-                ld      e, a
-                ret
 ; gin_dpb -- DPBLIST's word at HL := DE, a DPB there for drive C, a 720 KB disk's as on the references: a kernel sizes
 ; its sector buffer by them. HL, DE and C past it.
 gin_dpb:
@@ -657,12 +650,6 @@ rr_rec:
                 ld      a, (ix+35)
                 rla
                 ld      (ix+14), a
-                ret
-wf_count:
-                call    fcf_count           ; DE = the free clusters, counted up to BC (kept), in the FAT image as
-                ex      de, hl              ; FOPEN / FMAKE left it: no mount, as the CF-3300 (no FAT read at a
-                or      a                   ; growing WRBLK, evidence/AE_blkseccache_grow.out); a disk taken out
-                sbc     hl, bc              ; fails at the first sector read instead. CF iff free < needed
                 ret
 
 

@@ -4,7 +4,6 @@
 ; boot.asm -- from the kernel to MSX-DOS 2: the boot sector is called, MSXDOS2.SYS is read and started (System Specification 2.1 and 2.2; what
 ; it finds there: evidence/dos2k_boot_probe.out, and zerobas-dos's docs/interface/dos2.md). Part of bank 0; page 1 is this ROM all the time.
 
-INITXT  equ 006Ch
 TOTEXT  equ 00D2h
 
 ; CALL SYSTEM: the command is at (SECBUF), a length and its characters. When there is nothing to start, Disk BASIC starts again.
@@ -14,22 +13,31 @@ sysboot:
         ld hl,0FFFFh
         call setstate
         call saveslots
+        ld a,0C9h               ; no BASIC now
+        call absw
         ei
         call endproc
         ld a,(DRIVES)
         or a
         jp z,bo_basic
+        ld ix,TOTEXT            ; a text screen stays as it is
+        call ts_ix
         jr bo_go
-; A text screen, with the slot routines that are in page 0 now.
-txtscr: ld iy,(EXPTBL - 1)
-        ld ix,INITXT
-        ld a,(WARMF)
-        or a
-        jr z,ts_1
-        ld ix,TOTEXT            ; CALL SYSTEM: a text screen stays as it is
-ts_1:   call 001Ch
+; The main ROM's own start-up screen, on an MSX2 the one the clock chip keeps: the routine whose address stands at 7D2Fh there, as the MSX-DOS 1 disk ROM
+; does (disk/kernel-errtext.asm). The main ROM has to be in page 0 for it. What a boot sector then does to the screen stays: MSXDOS2.SYS finds it so.
+; Evidence: evidence/dos2k_screen.out.
+txtscr: ld hl,7D30h
+        call ts_rd
+        ld ixh,a
+        dec hl
+        call ts_rd
+        ld ixl,a
+ts_ix:  ld iy,(EXPTBL - 1)
+        call 001Ch
         ei
         ret
+ts_rd:  ld a,(EXPTBL)
+        jp 000Ch
 seldrv: ld c,0Eh
         jp SYSTEM
 ; b_state := HL; HL = b_himem then. Changes BC, DE.
@@ -59,7 +67,8 @@ endproc:
         jp SYSTEM
 
 ; At the machine's start. Returns when there is nothing to start.
-boot:   ld a,(DRIVES)
+boot:   call txtscr
+        ld a,(DRIVES)
         or a
         ret z
         ld hl,0
@@ -74,6 +83,8 @@ boot:   ld a,(DRIVES)
         ld (WARMF),a
         ei
 bo_go:
+        ld a,0C9h
+        call absw
         ld de,BOOTSEC
         ld c,1Ah
         call SYSTEM
@@ -111,11 +122,10 @@ bo_next:
         call seldrv
         jr bo_basic
 bo_1:   call seldrv
-        ld hl,(DOSLOW)          ; MSX-DOS has the memory up to the kernel's
+        ld hl,(RESV_TOP)          ; MSX-DOS has the memory up to the kernel's
         ld (HIMEM),hl
-        ld (DOSLOW + 2),hl      ; ASCII's MSXDOS2.SYS looks here; 0 until a disk is started, as on 2.20
+        ld (RESV_TOP + 2),hl      ; ASCII's MSXDOS2.SYS looks here; 0 until a disk is started, as on 2.20
         ld sp,BOOTSEC + 200h    ; C1FCh at its first instruction, as on 2.20: two calls
-        call txtscr             ; the boot sector finds it already (evidence/dos2k_bootscr.out)
         or a
         call bootsec
         call page0
@@ -144,7 +154,6 @@ bo_2nd:
         pop af
         jr nz,bo_old
         call stddta
-        call txtscr
         ld hl,0
         call setstate
         ld c,19h                ; the current drive
@@ -224,7 +233,7 @@ bo_4:   call oldslots
 
 ; The 512 bytes below what is reserved in page 3, by the kernel or by a program that starts BASIC again. HL = their address too.
 secplace:
-        ld hl,(DOSLOW)
+        ld hl,(RESV_TOP)
         dec h
         dec h
         ld (SECBUF),hl

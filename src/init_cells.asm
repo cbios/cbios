@@ -1,4 +1,4 @@
-; The system area from LINL40 to ASPCT2 at the start; init_ram (main.asm) copies it.
+; The system area from LINL40 to ASPCT2 at the start; chkram_done (main.asm) copies it.
 init_cells:
         IF LOCALE_BASIC = LOCAL_BASIC_JP
                 db      39              ; LINL40

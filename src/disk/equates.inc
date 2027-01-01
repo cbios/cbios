@@ -254,6 +254,7 @@ DF_DIR          equ     6       ; NOT-A-CELL: bit 0 set: a write (byte)
 DF_IFF          equ     7       ; NOT-A-CELL: 0 the caller had interrupts off, 1 on, more: windows spent (fdc_xfer) (byte)
 DBUF_TAG        equ     $F23F   ; the logical sector SECTOR_BUF holds, set only by SEQREAD's
                                 ; own load; $FFxx = nothing -- the CF-3300's data-buffer tag cell (2 B)
+KANJ_TAB        equ     $F30F   ; the first halves of a kanji: from one byte up to before the next, twice; zeros but in the kanji mode, where CALL KANJI writes them (4 B)
 DOSVER          equ     $F313   ; PUBLISHED: the version of an MSX-DOS 2 kernel, 0 without one (1 B)
                                 ; programs read it to know whether they have MSX-DOS 2. Evidence: evidence/filecells_probe.py.
 
@@ -304,6 +305,7 @@ HOOK_SLOT       equ     $F348   ; our slot byte = DRVTBL+0 itself (INIT copies i
 ; adds this cell. It is the published DRVTBL+3 ($F34B, the same value INIT puts
 ; there), inside the fixed area, which no claim takes from us.
 ; Evidence: evidence/AE_schemeD.md, evidence/AE_wasize.md.
+RESV_TOP        equ     $F349   ; the reserved top = DRVTBL+1 itself: the lowest address the disk system uses; BASIC and MSX-DOS stay below it (2 B)
 CLAIM_D         equ     $F34B   ; $4030's work-area value, GETWRK_AREA - N = DRVTBL+3 itself (2 B)
 VERIFY_F        equ     $F30D   ; (1 B) BDOS VERIFY: 0 off, else on, where the references keep it (evidence/doscells.out) -- verify_body
                                 ; stores E, INIT clears it, DSKIO's write reads each sector back while set
@@ -338,27 +340,24 @@ DOS_DTAPTR      equ     $F23D   ; disk work-area current-DTA cache (word, LE)
 ; writer of FAT_MBUF and a failed read or write through it; trusted only while IMG_ST bit 0 holds.
 ; Evidence: evidence/AE_dirtag.out, evidence/AE_closedir.out.
 DIR_TAG         equ     $F245   ; (1 B) $FF = none
-; FAT_IMG -- the mounted disk's whole FAT (copy 0), read by fat_mount (img_load) at every mount: the CF-3300's
-; drive-A image place, sized for its largest FAT, 3 sectors. A FAT over 3 sectors is refused
-; at the mount (the CF never reads one). Every FAT read and patch is here. A patch marks drive A's image dirty
+; FAT_IMG -- the mounted disk's whole FAT (copy 0, or copy 1 when that cannot be read), read by fat_mount (img_load) at every mount: the CF-3300's
+; drive-A image place, sized for its largest FAT, 3 sectors; no format has more. Every FAT read and patch is here. A patch marks the image dirty
 ; (IMG_ST bit 7) and img_flush writes the whole image to every copy at the
-; operation's end (the CF-3300's write-back); drive B's patch is still written through, its sector(s)
-; at once. Drive B's FAT goes to its own image, FAT_IMG_B, as on the CF-3300 (img_base picks by DSK_CURDRV;
-; one physical drive: only the current drive's image is valid, reloaded at every mount after a swap).
+; operation's end (the CF-3300's write-back). Drive B's FAT goes to its own image, FAT_IMG_B, as on the CF-3300 (img_base picks by DSK_CURDRV;
+; an image is loaded again at the first mount after a change of the drive, unless it waits to be written).
 FAT_IMG         equ     $E595   ; drive A's FAT image ($E595..$EB94, 1536 B)
 FAT_IMG_B       equ     $DF94   ; drive B's FAT image ($DF94..$E593, 1536 B): the CF-3300's place, above the two-drive
                                 ; HIMEM ($DF93); with CTRL held there is no B: and BASIC's file slots may cover it
-; IMG_ST -- the image's state, in the CF-3300's own cell just under A's
-; image. Bit 0: FAT_IMG holds drive A's disk's FAT, loaded by a full mount (img_load) and not
-; invalidated since. Set only by img_load with DSK_CURDRV = 0; cleared (img_inval, disk/kernel.asm) at INIT, at
-; every swap prompt, at the start of every full mount, by FORMAT, WRABS, DSKO$, a write through the $4010 entry,
-; and by any failed DSKIO in bdos_dskio. Read by fat_mount's skip (mnt_keep) and mnt_if.
-; With CTRL held FCB slot 6 covers it, as it covers the image.
-; Bit 7 = DIRTY -- the image holds FAT patches the disk does not (set by
-; fat_write_fat_entry on drive A; cleared by img_flush once every copy is written and read back). img_inval writes
-; a dirty image back before it clears the byte; mnt_keep's full mount and a failed transfer clear bit 0 only, so a
-; dirty image is never read over and a failed write-back is tried again.
-IMG_ST          equ     $E594   ; FAT image state: bit 0 = the current drive's image loaded and valid, bit 7 = dirty (1 B)
+; IMG_ST, IMG_STB -- the state of each image, in the CF-3300's own cells just under them (img_st gives the current drive's).
+; Bit 0: the image holds its disk's FAT, loaded by a full mount (img_load) and not invalidated since. Cleared (mk_full) at a change of
+; the drive, at the start of every full mount, by FORMAT, WRABS, DSKO$, a write through the $4010 entry, and by a failed DSKIO in
+; bdos_dskio; 0 at INIT. Read by fat_mount's skip (mnt_keep) and mnt_if.
+; Bit 7 = DIRTY -- the image holds FAT patches the disk does not (set by fat_write_fat_entry; cleared by img_flush). It stays when the
+; other drive is used, until this drive's file is closed or the disk system is reset. img_inval writes a dirty image back before it
+; clears the byte; mnt_keep's full mount and a failed transfer clear bit 0 only, so a dirty image is never read over.
+; With CTRL held FCB slot 6 covers A's, as it covers the image; B's is the program's memory then, and no B: exists.
+IMG_STB         equ     $DF93   ; drive B's FAT image state (C: and D: too): bit 0 = loaded and valid, bit 7 = dirty (1 B)
+IMG_ST          equ     $E594   ; drive A's FAT image state: bit 0 = loaded and valid, bit 7 = dirty (1 B)
 SRCH_NAME       equ     $F2B9   ; the 8.3 name a directory search looks for (11 B)
 
 ; --- BDOS / FCB layer (disk/PROVENANCE.md §BDOS interface) ------------------

@@ -12,12 +12,16 @@
 
 ; BASIC's own places: published in the MSX2 Technical Handbook, but for the three at the end (disk/inc/disk-equates.inc says how those are known)
 B_ERROR   equ 406Fh             ; the error E
+READYR    equ 409Bh             ; the prompt
 B_NEWSTT  equ 4601h             ; the next statement, from HL
 B_CHRGTR  equ 4666h
 B_FRMEVL  equ 4C64h
 B_GETBYT  equ 521Ch
 B_FILEVL  equ 6A0Eh             ; a file name's device: A = up to 8 for a drive; it raises the error for one it does not know
 B_FRMQNT  equ 542Fh             ; an address, -32768 to 65535
+B_DACADR  equ 5432h             ; the same of the number in DAC
+B_CONINT  equ 521Fh             ; the value in DAC as a byte: A, E, and D = 0. Its errors: Type mismatch, Overflow, Illegal function call
+B_INTIDX  equ 4756h             ; a number from 0 to 32767, to DE
 B_PTRGET  equ 5EA4h
 B_STRINI  equ 6627h
 B_FRESTR  equ 67D0h
@@ -111,6 +115,7 @@ X_DRIVE   equ 62
         jp h_stmt
         jp dbasic
         jp bsl
+        jp h_abort
 
 ; --- the ways back to BASIC ---
 
@@ -226,6 +231,54 @@ raise:  push af
         ld iy,(EXPTBL - 1)
         jp CALSLT
 
+; A program has ended itself (00h, 62h), or its own disk call met a disk error: A = the code, B = the disk's behind "aborted".
+; BASIC gives its error, or goes to its prompt.
+h_abort:
+        ei
+        cp E_ABORT
+        jr nz,ab_1
+        ld a,b
+ab_1:   or a
+        jr z,ab_ready
+        cp E_CTRLC
+        jr z,ab_ready
+        cp E_STOP
+        jr z,ab_ready
+        ld hl,ab_own
+        ld c,(hl)
+ab_2:   inc hl
+        cp (hl)
+        jr z,raise              ; no error of BASIC's: "Unprintable error"
+        dec c
+        jr nz,ab_2
+        call basicerr
+        jr raise
+ab_own: db 5, E_HDEAD,E_IHAND,E_NOPEN,E_NHAND,E_ACCV    ; only statements have an error for these
+ab_ready:
+        ld ix,READYR
+        ld iy,(EXPTBL - 1)
+        jp CALSLT
+
+; A call of the kernel from here: after a disk error it comes back, where a program's own ends the program. Registers as the call's.
+bsys:   push af
+        push hl
+        push de
+        ld a,0C9h
+        call absw
+        pop de
+        pop hl
+        pop af
+        call SYSTEM
+        push af
+        push hl
+        push de
+        ld a,0F7h
+        call absw
+        pop de
+        pop hl
+        pop af
+        ret
+
 ; Closes the handles in CV_H1 and CV_H2. Changes all.
 closeown:
         ld iy,(SECBUF)
@@ -238,14 +291,22 @@ co_1:   inc b
         ret z
         dec b
         ld c,45h
-        jp SYSTEM
+        jp bsys
 
 ; A call of the kernel that must succeed; dosq gives the error in A, NZ, and after a disk error the disk's.
 dos:    call dosq
         ret z
-dos_e:  call basicerr
-        jr raise
-dosq:   call SYSTEM
+; An error first writes out what waits for any drive, and an error from that takes its place, as on 2.20 (evidence/dos2k_errflush.out).
+dos_e:  push af
+        call flushq
+        pop bc
+        jr nz,de_1
+        ld a,b
+de_1:   call basicerr
+        jp raise
+flushq: ld bc,0FF5Fh            ; FLUSH, every drive
+        ld d,c
+dosq:   call bsys
         or a
         ret z
         cp E_ABORT
@@ -274,8 +335,8 @@ be_2:   ld a,c
         pop hl
         ret
 errtab: db E_NOFIL,53, E_FOPEN,64, E_EOF,55, E_IFNM,56, E_IPATH,56, E_PLONG,56, E_IDRV,62, E_DUPF,65, E_FILEX,65, E_DIRNE,65, E_DKFUL,66, E_DRFUL,67
-        db E_WPROT,68, E_NCOMP,69, E_WRERR,69, E_DISK,69, E_DATA,69, E_RNF,69, E_UFORM,69, E_SEEK,69, E_NDOS,69, E_BADFAT,60, E_NRDY,70, E_WDISK,70, E_WFILE,70
-        db E_FILRO,72, E_DIRX,73, E_NODIR,74, E_RAMDX,75, E_NHAND,67, E_NOPEN,59, E_IHAND,59, E_HDEAD,59, E_NORAM,7, E_DOT,56, E_IATTR,56, E_ACCV,61, 0
+        db E_WPROT,68, E_NCOMP,69, E_WRERR,69, E_DISK,69, E_DATA,69, E_RNF,69, E_UFORM,69, E_SEEK,69, E_NDOS,69, E_BADFAT,60, E_NRDY,70, E_WDISK,69, E_WFILE,69, E_VERFY,69
+        db E_FILRO,72, E_DIRX,73, E_NODIR,74, E_RAMDX,75, E_NHAND,67, E_NOPEN,59, E_IHAND,59, E_HDEAD,59, E_DOT,56, E_ACCV,61, 0BBh,62, 0C8h,60, 0CDh,65, 0
 
 ; --- BASIC's routines ---
 
@@ -305,12 +366,15 @@ blanks: ld a,(hl)
         jr blanks
 ; The statement must end at HL.
 endstmt:
-        call blanks
+        call isend
+        ret z
+        jp synerr
+; Z: the statement ends at HL, behind the blanks. Changes A, HL.
+isend:  call blanks
         or a
         ret z
         cp ':'
-        ret z
-        jp synerr
+        ret
 ; The next character must be A, and HL goes behind it.
 expect: push bc
         ld b,a
@@ -505,7 +569,24 @@ sn_r1:  ld a,(hl)
         push bc
         ld a,'\'
         jr z,sn_r2
-        cpir
+sn_r3:  ld a,(hl)               ; a \ that is no half of a kanji
+        call sn_lead
+        jr nc,sn_r4
+        inc hl
+        dec bc
+        ld a,b
+        or c
+        jr z,sn_r5
+        ld a,(hl)
+        jr sn_r6
+sn_r4:  cp '\'
+        jr z,sn_r2
+sn_r6:  inc hl
+        dec bc
+        ld a,b
+        or c
+        jr nz,sn_r3
+sn_r5:  dec a                   ; NZ: none
 sn_r2:  pop bc
         jp nz,nameerr
         ld h,d
@@ -541,7 +622,25 @@ sn_good:
         xor a
         ret
 ; A = a character of the name: to DE. Z: the last place. It does not come back for a \ or a colon.
-sn_chr: cp '\'
+; Of a kanji both bytes go, whatever the second one is. In the last place there is none: its first byte is left out, and the second one counts by itself.
+sn_chr: call sn_lead
+        jr nc,sn_one
+        ld a,c
+        dec a
+        jr z,sn_skip
+        ld a,b
+        dec a
+        ld a,(hl)
+        jr z,sn_put             ; nothing behind it
+        call sn_put
+        ld a,(hl)
+        jr sn_put
+sn_skip:
+        inc hl
+        dec b
+        dec c
+        ret
+sn_one: cp '\'
         jr z,sn_no
         cp ':'
         jr z,sn_no
@@ -552,7 +651,21 @@ sn_put: ld (de),a
         dec c
         ret
 sn_no:  pop af
-        jr sn_raw
+        jp sn_raw
+; Carry: A is the first byte of a kanji, on a Japanese machine. Keeps the registers.
+sn_lead:
+        push bc
+        ld b,a
+        ld a,(BASRVN)
+        and 0Fh
+        jr nz,sn_l1             ; NC
+        ld a,b
+        xor 20h                 ; 80h-9Fh and E0h-FCh
+        sub 0A0h
+        cp 3Dh
+sn_l1:  ld a,b
+        pop bc
+        ret
 sn_bad: jp nameerr
 
 ; ( a file name ) and the statement's end, for the CALL statements.
@@ -577,7 +690,7 @@ needdrive:
         jr nc,nd_no
         push bc
         ld c,18h
-        call SYSTEM
+        call bsys
         pop bc
         ld a,l
 nd_1:   rrca
@@ -670,6 +783,46 @@ mg_5:   pop af
         djnz mg_2
         ld b,c
         or a
+        ret
+; The record number in DAC: DE:HL. A fraction goes, but the lower 16 bits are rounded as BASIC rounds an address: 40000.1 is 40001 and 65535.1 is 0
+; (evidence: probes/basic/answers/record_fraction.bas, record_round.bas). Changes ARG.
+recnum: call magnitude
+        jp c,overflow
+        bit 7,b
+        jp nz,fcerr
+        ld a,(VALTYP)
+        cp 2
+        ret z
+        push de                 ; [the higher 16 bits]
+        ld hl,-8
+        add hl,sp
+        ld sp,hl
+        ex de,hl
+        ld hl,DAC
+        ld bc,8
+        ldir                    ; [the number]
+        ld hl,8
+        add hl,sp
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        ld hl,0
+        call todouble
+        ld hl,DAC
+        ld de,ARG
+        ld bc,8
+        ldir
+        ld hl,0
+        add hl,sp
+        ld de,DAC
+        ld c,8
+        ldir
+        ld sp,hl
+        call 268Ch              ; DAC less ARG
+        ld ix,B_DACADR
+        call calb
+        pop hl
+        ex de,hl
         ret
 twice:  add hl,hl
         rl e

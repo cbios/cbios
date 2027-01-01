@@ -133,24 +133,20 @@ setwrt:
 filvrm:
                 push    af
                 call    setwrt
-                dec     bc
-                inc     c
-                ld      a,b
-                ld      b,c
-                ld      c,a
-                inc     c
-                pop     af
                 ; Note: Interrupts should be enabled here.
                 ;       Penguin Adventure can hang on boot if the interrupt
                 ;       comes just after our RET, which is certain if the
                 ;       memory block written is large enough.
-                push    af              ; MSX1 returns F as it came
+                ; The loop takes 65 t-states for a byte, as on the MSX1
+                ; machines: programs count on the frames that CLS, CLRSPR and
+                ; INIGRP take (Arkos has its music ready just before one).
 filvrm_lp:
+                pop     af
                 out     (VDP_DATA),a
-                ; wait (at least) 29 t-states between VRAM accesses
-                dec b
-                jr      nz,filvrm_lp
-                dec     c
+                dec     bc
+                push    af              ; MSX1 returns F as it came
+                ld      a,b
+                or      c
                 jr      nz,filvrm_lp
                 pop     af
                 ret

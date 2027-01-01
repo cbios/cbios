@@ -24,13 +24,17 @@ CHGET     equ 009Fh
 CHPUT     equ 00A2h
 LPTOUT    equ 00A5h
 LPTSTT    equ 00A8h
+BEEP      equ 00C0h
 SNSMAT    equ 0141h
 
 ; work area
 PRTEXT    equ 0F1C9h            ; MSX-DOS 1 calls this for a text that ends in $, as on every disk ROM and on 2.20 (evidence/dos2k_entries_220.out)
 DISKHOOKS equ 0F24Fh            ; the disk system's hooks: 35 of 3 bytes
 DISKHOOKN equ 105
-DOSVER    equ 0F313h            ; the kernel's version, 22h: a disk ROM or a program sees by it that a DOS 2 kernel runs
+NEXTORVER equ 0F318h            ; Nextor keeps its own version here, and gives way to a kernel that has left 30h or more
+DOSVER    equ 0F313h            ; the kernel's version, 22h or 23h: a disk ROM or a program sees by it that a DOS 2 kernel runs
+VERIFY    equ 0F30Dh            ; 0: a disk driver writes and no more, else it reads back what it wrote: its own cell, on kernel 1 too
+STARTCLR  equ 0F2EFh            ; INIT clears the cells from here to the four behind NEXTORVER (evidence/kernelyield_probe.out)
 KDSKVEC   equ 0F300h            ; MSXDOS2.SYS puts its own disk error routine and abort routine here (evidence/dos2k_vect.out)
 KABVEC    equ 0F302h
 DATEFMT   equ 0F30Eh            ; how a date is written: 0 year-month-day, 1 month-day-year, 2 day-month-year
@@ -46,7 +50,7 @@ LOGDRV    equ 0F2E1h            ; the drive of the last access; only its start, 
 DRIVES    equ 0F347h            ; the number of drives
 MASTER    equ 0F348h            ; the disk ROM's slot
 SSECBUF   equ 0F34Dh            ; address of 512 bytes that a disk driver may use; on 2.20 those of the first transfer address
-DOSLOW    equ 0F349h            ; MSXDOS2.SYS and BASIC stay below it: the lowest address the kernel uses in page 3, until a program lowers it
+RESV_TOP  equ 0F349h            ; MSXDOS2.SYS and BASIC stay below it: the lowest address the kernel uses in page 3, until a program lowers it
 ROMPAGE1  equ 0F368h            ; JP to a routine that puts this ROM in page 1; by its address the kernel finds its part of page 3 (rom.asm, down)
 DOSFN     equ 0F37Ah            ; JP to the function calls, as MSXDOS2.SYS makes them (evidence/dos2k_entry.out)
 AUXINH    equ 0F327h            ; the serial driver's own routines, 5 bytes each: until there is one, Ctrl-Z in and nothing out
@@ -69,6 +73,7 @@ CRTCNT    equ 0F3B1h
 PUTPNT    equ 0F3F8h            ; the keyboard buffer: where the next key goes,
 GETPNT    equ 0F3FAh            ; and where the next one comes from: equal when there is none
 CSRX      equ 0F3DDh            ; the cursor's column, 1 = the left edge
+TTYPOS    equ 0F661h            ; the column of PRINT, 0 = the left edge
 CNSDFG    equ 0F3DEh            ; FFh: the function keys are shown
 TXTTAB    equ 0F676h            ; the program's first byte
 MEMSIZ    equ 0F672h            ; BASIC's layout below HIMEM: the string space's end,
@@ -97,6 +102,7 @@ EXTBIO    equ 0FFCAh
 ; Where another ROM has taken memory, all of it lies as much lower, except what is at $F1C9 and above. build.py assembles with two values of
 ; SHIFT to learn which bytes of the kernel hold such an address.
         include "shift.inc"
+        include "version.inc"     ; KERNEL: 0220h for the cartridge, 0231h for the ROM in a turbo R
 NOTOP     equ 0F380h            ; HIMEM when no ROM has taken memory yet
 INITTOP   equ 0F1C9h            ; HIMEM after our INIT
 DOS2TOP   equ 0E61Ah            ; HIMEM with the kernel in
@@ -157,6 +163,7 @@ E_NCOMP   equ 0FFh
 E_UFORM   equ 0F7h
 E_NDOS    equ 0F6h
 E_WDISK   equ 0F5h
+E_VERFY   equ 0FBh
 E_SEEK    equ 0F3h
 E_IFORM   equ 0F0h
 E_NORAM   equ 0DEh

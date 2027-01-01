@@ -107,7 +107,7 @@ c_chdrv:
         call needdrive
         dec e
         ld c,0Eh
-        call SYSTEM
+        call bsys
         pop hl
         jp stmtend
 cv_bad: ld a,X_DRIVE
@@ -127,7 +127,7 @@ rdr_1:   ld a,(ix+F_ATTR)      ; files are passed by, and only files is an error
         call dosq
         jr z,rdr_1
         cp E_NOFIL
-        jp nz,raise1
+        jp nz,dos_e
         ld a,74
         jp raise
 rdr_2:   call delfib
@@ -135,7 +135,7 @@ rdr_2:   call delfib
         call dosq
         jr z,rd_3
 rd_end: cp E_NOFIL              ; the search is over: A = why
-        jp nz,raise1
+        jp nz,dos_e
         ld hl,FIBLEN
         add hl,sp
         ld sp,hl
@@ -143,7 +143,7 @@ rd_end: cp E_NOFIL              ; the search is over: A = why
         jp stmtend
 fibdone:                        ; the same for KILL, NAME and COPY, which are hooks
         cp E_NOFIL
-        jp nz,raise1
+        jp nz,dos_e
         ld hl,FIBLEN
         add hl,sp
         ld sp,hl
@@ -156,8 +156,6 @@ rd_3:   ld a,(ix+F_ATTR)
         call dosq
         jr z,rd_3
         jr rd_end
-raise1: call basicerr
-        jp raise
 delfib: push ix
         pop de
         ld c,4Dh
@@ -208,6 +206,16 @@ ra_2:   push af                 ; [the variable's type]
         and l
         inc a
         jr z,ra_9
+        IF KERNEL = 0231h
+        ld de,15                ; kilobytes to segments of 16, upwards
+        add hl,de
+        ld b,4
+ra_3:   srl h
+        rr l
+        djnz ra_3
+        ld a,h
+        or a
+        ELSE
 ; Kilobytes to segments of 16: the number is halved four times. A 1 that falls out on the way makes it as many as there are, but for a number
 ; that has become 0, so 1, 2, 4 and 8 make none. That is what 2.20 does (evidence/dos2k_basic_220.out, ramdisk3).
         ld b,4
@@ -222,6 +230,7 @@ ra_3:   srl h
 ra_4:   djnz ra_3
         ld a,c
         or h
+        ENDIF
         ld a,l
         jr nz,ra_5
         inc l
@@ -236,7 +245,7 @@ ra_9:   pop de
         jr z,ra_x
         push de
         ld bc,0FF68h
-        call SYSTEM
+        call bsys
         ld l,b
         ld h,0
         add hl,hl
@@ -358,7 +367,7 @@ fo_6:   push af
 fo_e:   ld b,a
         ld de,(SECBUF)
         ld c,66h
-        call SYSTEM
+        call bsys
         ld hl,(SECBUF)
         jr fo_p
 fo_e1:  pop bc
@@ -403,10 +412,10 @@ room:   ld hl,-256
 
 ; --- sectors ---
 
-; DSKF(drive): the free clusters. The drive is in DAC.
-h_dskf: ei
-        ld de,(DAC + 2)
-        call bytedrive
+; DSKF(drive): the free clusters. The argument is in DAC, a value of any type.
+h_dskf: ld ix,B_CONINT
+        call calb
+        call needdrive
         push de
         call newfib             ; (32 bytes are used)
         ld l,(ix+FIBLEN)
@@ -449,16 +458,29 @@ drvsec: call frmqnt
         ret p
         push de
         ld c,19h
-        call SYSTEM
+        call bsys
         pop de
         ld l,a
         ret
-; One sector, by the function A, from or to (SECBUF).
+; One sector, by the function A, from or to (SECBUF). L = the drive, 0 for A:.
 sector: push af
         push de
         push hl
+        IF KERNEL = 0231h
+        ld e,l                  ; 2.31 looks at the disk first: one without a format is an error, whatever the sector
+        inc e
+        ld hl,-32
+        add hl,sp
+        ld sp,hl
+        ex de,hl
+        ld c,31h
+        call dos
+        ld hl,32
+        add hl,sp
+        ld sp,hl
+        ENDIF
         ld c,57h
-        call SYSTEM
+        call bsys
         pop hl
         pop bc
         pop af
@@ -468,7 +490,7 @@ sector: push af
         push af
         ld de,(SECBUF)
         ld c,1Ah
-        call SYSTEM
+        call bsys
         pop af
         pop hl
         pop de
@@ -478,10 +500,10 @@ sector: push af
         pop de
         push af
         ld c,1Ah
-        call SYSTEM
+        call bsys
         pop af
         ret z
-        jp raise1
+        jp dos_e
 
 ; DSKI$(drive,sector): reads into (SECBUF), and is an empty string.
 h_dski: ei
@@ -611,12 +633,10 @@ fi_1:   call blanks
 fi_2:   push hl                 ; [the text]
         push bc
         call newfib
-        call fi_prt
-        jr nz,fi_5
-        ld a,(CSRX)
-        dec a
+        ld a,(TTYPOS)           ; a new line when PRINT's column is not 0, also on the printer (evidence: probes/basic/answers/filescolumn.bas)
+        or a
         call nz,fi_nl
-fi_5:   ld de,(SECBUF)
+        ld de,(SECBUF)
         ld bc,1000h + 40h
         call dos
         ld a,(ix+F_ATTR)        ; the name of a directory: what is in it
@@ -624,7 +644,7 @@ fi_5:   ld de,(SECBUF)
         jr z,fi_4
         ld de,(SECBUF)
         ld bc,005Bh
-        call SYSTEM             ; without * or ?
+        call bsys             ; without * or ?
         ld a,b
         and 28h
         cp 8                    ; b3 without b5; .. has none of its own
@@ -715,7 +735,7 @@ fi_next:
         call dosq
         jr z,fi_lp
         cp E_NOFIL
-        jp nz,raise1
+        jp nz,dos_e
         ld hl,FIBLEN + 2
         add hl,sp
         ld sp,hl
@@ -756,7 +776,7 @@ fi_nam: push ix
         cp '.'
         jr z,fn_dot
         ld c,5Ch
-        call SYSTEM
+        call bsys
         ld b,8
         call fn_1
         ld a,(hl)
@@ -827,7 +847,8 @@ fs_4:   pop af
 
 h_kill: ei
         call nameexp
-        call endstmt
+        call isend
+        jp nz,stmtret           ; text behind the name: nothing is done, and BASIC finds it
         push hl
         call newfib
         ld de,(SECBUF)
@@ -837,12 +858,10 @@ ki_1:   call delfib
         ld c,41h
         call dosq
         jr z,ki_1
-fibflush:                       ; the disk has the change at once, so an error comes now
+fibflush:                       ; the disk has the change at once, so an error comes now, also of another drive's change, as on 2.20
         push af
-        ld b,(ix+25)
-        ld de,005Fh
-        ld c,e
-        call dos
+        call flushq
+        jp nz,dos_e
         pop af
         jp fibdone
 
@@ -865,7 +884,7 @@ h_name: ei
         ld (ix+FIBLEN + 1),h
         ld de,(SECBUF)
         ld bc,005Bh
-        call SYSTEM
+        call bsys
         ld a,c
         call needdrive          ; a drive that is not there is an error of its own
 nm_1:   ld hl,(SECBUF)

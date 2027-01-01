@@ -86,18 +86,6 @@ hk_err_exit:
                 ld      e, a
                 ld      ix, $406F
                 jp      $0159               ; CALBAS
-
-
-
-; nm_swap -- the name block (drive and name, 12 bytes) at DISK_FCB_NAME-1 and the one at DE change places. HL kept.
-; Clobbers A, BC, DE.
-nm_swap:
-                push    hl
-                ld      hl,DISK_FCB_NAME-1
-                ld      b,12
-                call    gx_lp               ; (disk/driver.asm)
-                pop     hl
-                ret
 af_name:        db      "AUTOEXECBAS"
 
 
@@ -123,6 +111,16 @@ hk_files:
                 jr      z,hkf_all           ; `FILES:...` -> ditto
                 call    hk_patarg           ; HL = the text past the pattern
                 jr      hkf_run
+ga_fail:
+                call     clr_f306   ; as the success path (A = 0 already forces free_bytes = 0)
+                ld      d, a                     ; DE = HL = 0 from clr_f306's A = 0
+                ld      e, a
+                ld      h, a
+                ld      l, a
+ga_bc:
+                ld      bc, $0200                ; BC := bytes/sector
+                or      a                        ; Cy = 0 (A = 0 on the failure path)
+                ret
 
 hkf_all:
                 call    fcb_all
@@ -171,27 +169,14 @@ hfb_end:
                 pop     hl
                 ld      (DOS_DTAPTR),hl     ; the DTA as it was
                 ld      a,2                 ; hkn_done raises the pending disk code
-                jr      nz,hkf_x
+                jp      nz,hkc_done
                 xor     a                   ; File not found
                 cp      b
-                jr      nz,hkf_x
+                jp      nz,hkc_done
                 pop     hl
 ; The end: stmt_ret by way of BASIC's $4AFF (H.FINP), as FILES ends on the references.
                 call    bin_fin
                 jp      stmt_ret
-; bsv_num -- `,` and an address: DE. Syntax error without the `,`.
-bsv_num:
-                call    bsv_arg
-                jp      nz,hsy_syn
-; hkd_num -- FRMQNT ($542F, through CALBAS) at HL: the value as an integer in DE (-32768..65535, a fraction
-; truncated; Overflow past it, Type mismatch for a string), HL past the expression. DSKI$ / DSKO$ convert both
-; arguments this way on the CF-3300: 7.9 reads sector 7, 1E4 and 40000 are sectors, 70000 is Overflow.
-; Evidence: evidence/dskiarg/ref.out.
-hkd_num:
-                ld      ix, $542F
-                jp      hkd_calbas
-hkf_x:
-                jp      hkc_done            ; (-> hkn_done)
 ; df_emit -- print one directory entry's 8.3 name field. HL -> the 32-byte
 ; directory entry (name at +0..10). Clobbers regs; the entry index lives in RAM
 ; so the caller re-derives the pointer.
@@ -218,7 +203,9 @@ de_ext:
                 rst     $18
                 inc     hl
                 djnz    de_ext
-                call    hkf_prt
+                ; NZ: the listing goes to the printer.
+                ld      a,(PRTFLG)
+                or      a
                 jr      nz,de_prt
                 ld      a,(TTYPOS)
                 or      a
@@ -240,6 +227,21 @@ de_prt:
 df_crlf:
                 ld      ix,$7328            ; BASIC's new line (H.CRDO), to the screen, or the printer by PRTFLG
                 jp      hkd_calbas
+; --- install_hook: write one 5-byte CALLF stub into a hook slot ---
+; (MSX2 TH §2) The stub is `RST 30H ; slot byte ; addr-lo ; addr-hi ; RET`, as in all 35 hook
+; slots of the CF-3300 (oracle; disk/docs/overview/basic-hooks.md).
+; in:  HL = hook address (a RAM cell in $FD9A..$FFE7); DE = target address in THIS ROM; hook_a: A = the slot byte
+; out: HL advanced past the stub. A = the slot byte (ibh_lp reloads it).
+install_hook:
+                ld      a, (HOOK_SLOT)      ; this ROM's slot byte
+hook_a:
+                ld      (hl), $F7           ; +0: RST 30h (CALLF)
+                inc     hl
+                ld      (hl), a             ; +1: the slot
+                inc     hl
+                call    st_de_inc           ; +2 / +3: the target
+                ld      (hl), $C9           ; +4: RET
+                ret
 
 ; wrseq_wr_writeback -- the FCB (IX) after a WRITTEN sequential record (wrseq_body calls this
 ; only on A=$00; spec-diskbasic-option-closure.md item 5). Fully register-transparent:
@@ -369,7 +371,22 @@ fs_med:
                 push    hl
                 ld      de, 11
                 add     hl, de
-                call    fmd_idx             ; +11 .. +23, the format's BPB
+                ; the BPB fields of format A, 0 to 7, at HL (the boot sector's +11 .. +23). Trashes AF, BC, DE, HL.
+                call    fmd_ent
+                call    fmd_02c             ; +11 $0200 bytes per sector, +13 sectors per cluster
+                ld      (hl), 1
+                inc     hl                  ; +14 reserved sectors, 1
+                call    fmd_02c             ; +15 0 (its high byte), +16 FATs 2, +17 root entries
+                ld      (hl), 0
+                inc     hl                  ; +18 root entries' high byte
+                call    fmd_copy
+                call    fmd_copy            ; +19 total sectors
+                ld      a, c
+                add     a, $F8
+                ld      (hl), a             ; +21 the media ID
+                inc     hl
+                call    fmd_copy            ; +22 sectors per FAT
+                ld      (hl), 0             ; +23
                 pop     hl
                 inc     h
                 inc     h                   ; sector 1: FAT 1
@@ -399,6 +416,22 @@ fs_fat:
                 ld      e, a                ; DE = 0
                 scf
                 jp      dskio               ; A = B = 0, Cy = 0 once written
+
+
+; seldsk_set: BDOS $0E SELDSK: E = the drive (0 A:, 1 B:) -> A = the logical-drive count (DRVCNT, $F347). The drive is stored in
+; $F247 (CURDRV_CELL) as on the CF-3300 (measured), so CURDRV answers it. An E past the count leaves $F247
+; alone (not measured on the reference). Every register but A / F kept.
+; Evidence: evidence/XB_stock.out.
+seldsk_set:
+                ld      a, (DRVCNT)
+                cp      e
+                ret     c
+                ret     z               ; E >= the count: not a drive
+                push    af
+                ld      a, e
+                ld      (CURDRV_CELL), a
+                pop     af
+                ret
 ; Evidence: probes/disk/dskchg.asm, probes/disk/rndfcb.asm, evidence/bisect_A_inpquote.out,
 ;   evidence/diskngram.py@75c35e018, evidence/dskchg_stock2.out, evidence/rndfcb_stock.out.
 

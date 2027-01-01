@@ -30,7 +30,15 @@ cp_to:  inc hl
         call nameexp            ; it takes the source's place
         pop ix
         ld de,(SECBUF)
-cp_1:   call endstmt
+cp_1:   call isend
+        jr z,cp_3
+        ex de,hl                ; text behind the name: nothing is done, and BASIC finds it
+        ld hl,FIBLEN + 2
+        add hl,sp
+        ld sp,hl
+        ex de,hl
+        jp stmtret
+cp_3:
         ld (ix+FIBLEN),l
         ld (ix+FIBLEN + 1),h
         push de                 ; [the destination's name, between the FIBs]
@@ -118,13 +126,7 @@ cp_end: pop de
 cp_read:
         ld a,CV_H1
         call handle
-        ld c,48h
-        call dosq
-        ret z
-        ld hl,0
-        cp E_EOF
-        ret z
-        jp raise1
+        jp rd_48
 
 ; The cell DE of Disk BASIC's own takes the handle B: an error closes it.
 keephandle:

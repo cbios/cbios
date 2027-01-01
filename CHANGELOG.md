@@ -8,6 +8,46 @@ date.
 
 ## [Unreleased]
 
+### Added
+- Typing kanji on the MSX2+ and turbo R machines: after CALL KANJI, CTRL+SPACE opens an input line that turns sounds into kanji, with a dictionary that remembers choices. It is a new ROM, cbios_kanji_dict.rom, in slot 0-3, and programs can use it through MSX-JE. The words are from Pubdic+
+- Arabic MSX1 and MSX2 machines: a ROM with joined Arabic letters, text from right to left, typing with the CODE key and 13 CALL statements such as ARB1 and LATIN
+- The turbo R machines have an MSX-DOS 2 ROM of their own, cbios_dos2_msxtr.rom, which does as version 2.31 of the FS-A1GT. The cartridge stays 2.20
+- Nextor 2.1 and 3.0 start: the keyboard entry at `$0D89` that they call ([#28]), and our disk ROMs give way to a newer kernel
+
+### Changed
+- openMSX: slot 0 of the MSX2+ machines is expanded, with the main ROM in 0-0
+- CLS and CLRSPR on an MSX1, and CLRSPR on MSX2 and up, take as long as on real machines. They were faster, and a few cartridges stopped there
+- VERIFY ON costs less time: a write of 16 KB takes 1.7 seconds instead of 7.3. VERIFY OFF works under MSX-DOS 2
+- Deleting several files writes each directory sector once, and a write-protected disk asks once
+
+### Fixed
+- **One drive as A: and B:, under MSX-DOS: `DEL B:*.*` could empty the disk of A:. The Enter after "Are you sure" also answered the question for the disk of B:**
+- **Two drives: a write error on the drive that was not in use said nothing, and the data was lost**
+- **BSAVE said nothing when its first sector could not be written: the file was damaged**
+- **MSX-DOS 2: LSET and RSET on a text constant changed the program**
+- **MSX-DOS 2: OPEN ":" FOR OUTPUT could overwrite the file that the statement before had named**
+- **MSX-DOS 2: a file whose name begins with character 229 was lost as soon as it was made**
+- **MSX-DOS 2: after Abort at a disk error, closing a new file could write over another file's directory entry, and other files could stay in use**
+- **CALL SYSTEM in the kanji mode or after CALL MUSIC broke MSX-DOS**
+- A disk with an unreadable sector in the first copy of its FAT works, from the second copy. MSX-DOS 2 also saves a file when only the second copy cannot be written
+- Disk errors come from the statement or call that causes them, with the right drive. After a SAVE, BSAVE or COPY that fails, the next one works and no half file looks whole
+- Two drives: DEL of a long file on B: took over two minutes
+- One drive as A: and B:: CLOSE asked for more disks than it needed
+- FMAKE refuses a name that no file can have, such as `A+B`; COPY and REN no longer make a file NUL
+- PRINT# went to the printer after LFILES under MSX-DOS 2
+- RESUME NEXT goes on after a SAVE that failed
+- MSX-DOS 2: BSAVE and BLOAD with ,S are five times faster. COPY of a picture takes a path
+- Beside another maker's disk ROM: LSET and RSET no longer hang, programs in text load after MAXFILES, CLEAR or CLOSE, RUN with ,R keeps the files open, and FIELD gives the right error
+- The system disk of the FS-A1GT starts on an MSX1
+- SHIFT held at the start counts for the first disk ROM only, and MSX-DOS 2 beeps for it too
+- Kanji mode: GRAPH and KANA, PRINT and the key line on graphics screens, file names with kanji, PRINT USING, and LPRINT to a kanji printer
+- MSX2 and up: calls that set a screen mode or a page wait for the end of the picture, and a cartridge starts at the moment it does on a real machine. Eight cartridges did not start
+- CALSLT leaves the flags in AF' that programs count on
+- Calls of addresses inside the BIOS and BASIC that cartridges make: `$0115`, `$0171`, `$0800`, `$1504`, and the integer routines at `$3193`, `$31E6` and `$323A`
+- STOP pressed during INPUT$ or at "Insert diskette" left BASIC paused
+- X-BASIC's PAINT with a border colour above 15
+- INT of a number between -1 and 0 is an integer, a number with a line feed in it is read by INPUT#, and a number out of range gives its error before a missing bracket does
+
 ## [0.39] - 2026-12-31
 
 ### Added
@@ -419,3 +459,4 @@ Older releases are described in `doc/cbios.txt` and `doc/changelog-old.txt`.
 [#22]: https://github.com/cbios/cbios/pull/22
 [#23]: https://github.com/cbios/cbios/pull/23
 [#24]: https://github.com/cbios/cbios/pull/24
+[#28]: https://github.com/cbios/cbios/issues/28

@@ -53,6 +53,31 @@ cfd_found:
                 ret
 cas_s_found:    db      "Found:",0
 cas_s_skip:     db      "Skip :",0
+msc0_back:                                  ; where ms_close_a's work ends, for a disk's file and a cartridge's
+                ei
+                jp      out_nofile          ; no file is current after a close, as in the references: PTRFIL := 0, A = 0
+
+; --- ptr_get: the variable or array element named at HL, made if it does not exist ---
+; in:  HL = the name's first letter.
+; out: DE = its value (a string: its descriptor), A = its type, HL past the reference and the blanks behind it.
+; Clobbers BC, IX.
+ptr_get:
+                call    vnk_paren           ; BC = the name, (FACTYP) = its type; Z: `(` follows
+                jr      z,ptg_ary
+ptg_scalar:                                 ; FOR's, which takes no element: BC, (FACTYP) as var_name_key leaves them
+                push    hl
+                call    var_alloc_or_find
+                ex      de,hl
+                pop     hl
+                jr      ptg_type
+ptg_ary:
+                call    ary_op0_vt          ; makes the array on its first use
+ptg_type:
+                ld      a,(FACTYP)
+                ret
+
+                ds      $668E - $, $00
+                jp      str_room            ; $668E: room for A bytes, DE = their place: a disk ROM's LSET and RSET (evidence/getspa_probe.out)
 
 ; ex_cload -- CLOAD[?] [name]. What stands behind the name is not looked at, and the run is over in any case. The program in
 ; memory goes when the file is found, not before. The file's end is ten zeros in a row; the program's end is then found by its lines.

@@ -30,6 +30,7 @@ copy "derived\bin\cbios_main_msx2.rom" "derived\configs\openMSX\share\machines" 
 copy "derived\bin\cbios_main_msx2_jp.rom" "derived\configs\openMSX\share\machines" /y >nul
 copy "derived\bin\cbios_main_msx2_br.rom" "derived\configs\openMSX\share\machines" /y >nul
 copy "derived\bin\cbios_sub_msx2.rom" "derived\configs\openMSX\share\machines" /y >nul
+copy "derived\bin\cbios_arabic.rom" "derived\configs\openMSX\share\machines" /y >nul
 rem copy "derived\bin\cbios_disk.rom derived\configs\openMSX\share\machines" /y >nul
 rem MSX2+
 copy "derived\bin\cbios_logo_msx2+.rom" "derived\configs\openMSX\share\machines" /y >nul
@@ -39,6 +40,7 @@ copy "derived\bin\cbios_main_msx2+_br.rom" "derived\configs\openMSX\share\machin
 copy "derived\bin\cbios_sub_msx2+.rom" "derived\configs\openMSX\share\machines" /y >nul
 copy "derived\bin\cbios_music.rom" "derived\configs\openMSX\share\machines" /y >nul
 copy "derived\bin\cbios_kanji_driver.rom" "derived\configs\openMSX\share\machines" /y >nul
+copy "derived\bin\cbios_kanji_dict.rom" "derived\configs\openMSX\share\machines" /y >nul
 copy "derived\bin\cbios_music_cart_64k.rom" "derived\configs\openMSX\share\machines" /y >nul
 echo - BlueMSX
 rem MSX1

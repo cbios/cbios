@@ -202,12 +202,14 @@ ogt_interval:
                 ld      bc,ZTI_INTERVAL*256 + 1
                 ret
 
-; ms_bload_end -- MS-BASIC's $6EF4, where a disk ROM goes on after a BLOAD in any form: A = 0, the text on the stack,
-; RUNBNF and SAVENT set. File 0 is closed; `,R` calls the loaded code; the rest of the line runs.
-ms_bload_end:
-                call    ms_close_a
-                jp      load_handoff        ; basic/tape.asm
-
+; ms_open0 -- MS-BASIC's $6AFA, which a disk ROM calls (CALBAS) for BLOAD, BSAVE and COPY: file 0 opened by the name in
+; FILNAM. in: D = the drive, E = NULO's mode (1 reads, 2 writes); PTRFIL = the block after it. HL and DE kept.
+; Evidence: evidence/xdiskentries_regs.out.
+ms_open0:
+                push    de
+                call    file_open0
+                pop     de
+                ret
 fat_io_eof:                                 ; EOF of the disk file whose block is at HL (basic/mschan-len.inc)
                 ld      a,4
                 jp      din_len

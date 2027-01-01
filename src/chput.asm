@@ -34,14 +34,15 @@ chput:
                 push    de
                 push    bc
                 push    af
-        IF DEFINED KANJI_SCREEN
-        ELSE
+        IF NOT DEFINED KANJI_SCREEN
+        IF NOT DEFINED ARABIC_SCREEN
                 call    H_CHPU                  ; call hook
-        ENDIF
 ; Programs that write text in SCREEN 2 come back from H.CHPU five bytes
 ; further on, behind this test.
                 call    text_mode               ; this only works in
                 jr      nc,chput_exit           ; screen modes 0 and 1
+        ENDIF
+        ENDIF
                 call    chput_remove_cursor
                 pop     af                      ; restore char to put in A
                 push    af
@@ -64,7 +65,11 @@ chput_decode_char:
                 call    kt_second               ; the second byte of a kanji?
                 ret     z
         ELSE
+        IF DEFINED ARABIC_SCREEN
+                call    ar_header
+        ELSE
                 call    cnvchr                  ; Graphic character?
+        ENDIF
                 ret     nc                      ; NC  -> graphic extension hdr
                 jr      nz,chput_putchar        ; C,NZ -> graphic character
         ENDIF
@@ -76,6 +81,9 @@ chput_decode_char:
                 cp      $20                     ; Control code?
                 jr      c,chput_ctrl_search
                 cp      127                     ; DEL? 
+        IF DEFINED ARABIC_SCREEN
+                call    z,ar_is_ltr             ; from right to left it is a character
+        ENDIF
                 jp      z,chput_erase
         
 ; -- print a normal character and move cursor to next position
@@ -85,8 +93,15 @@ chput_putchar:
                 ret     z
                 call    kt_cell
         ELSE
+        IF DEFINED ARABIC_SCREEN
+                call    ar_room
+                call    ar_cell
+                call    ar_is_ltr
+                jp      nz,ar_advance           ; to the left
+        ELSE
                 call    curs2hl                 ; output character to screen
                 call    wrtvrm
+        ENDIF
         ENDIF
 chput_advance:
                 ld      hl,(CSRY)               ; h = (CSRX), l = (CSRY)
@@ -110,7 +125,12 @@ chput_ctrl_search:
 ; -- Fill with spaces until next TAB stop
 chput_ctrl_tab:
                 ld      a,$20
+        IF DEFINED ARABIC_SCREEN
+                call    ar_cell
+                call    chput_advance           ; to the right in every mode
+        ELSE
                 call    chput_putchar
+        ENDIF
                 ld      a,(CSRX)
                 dec     a
                 and     7
@@ -124,6 +144,7 @@ chput_ctrl_lf:
         IF DEFINED KANJI_SCREEN
                 jp      kt_scroll               ; on the bottom row
         ENDIF
+chput_scroll_up:
                 ld      hl,(CSRY)               ; on the bottom row: scroll
 chput_scroll:
                 push    hl
@@ -132,6 +153,7 @@ chput_scroll:
                 jr      chput_esc_jj_done       ; the cursor stays
 
         IF VDP = TMS99X8
+        IF NOT DEFINED ARABIC_SCREEN
 ; DSPFNK with the cursor on the key line's row (DE = the cursor, CNSDFG = $FF): the rows above the key line scroll up, and
 ; the cursor goes up with its row and shows there when it is on. Evidence: probes/basic/answers/keyoncursor.out
 dspfnk_scroll:
@@ -140,6 +162,7 @@ dspfnk_scroll:
                 ex      de,hl
                 dec     l
                 jr      chput_scroll
+        ENDIF
         ENDIF
 
 ; -- Home cursor
@@ -203,7 +226,11 @@ chput_ctrl_left:
                 ret     nz
                 call    chput_esc_a             ; the row above
                 ret     z
+        IF DEFINED KANJI_SCREEN
+                call    kt_last_cell            ; not the one a kanji left free
+        ELSE
                 ld      a,(LINLEN)
+        ENDIF
 chput_right_left_ok:
                 ld      (CSRX),a
                 ret
@@ -543,7 +570,11 @@ chput_erase:
         IF DEFINED KANJI_SCREEN
                 jp      kt_cell
         ELSE
+        IF DEFINED ARABIC_SCREEN
+                jp      ar_cell
+        ELSE
                 jr      chput_write_cursor
+        ENDIF
         ENDIF
 
 ; -- disable cursor
@@ -555,10 +586,12 @@ chput_undraw_cursor:
         IF DEFINED KANJI_SCREEN
                 jp      kt_undraw_cursor
         ELSE
+        IF NOT DEFINED ARABIC_SCREEN
                 call    H_ERAC
                 call    text_mode
                 ret     nc
 
+        ENDIF
                 ld      a,(CURSAV)              ; get saved character
 chput_write_cursor:
                 call    curs2hl                 ; and drop it at the
@@ -573,6 +606,9 @@ chput_restore_cursor:
 chput_draw_cursor:
         IF DEFINED KANJI_SCREEN
                 jp      kt_draw_cursor
+        ELSE
+        IF DEFINED ARABIC_SCREEN
+                jp      ar_draw_cursor
         ELSE
                 call    H_DSPC
                 call    text_mode
@@ -614,7 +650,8 @@ chput_restore_cursor_invert:
                 call    ldirvm
                 call    curs2hl                 ; place char 255 at cursor pos
                 ld      a,255
-jp      wrtvrm
+                jp      wrtvrm
+        ENDIF
         ENDIF
 
 ; -- Control character search table
@@ -626,13 +663,21 @@ chput_ctrl_table:
                 db      9
                 dw      chput_ctrl_tab
                 db      10
+        IF DEFINED ARABIC_SCREEN
+                dw      ar_lf
+        ELSE
                 dw      chput_ctrl_lf
+        ENDIF
                 db      11
                 dw      chput_ctrl_home
                 db      12
                 dw      chput_ctrl_ff
                 db      13
+        IF DEFINED ARABIC_SCREEN
+                dw      ar_cr
+        ELSE
                 dw      chput_ctrl_cr
+        ENDIF
                 db      27
                 dw      chput_ctrl_esc
                 db      28

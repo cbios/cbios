@@ -70,22 +70,56 @@ eachbuf:                        ; IX and B for a loop through the buffers. Chang
         ret
 
 ; IY = the record of drive A: 0 = the current one, 1 = A:. Its disk has been looked at. Carry, and A = the error: there is none such.
-; What earlier calls have changed waits no longer, as on 2.20. Changes everything but IX.
+; What earlier calls have changed on that drive waits no longer, as on 2.20. Changes everything but IX.
 seldrv: ld hl,mt_path
         ld (hl),1
         call seldrvh
         ld hl,mt_path
         ld (hl),0
         ret c
-        call flushall
+; Writes the changed buffers of drive IY, or of all: the one that has waited longest first, as 2.20: the FAT, a file's data, its directory.
+; Keeps IX and IY. No carry.
+flushdrv:
+        ld a,(iy+D_NUM)
+        db 0FEh                 ; CP n: over the next byte
+flushall:
+        xor a
+        push ix
+        ld l,a                  ; L = the drive, 0: all
+fa_0:   call eachbuf
+        ld d,0                  ; none yet
+        ld h,d
+fa_1:   ld a,(ix+B_DIRTY)
         or a
+        jr z,fa_3
+        ld a,l
+        or a
+        jr z,fa_2
+        cp (ix+B_DRV)
+        jr nz,fa_3
+fa_2:   ld a,(bufclk)
+        sub (ix+B_AGE)
+        cp h
+        jr c,fa_3
+        ld h,a
+        push ix
+        pop de
+fa_3:   call bufnext
+        djnz fa_1
+        inc d
+        dec d
+        jr z,fa_4
+        push hl
+        push de
+        pop ix
+        call flush1
+        pop hl
+        jr fa_0
+fa_4:   pop ix
         ret
 ; The same for a call that has a handle or a file info block, and for the whole path: those leave the changes in the buffers.
 seldrvh:
-        or a
-        jr nz,sl_1
-        ld a,(curdrv)
-sl_1:   call drvlog
+        call drvsel
         ret c
 ; The same, IY is known.
 seliy:
@@ -99,6 +133,10 @@ seliy:
         or a
         ret
 
+; The next, with A = 0 for the current drive.
+drvsel: or a
+        jr nz,drvlog
+        ld a,(curdrv)
 ; IY = the record of the drive that the user's drive A, from 1, stands for (function 6Ah). Carry, and A = the error. Keeps the others.
 drvlog: ld (u_log),a
         dec a
@@ -205,9 +243,8 @@ mt_cmp: ld a,(de)
         ld a,(mt_path)          ; a call with a path or a drive reads the FAT and the directories again, for it can be a copy with the
         or a                    ; same volume id; one with a handle goes on with what is in the buffers. As on 2.20
         call nz,dropcln
-        ld (iy+D_HINT + 1),0
-        ld (iy+D_HINT),2
-        jp cwdback
+        xor a
+        jp mt_end
 mt_oth: ld a,c
         ld (mt_und),a
         call eachbuf            ; another disk. Is there something that belongs on the one before?
@@ -307,7 +344,7 @@ mt_c4:  djnz mt_c3
         xor a
         ld (iy+D_CWD),a
         ld (iy+D_CWD + 1),a
-        ld (iy+D_HINT + 1),a
+mt_end: ld (iy+D_HINT + 1),a
         ld (iy+D_HINT),2
         ld (iy+D_OK),1
         jr cwdback
@@ -320,10 +357,16 @@ mt_bad: ld (iy+D_OK),0
         jp mt_new
 
 ; Carry: the layout in bootbuf is none, by what kernel 2.20 looks at (evidence/dos2k_format_220.out, bpb-...).
-bpbok:  ld hl,(bootbuf + 0Bh)
-        ld de,512
-        or a
-        sbc hl,de
+bpbok:
+        IF KERNEL = 0231h
+        ld a,(bootbuf + 15h)    ; 2.20 takes every media byte
+        cp 0F8h
+        ret c
+        ENDIF
+        ld hl,(bootbuf + 0Bh)   ; 512 bytes in a sector
+        ld a,h
+        xor 2
+        or l
         jr nz,bo_no
         ld a,(bootbuf + 0Dh)    ; a power of 2
         ld b,a
@@ -410,13 +453,8 @@ cb_2:   call dirget
         jr z,cb_no
         push hl
         ld de,cwdnam
-        ld b,11
-cb_3:   ld a,(de)
-        cp (hl)
+        call samename
         jr nz,cb_4
-        inc hl
-        inc de
-        djnz cb_3
         bit 4,(hl)
         jr z,cb_4
         ld de,26 - 11
@@ -472,24 +510,6 @@ vi_1:   ld a,(de)
 vi_no:  ld hl,no_id
         pop de
         ret
-; Files of drive IY are about to be deleted. With a volume id their clusters stay readable in the second FAT until some are allocated.
-undelset:
-        ld a,(iy+D_VOLID + 3)
-        inc a
-        ret z
-        ld a,(iy+D_UNDEL)
-        or a
-        ret nz
-        call flushall           ; what belongs in both
-        ld a,1
-        call undelput
-        push ix                 ; the mark is on the disk before the FATs differ; it counts when it has been written
-        ld (iy+D_UNDEL),0
-        ld ix,(curbuf)
-        call flush1
-        ld (iy+D_UNDEL),1
-        pop ix
-        ret
 undelput:
         ld (iy+D_UNDEL),a
         push af
@@ -500,31 +520,14 @@ undelput:
         pop af
         ld (hl),a
         jp setdirty
-; Clusters are about to be allocated: both FATs are the same again.
-undelend:
-        ld a,(iy+D_UNDEL)
-        or a
-        ret z
-        call flushall
-        xor a
-        call undelput
-        ld b,(iy+D_SPF)
-        ld e,(iy+D_FAT)
-        ld d,(iy+D_FAT + 1)
-ue_1:   call getbuf
-        push ix
-        ld ix,(curbuf)
-        ld (ix+B_FAT),3
-        pop ix
-        call setdirty
-        inc de
-        djnz ue_1
-        ret
 
-rdboot: ld a,(iy+D_OK)
+; A = D_OK of drive IY, and Z when nothing is known of its disk: then the format is a guess, good for the first track of every format.
+guess:  ld a,(iy+D_OK)
         or a
-        jr nz,rb_1
-        ld (iy+D_MEDIA),0F9h    ; a guess, good for the first track of every format
+        ret nz
+        ld (iy+D_MEDIA),0F9h
+        ret
+rdboot: call guess
 rb_1:   ld hl,0
         ld (io_sec),hl
         ld hl,bootbuf
@@ -545,12 +548,16 @@ dskio:  call dskio1
         ret z
         jr dskio
 ; A sector could not be read. One of the first FAT: the second FAT has it too, as 2.20 does it, and nobody is told. Carry, and A = the
-; error A: it is another sector, or that one cannot be read either.
+; error A: it is another sector, or that one cannot be read either. Nor is anybody told when the second FAT cannot be written.
 fat2nd: push af
         ld hl,(io_sec)
         push hl
         ld a,(io_wr)
+        add a,a
+        ccf
+        jr nc,f2_1              ; written to the second FAT: as if it was done
         or h
+        or (iy+D_UNDEL)         ; the second FAT still has the deleted files: no copy of the first
         jr nz,f2_no
         ld a,l
         sub (iy+D_FAT)          ; in front of it: far above the FAT's length
@@ -669,6 +676,7 @@ de_3:   ld (e_regs + 3),hl
         ret z
         dec a
         jr z,de_try
+        call closerest          ; C = the answer, 2
         call forget
         ld a,(u_cls)
         sub 1
@@ -677,10 +685,9 @@ de_3:   ld (e_regs + 3),hl
         call nc,drophnd
         xor a
         ld (u_cls),a
+        ld (lasterr),a
         ld a,(e_regs + 5)
         ld b,a
-        xor a
-        ld (lasterr),a
         ld a,E_ABORT
         jp r_abort
 ; The routine behind $F300 has them elsewhere: A = the error, A' = the DOS 1 code, B = the drive, 1 = A:, C = the flags, DE = the sector.
@@ -899,18 +906,9 @@ gb_7:   ld (ix+B_FAT),a
         pop af
         push af
         jr c,gb_6
-        ld (io_sec),de
-        ld l,(ix+B_ADR)
-        ld h,(ix+B_ADR + 1)
-        ld (io_adr),hl
+        ex de,hl
         xor a
-        ld (io_wr),a
-        ld a,(ix+B_FAT)
-        or 8
-        ld (io_flg),a
-        push ix
-        call dskio
-        pop ix
+        call bufio
 gb_6:   ld a,(iy+D_NUM)
         ld (ix+B_DRV),a
 gb_got: ld (curbuf),ix
@@ -958,14 +956,29 @@ flush1: ld a,(ix+B_DIRTY)
         ld b,(iy+D_NFAT)
 fl_1:   ld l,(ix+B_SEC)
         ld h,(ix+B_SEC + 1)
+        ld a,1
 fl_lp:  push bc
         push hl
-        ld (io_sec),hl
+        call bufio
+        pop hl
+        ld e,(iy+D_SPF)
+        ld d,0
+        add hl,de
+        pop bc
+        jr z,fl_ign             ; ignored: the second copy of the FAT is left out, as on 2.20
+        ld a,81h                ; that copy may fail, and nobody is told, as on 2.20 and 2.31 (fat2nd)
+        djnz fl_lp
+fl_ign:
+        pop iy
+        ld (u_ptr),iy
+        ret
+
+; Sector HL into buffer IX (A = 0), or the buffer to the sector (1; 81h: an error does not matter). Z: an error was ignored. Keeps IX and IY.
+bufio:  ld (io_sec),hl
+        ld (io_wr),a
         ld l,(ix+B_ADR)
         ld h,(ix+B_ADR + 1)
         ld (io_adr),hl
-        ld a,1
-        ld (io_wr),a
         ld a,(ix+B_FAT)
         and 2
         or 8
@@ -973,70 +986,26 @@ fl_lp:  push bc
         push ix
         call dskio
         pop ix
-        pop hl
-        ld e,(iy+D_SPF)
-        ld d,0
-        add hl,de
-        pop bc
-        jr z,fl_ign             ; ignored: the second copy of the FAT is left out, as on 2.20
-        djnz fl_lp
-fl_ign:
-        pop iy
-        ld (u_ptr),iy
-        ret
-
-; Writes all changed buffers, the one that has waited longest first, as 2.20: the FAT, a file's data, its directory. Keeps IX and IY.
-flushall:
-        push ix
-fa_0:   call eachbuf
-        ld c,0                  ; none yet
-fa_1:   ld a,(ix+B_DIRTY)
-        or a
-        jr z,fa_3
-        ld a,(bufclk)
-        sub (ix+B_AGE)
-        inc c
-        dec c
-        jr z,fa_2
-        cp h
-        jr c,fa_3
-fa_2:   ld h,a
-        ld c,1
-        push ix
-        pop de
-fa_3:   call bufnext
-        djnz fa_1
-        dec c
-        jr nz,fa_4
-        push de
-        pop ix
-        call flush1
-        jr fa_0
-fa_4:   pop ix
         ret
 
 ; Forgets the buffers of drive IY that hold no change.
 dropcln:
-        push ix
-        push bc
-        ld c,0
-        jr dd_0
+        ld a,0FFh
+        db 0FEh                 ; CP n: over the next byte
 ; Forgets all of them.
 dropdrv:
+        xor a
         push ix
         push bc
-        ld c,0FFh
-dd_0:   call eachbuf
+        ld c,a
+        call eachbuf
 dd_1:   ld a,(ix+B_DRV)
         cp (iy+D_NUM)
         jr nz,dd_2
         ld a,(ix+B_DIRTY)
-        or a
-        jr z,dd_3
-        inc c
-        dec c
-        jr z,dd_2
-dd_3:   ld (ix+B_DRV),0
+        and c
+        jr nz,dd_2
+        ld (ix+B_DRV),0
         ld (ix+B_DIRTY),0
 dd_2:   call bufnext
         djnz dd_1

@@ -45,6 +45,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+The kanji font and the words of the kanji dictionary come from others. Their
+notices are in src/kanji16-license.txt and src/kanji_words-license.txt.
+
 
 History
 -------

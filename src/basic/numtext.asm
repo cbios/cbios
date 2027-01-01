@@ -110,8 +110,7 @@ nf_scale0:
                 ds      $3193 - $, $00
                 call    set_factyp2
                 call    opi_times
-                ex      de,hl
-                ret
+                jp      int_hl
 
 nf_using:
                 bit     0,(hl)
@@ -163,10 +162,12 @@ nf_up:
 
 ; IDIV, the math pack's published entry: HL := DE divided by HL, two integers, FACTYP 2; DE = twice the remainder, without a sign.
 ; -32768 divided by -1 is a single in DAC. HL = 0 is Division by zero. Page 0 alone, as IMULT. Evidence: evidence/idiv_probe.py.
+lg_and:         and     e
+                ret
+
                 ds      $31E6 - $, $00
                 call    signed_div
-                ex      de,hl
-                ret
+                jr      int_hl
 
 ; --- udiv16: DE / BC -> DE = quotient, HL = remainder ----------------------
 ; Restoring division: shift the dividend (DE) left into the remainder (HL) one

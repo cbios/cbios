@@ -112,12 +112,9 @@ openfile:
         ld (ix+R_FLAG),a
         ld (ix+R_CLUS),a
         ld (ix+R_CLUS + 1),a
-        call entry
-        ld de,11
-        add hl,de
         ld a,(hl)
         ld (ix+R_ATTR),a
-        ld e,26 - 11
+        ld de,26 - 11
         add hl,de
         push ix
         pop de
@@ -159,7 +156,7 @@ f_open:                         ; 43h: DE = the name or block, A = the mode. A d
         call locate
         ret c
         jr z,op_1
-        ld a,(p_dev)
+op_dev: ld a,(p_dev)
         jp opendev
 op_1:   ld de,11
         add hl,de
@@ -169,7 +166,7 @@ op_1:   ld de,11
         bit 3,(hl)
         ld a,E_IATTR
         ret nz
-        jp openfile
+        jr openfile
 
 f_create:                       ; 44h: DE = the name, A = the mode, B = the attributes
         ld (o_mode),a
@@ -188,8 +185,7 @@ f_create:                       ; 44h: DE = the name, A = the mode, B = the attr
         bit 4,(hl)              ; a directory with a device's name
         ld a,E_IDEV
         ret nz
-        ld a,(p_dev)
-        jp opendev
+        jr op_dev
 ct_1:   push hl
         call rootdots
         pop hl
@@ -231,11 +227,10 @@ cl_ok:
         pop bc
         ret c
 drophnd:                        ; handle B goes; IX = its record. A = 0.
-        xor a
-        ld (rd_set),a
         dec (ix+R_REFS)
         call hndslot
         xor a
+        ld (rd_set),a
         ld (hl),a
         inc hl
         ld (hl),a
@@ -249,19 +244,18 @@ f_hdelete:                      ; 52h: of a device no more than its handle goes;
         ld a,b
         inc a
         ld (u_cls),a            ; the handle goes at a disk error too
-        call ensure
+        call ensbuf             ; its clusters have to be in its entry
         call nc,recent
         call nc,delete
         pop bc
         push af
         ld a,0
         ld (u_cls),a
-        call nc,hd_dead
+        jr c,hd_1
+        ld (ix+R_FLAG),1 << F_DEAD      ; and nothing to write any more
+hd_1:
         call drophnd
         pop af
-        ret
-hd_dead:
-        set F_DEAD,(ix+R_FLAG)
         ret
 
 f_dup:                          ; 47h
@@ -277,7 +271,6 @@ f_dup:                          ; 47h
         inc (ix+R_REFS)
         xor a
         ld (rd_set),a
-        xor a
         ret
 
 f_ensure:                       ; 46h
@@ -289,17 +282,21 @@ f_ensure:                       ; 46h
         ret
 
 f_hrename:                      ; 53h: HL = the new name
+        ld a,1
         call hready
         ret c
         ret z
-        jp rename
+        call rename
+        ret c
+        jr setplace
 f_hmove:                        ; 54h: HL = the new directory
+        ld a,1
         call hready
         ret c
         ret z
         call move
         ret c
-; Record IX gets the place of the entry that was found or made. A = 0. Changes HL.
+; Record IX gets the place of the entry that was found or made, and its name's tag. A = 0, HL = behind the name. Changes B and DE.
 setplace:
         ld hl,(e_sec)
         ld (ix+R_SEC),l
@@ -309,14 +306,20 @@ setplace:
         ld hl,(d_dir)
         ld (ix+R_DIR),l
         ld (ix+R_DIR + 1),h
+        call entry
+        call nametag
+        ld (ix+R_DEV),a
         xor a
         ret
-; For a change to handle B's directory entry: what was written is ensured, the entry's place is known. Z, A = 0: it is a device.
-hready: ld (u_new),hl
+; For a change to handle B's directory entry: it has what was written, and its place is known. Z, A = 0: it is a device.
+hready: ld (c_attr),a
+        ld (u_new),hl
         call livehnd
         ret c
         ret z
-        call ensure
+        ld a,(c_attr)           ; 0: a question. The answer is without what was written since, as on 2.20
+        or a
+        call nz,ensbuf
         ret c
         call recent
         ret c
@@ -387,7 +390,6 @@ ht_1:   xor a
         ret
 
 f_hattr:                        ; 55h: A = 1: set them to L; bit 7 is a device's
-        ld (c_attr),a
         call hready
         ret c
         ld l,80h
@@ -401,13 +403,8 @@ f_hattr:                        ; 55h: A = 1: set them to L; bit 7 is a device's
         ret
 
 f_hftime:                       ; 56h: a device's time (DE) and date (HL) are the clock's; setting them does nothing
-        ld (c_attr),a
         call hready
         ret c
         ld a,(c_attr)
         jp nz,ftime
-        dec a
-        jp nz,readclock
-        ld de,(r_ix)
-        ld hl,(u_new)
-        ret
+        jp ft_dev

@@ -31,3 +31,7 @@ Installation instructions:
     "cbios_music.rom" and "cbios_kanji_driver.rom" into the "MSX2+ - C-BIOS - BR" directory.
 13. Copy "cbios_main_msx2+_eu.rom", "cbios_logo_msx2+.rom", "cbios_sub_msx2+.rom",
     "cbios_music.rom" and "cbios_kanji_driver.rom" into the "MSX2+ - C-BIOS - EU" directory.
+
+These machines do not have the kanji dictionary, "cbios_kanji_dict.rom": kanji
+cannot be typed by their sound here. The MSX2+ and turbo R machines for openMSX
+have it.

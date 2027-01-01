@@ -646,7 +646,10 @@ ei_ret: ei
         ret
 
 no_err: ld c,2                  ; the disk error and abort routines while no program has set its own: abort,
-no_vec: ret                     ; and back to the call
+        ret                     ; and back to the call;
+no_vec: ret                     ; while BASIC runs this is RST 30h, the ROM's slot and h_abort (absw in common.asm)
+        db 0,0,0
+        ret
 errvec: dw no_err
 brkvec: dw no_vec
 

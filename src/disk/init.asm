@@ -93,7 +93,9 @@ init_p2:
                 ld      a, $C3              ; JP
                 ld      (SYSTEM), a
                 ld      (WA_JMPTAB + 6), a
-                call    blk_pub             ; $F36E: the block copy with page 1 the RAM
+                ; $F36E's address := P1_BLIT. Clobbers HL.
+                ld      hl, P1_BLIT
+                ld      (WA_JMPTAB + 7), hl
                 call    clk_find
                 ; A BASENT restart wants BASIC, not DOS: basent_pending is tested once, here.
                 ; basent_resume (fat.asm) sets the mark (DOS_SIG after MSX-DOS's `BASIC`, and after a
@@ -151,11 +153,13 @@ P1_BLIT         equ     $F1D9   ; the page-1 mover and the page switches (48 B),
 ; not how), above MSXDOS.SYS's landing and COMMAND.COM's stack, observed $FF and untouched across the
 ; whole boot.
 INT_H_HIRAM     equ     $DDAE
-; The handler's stack grows down from the handler itself into the work area $4030 returns (GETWRK_AREA,
-; $DD0E..), as on the references: during MSX-DOS both write $DD62..$DDAD from the main ROM, the disk ROM
+; It lies $A0 above the work area $4030 returns, wherever that is: when a program lowers the reserved top (RESV_TOP), the block goes down
+; with MSX-DOS, and what the program keeps above it stays whole. The handler's stack grows down from the handler into that work area,
+; as on the references: during MSX-DOS both write $DD62..$DDAD from the main ROM, the disk ROM
 ; and RAM (docs/ram-atlas.md, writer and moment only), and no machine writes $DCB5..$DD61 below it.
 ; KEYINT, H.KEYI and H.TIMI (the disk ROM through RST 30) run on it.
-INT_STK_TOP     equ     INT_H_HIRAM
+; BR_BASE: install_bridges (disk/runtime.asm).
+BR_BASE         equ     $8A00   ; NOT-A-CELL: the address the block is assembled for; $8A and $8B are no other byte in it
 NO_RAM          equ     $40     ; NOT-A-CELL: RAMAD0 or RAMAD1 when no slot has RAM in that page
 SLTTBL          equ     $FCC5   ; SLTTBL base: per-primary mirror of the secondary-slot regs
 
@@ -235,7 +239,23 @@ boot_sig_ok:
                 ; non-system / data disk's $1E stub (D0 C9) takes the C9 RET on CY set and returns
                 ; here, so the environment must be torn down before BASIC: this runs in every host's
                 ; INIT, incl. the C-BIOS_*_BASIC_DISK regression on test720.dsk (sig $EB, stub D0 C9).
-                call    dos_clear_screen
+                ; --- dos_clear_screen: blank the SCREEN-1 name table and home the cursor -----
+                ; (tier2-oi3-spec.md §2) Stock's DOS boot handoff clears the leftover BASIC power-on banner before the DOS
+                ; sign-on with a direct name-table fill of spaces (characterised black-box: 0 CHPUT form-feeds, no mode
+                ; switch) and homes the cursor (stock's CSRY/CSRX = $01/$01 at COMMAND.COM $0100), so A> lands at ROW09 as
+                ; on stock.
+                ;   (i) FILVRM ($0056): A=byte, BC=length, HL=VRAM addr -> VRAM[$1800..$1AFF] := $20 (768 = 32*24 SCREEN-1
+                ;       name-table cells; base $1800 as on both machines). Page 0 is still the main BIOS here: INIT calls this
+                ;       before dos_go maps RAM in.
+                ;   (ii) cursor-home: CSRY ($F3DC) := 1, CSRX ($F3DD) := 1 (documented work-area sysvars).
+                ; CLEAN-ROOM: FILVRM $0056 + the $1800/768 SCREEN-1 name-table geometry + CSRY/CSRX
+                ; $F3DC/$F3DD are all documented MSX BIOS ABI / work-area sysvars (cited, not decoded).
+                ld      a, $20              ; A = space
+                ld      bc, $0300           ; BC = 768 = 32*24 name-table cells
+                ld      hl, $1800           ; HL = SCREEN-1 name-table base
+                call    $0056               ; FILVRM: VRAM[$1800..$1AFF] := $20
+                ld      hl, $0101           ; one word store
+                ld      ($F3DC), hl         ; CSRY := 1, CSRX := 1 (home row/col, 1-based)
                 call    dos_go
                 call    boot_back
                 ld      sp, (BOOT_SP)
@@ -260,7 +280,35 @@ set_ramad:
                 ; slot there ($87, 3-1) from the Disk BASIC prompt on, and MemMan's installer CALLSLTs
                 ; that slot's $4022.
                 ; Evidence: evidence/masters_cells.out, evidence/slotcalls_nowaste.out.
-                call    install_res_print   ; RES_PRINT (above) -- and our entry of the drive table,
+                ; res_print_tmpl -- body for the resident $-string print routine, relocated to RES_PRINT ($F1C9) by
+                ; put_block (§9.2/§9.3(ii)). The kernel CALLs $F1C9 with DE -> a '$'-terminated string. Emits each
+                ; char via conout_body (the $5454 CONOUT path) before advancing. conout_body preserves BC/DE/HL/IX/IY, but E
+                ; is overwritten with the char before the call, so DE (the string pointer) is saved/restored around it.
+                ; Straight-line + one PC-relative jr, so a plain LDIR relocates it verbatim.
+                ; CLEAN-ROOM: derives from the published func-9 STROUT contract ('$'-terminated
+                ; string at DE) + our own conout_body; no stock bytes (docs/tier2-m15-spec.md §5/§9).
+                ; The RAM part only puts the disk ROM in page 1 ($F368) and jumps to the loop, rp_rom (disk/driver.asm): MSX-DOS's
+                ; disk-error handler, entered with every page RAM, prints through $F1C9 too, and the CF-3300's $F1C9 returns with
+                ; the disk ROM in page 1 whichever page 1 it was entered with (black box: the secondary slot register at its entries
+                ; and at the $F36B / $F368 it calls). Under BASIC $F368 is a RET. The RAM part stays within the 13 bytes the fixed
+                ; area has always given it: a longer one broke a block-function run (xbblk4.asm, no reading) through bytes past
+                ; $F1D5 that nothing here declares.
+                ; Evidence: evidence/DSKERR_ownhandler.out.
+                ;   in:  DE -> '$'-terminated string ; out: DE past the '$', A=$24, others as Z80 CP; page 1 on the disk ROM
+                ; DRVINT ($FB21 drives on interface 1, $FB22 its slot): the CF-3300 holds 2 / $87 from the prompt
+                ; on (black-box probe); with C-BIOS's 0 / 0 a program that finds the disk ROM through them would
+                ; call DSKIO / DSKCHG / GETDPB direct, CALSLT slot 0. INIT has stored the count (install_basic_hooks); it stays for
+                ; a restart, where DRVCNT ($F347) holds the drives of the whole machine.
+                ; Evidence: evidence/dskent_drvtbl.out, evidence/dosbasic_name_probe.py.
+                ld      a, (HOOK_SLOT)      ; our slot
+                ld      ($FB22), a
+                call    drv_count           ; and with a later disk ROM's drives, DRVCNT for the whole machine
+                call    put_block
+                dw      res_print_end - res_print_tmpl, RES_PRINT
+res_print_tmpl:
+                call    WA_JMPTAB       ; $F368: page 1 to the disk ROM
+                jp      rp_rom
+res_print_end:
                                             ; which needs HOOK_SLOT and the count set first
                 xor     a                   ; the drive holds A: at power-on,
                 ld      (CURDRV_CELL), a    ; $F247 current drive = A: ($00)
@@ -273,19 +321,24 @@ set_ramad:
                 ld      (DK_FCB_DRV), a     ; power-on RAM until BASIC parses a name; a boot
                                             ; loader that mounts before then must not meet a
                                             ; stray 2 there and wait for a key
-                ld      (IMG_ST), a         ; no FAT image (power-on RAM) --
+                ld      (IMG_STB), a        ; no FAT image (power-on RAM) --
+                ld      (IMG_ST), a         ;
                                             ; before INIT's getdpb, whose mount must not skip
                 ; --- RAMAD0-3 -------------------------------------------------
                 ; Software that finds RAM through these cells (MemMan's installer, DOS programs) reads them in plain Disk BASIC too.
                 ; Pages 2 and 3: the slots they are in, the RAM the BIOS chose. Pages 0 and 1: for each the lowest slot, then
                 ; subslot, that has RAM there, as on the references, whichever slot page 3 is in (ram_low_tmpl, disk/runtime.asm).
                 ; Evidence: evidence/ramslots_ref.out.
+                ; Not when BASIC starts again: the cells hold it all, and the block's place can be memory a program has reserved (dos_top).
+                call    basent_pending
+                jr      z, sr_top_kept
+                ld      de, INT_H_HIRAM - (int_h_hiram_tmpl - p0_env_tab)
                 call    install_bridges
                 ld      b, 3
-                call    bc_slot_tmpl
+                call    INT_H_HIRAM + (bc_slot_tmpl - int_h_hiram_tmpl)
                 ld      d, c
                 dec     b
-                call    bc_slot_tmpl
+                call    INT_H_HIRAM + (bc_slot_tmpl - int_h_hiram_tmpl)
                 ld      e, c
                 ld      (RAMAD0 + 2), de
                 ld      de, 256 * NO_RAM + NO_RAM
@@ -311,8 +364,6 @@ set_ramad:
                 ; lowering this word first, and the references build BASIC's memory below it. With CTRL held at power-on it is
                 ; higher, as HIMEM is (CTRL_TOP); MSX-DOS starts below DOS_RESV_TOP all the same (dos_top).
                 ; Evidence: evidence/AE_wasize.md, evidence/basent_return_probe.py@75c35e018, evidence/ctrltop_ref.out.
-                call    basent_pending
-                jr      z, sr_top_kept
                 ld      hl, (CLAIM_D)       ; GETWRK_AREA - N
                 ld      de, DOS_RESV_TOP - GETWRK_AREA
                 ld      a, (DRVCNT)
@@ -320,17 +371,29 @@ set_ramad:
                 jr      nz, sr_top
                 ld      d, high (CTRL_TOP - GETWRK_AREA)    ; the low byte is the same
 sr_top:         add     hl, de
-                ld      (DRVTBL + 1), hl
+                ld      (RESV_TOP), hl
 sr_top_kept:
+                ; $F365: the slot register read. MSX-DOS's output loop calls this fixed address (observed black-box: the
+                ; reader's PC is $F365 itself).
+                ; CLEAN-ROOM: IN A,(n) reading port $A8 is the documented i8255 PPI primary-slot-
+                ; select register (MSX2 TH ch.2 / i8255 PPI datasheet, docs/allowed-sources.md class
+                ; A) -- our own encoding of a public 2-instruction sequence, not read from the ROM.
+                ;   out: A = the primary-slot register; other registers preserved
+                ; Evidence: evidence/sdatemem.out.
+                call    put_block
+                dw      f365_iord_end - f365_iord_tmpl, F365_STUB
+f365_iord_tmpl:
+                in      a, ($A8)
+                ret
+f365_iord_end:
                 ; The disk system's jump table $F365-$F37C, on every host and from INIT on, as the references fill it: a later
                 ; disk ROM's INIT needs it already. $F365 reads the slot register; the others are
-                ; a RET until MSX-DOS starts (install_dos_env lays $F368 and $F36B: page 1 the disk ROM, page 1 the RAM), but for
+                ; a RET until MSX-DOS starts (p0_env_tab lays $F368 and $F36B: page 1 the disk ROM, page 1 the RAM), but for
                 ; $F36E, the block copy with page 1 the RAM, which init_p2 points at P1_BLIT.
                 ld      hl, WA_JMPTAB
                 ld      a, $C9              ; RET
                 ld      bc, 20
                 call    fill
-                call    install_f365
 WA_JMPTAB       equ     $F368   ; disk-work-area resident jump table ($F368-$F37C, 7 slots)
 ; build_resident -- install the disk system's resident RAM routines the kernel CALLs from fixed
 ; work-area addresses (a3 §8.28). After $50A9 the kernel CALLs $F1C9, a $-terminated string-print
@@ -385,4 +448,3 @@ CURDRV_CELL     equ     $F247   ; current-drive index ($00=A:); read by $50C4 (M
 RES_PRINT       equ     $F1C9   ; resident $-string print routine the kernel CALLs (§8.28)
 F365_STUB       equ     $F365   ; fixed disk-work-area slot-read stub (IN A,($A8);RET; M15 §7.1)
 
-; res_print_tmpl is in kernel.asm and installed via install_res_print.

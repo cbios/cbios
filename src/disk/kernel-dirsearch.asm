@@ -118,17 +118,6 @@ dsm_top:
 dsm_done:
                 xor     a                   ; A = $00 = found
                 ret
-; fcb_all -- DISK_FCB_NAME := every file, eleven `?`. Clobbers A, B, DE; HL kept.
-fcb_all:
-                ld      a,'?'
-                ld      de,DISK_FCB_NAME
-                ld      b,11
-; fca_lp -- B bytes from DE := A. Out: B = 0, DE behind them.
-fca_lp:
-                ld      (de),a
-                inc     de
-                djnz    fca_lp
-                ret
 
 
 
@@ -255,7 +244,7 @@ dskio_route:
 ; finds the block through FILTAB). Clobbers nothing else.
 rnd_rec:
                 call    dout_pos            ; HL = block+6
-                jr      hl_3                ; block+9
+                jp      hl_3                ; block+9
 ; bdos_seqwrite_body: bdos_seqwrite (tier2-m26-spec.md); disk/fat.asm's bdos_seqwrite is a 3-byte `jp` thunk
 ; to here, so the body stays clear of the canonical $30 WRABS dispatch address $4720. No external code jumps
 ; into bsw_ok/bsw_full/bsw_err/wrbytes_add_recsize's middle.
@@ -271,7 +260,19 @@ bdos_seqwrite_body:
                 ; max(size, (R + 1) * 128).
                 call    mnt_if              ; IX = the FCB (wrseq_body)
                 jp      c, bsw_err          ; the mount failed
-                call    swr_r
+                ; SEQWRITE's record: HL = R, the FCB's EX * 128 + CR (fcb_rec), Cy: it is past the file's end, size >> 7. The size's
+                ; byte 3 is ignored (a 720 KB disk). In: IX = the FCB. Clobbers A, DE.
+                call    fcb_rec             ; HL = R
+                push    hl
+                ld      l, (ix+17)
+                ld      h, (ix+18)
+                ld      a, (ix+16)
+                rla
+                adc     hl, hl              ; HL = size >> 7
+                pop     de
+                or      a
+                sbc     hl, de
+                ex      de, hl
                 jp      c, swr_gap          ; past the end
                 call    swr_pos
 ; HL := the file's bytes in sector n (WRBLK_CURSEC, swr_pos's): 512 before the size's sector, size AND 511 in it, 0
@@ -310,7 +311,10 @@ sh_set:
                 cp      (hl)
                 jr      nc, bsw_m34_buffer  ; sector index < sectors per cluster: room in the current cluster
 bsw_m34_needclus:
-                call    fat_have_free_cluster ; Cy=0 a $000 cluster exists; Cy=1 none
+                ; is there ANY free ($000) cluster? Cy = 0 yes, Cy = 1 none (disk
+                ; full), nothing claimed. FAT_CURCLUS / CLUSSEC untouched (bdos_seqwrite_body calls it mid-write). Clobbers A, BC, DE, HL.
+                ld      bc, 1
+                call    wf_count            ; Cy = fewer than one
                 jr      nc, bsw_m34_buffer
 bsw_full:                                   ; disk full before any buffering: A = 1, Cy = 1 on every way in
                 jp      drv_one
@@ -319,17 +323,12 @@ bsw_full:                                   ; disk full before any buffering: A 
                 ; (FMAKE's) and writes into it. No free cluster: A = 1 before any buffering.
                 ; Evidence: evidence/bdosfcb_run5.out.
 bsw_mid:
-                call    dout_secread        ; (FAT_CURCLUS, FAT_CLUSSEC) -> FAT_DBUF
+                ; FAT_DBUF := the sector at (FAT_CURCLUS, FAT_CLUSSEC). Cy = I/O error. The address
+                ; arithmetic is clus_sec, shared with the random record engine's chain walk (frnd_locate).
+                call    fwr_sec             ; DE = the sector
+                call    rs_dbuf
                 jr      c, bsw_full
                 jr      bsw_copy
-; din_held -- HL = &block+3, the read-ahead byte. Clobbers A.
-din_held:
-                call    dout_blk
-hl_3:                                       ; HL += 3
-                inc     hl
-                inc     hl
-                inc     hl
-                ret
 ; ms_bins -- H.BINS, SAVE tokenised. Contract: disk/docs/hooks/H.BINS.md. The file is $FF, then the text from
 ; TXTTAB up to VARTAB (its $0000 end link included): two WRBLKs, as the CF-3300's. On a full disk the marker's
 ; write has stamped a 1-byte file, as the CF-3300's (evidence/AE_diskfullstamp.out). HL kept.
@@ -398,21 +397,39 @@ bsw_hold:                                   ; HL = where the rest of the sector 
 bsw_ok:
                 xor     a                   ; A = $00 success
                 ret
-; fdc_seek -- seek to track D, wait. Entered only by `call`.
-fdc_seek:
-                ; No seek when the head is already on track D: with verify, each seek's ID read
-                ; lets the wanted sector pass (about a rotation lost per sector): a 32 KB COPY issued
-                ; 380 seeks for 380 sector commands, the CF-3300 5, and took 86.5 s to its 21.8. A stale Track
-                ; register costs one failed attempt, which restores and seeks again (fdc_again).
-                ; CLEAN-ROOM: WD2793 datasheet; own code.
-                ; Evidence: evidence/AE_copyslow_fdc32.out.
-                ld      a, (FDC_TRACK)
-                cp      d
-                ret     z               ; on track: nothing to do
-                ld      a, d            ; track number via the Data register
-                ld      (FDC_DATA), a
-                ld      a, CMD_SEEK
-                jp      fdc_cmd         ; fdc_restore's store
+ep_byte:                                    ; the byte E
+                push    hl
+                call    ed_at
+                ld      (hl), e
+                pop     hl
+                inc     b
+; cinl_echo -- conin_line_body's echo of a STORED key (E): a control key shows as caret + letter (^E, ^S),
+; under MSX-DOS and under Disk BASIC alike as on the CF-3300; TAB and printable keys as they are.
+cinl_echo:
+                ld      a, e
+                cp      $20
+                jr      nc, ce_out          ; to the `jp` below
+                cp      $09
+                jr      z, ce_out
+                dec     a                   ; $01, the first byte of a graphic character, as it is
+                jr      z, ce_out
+                push    de
+                ld      e, '^'
+                call    conout_body
+                pop     de
+                ld      a, e
+                add     a, $40
+                ld      e, a
+ce_out:
+                jp      conout_body
+; hke_pr -- print the 0-ended string at HL through CHPUT; A = 0, HL past the 0.
+hke_pr:
+                ld      a, (hl)
+                inc     hl
+                or      a
+                ret     z
+                call    CHPUT
+                jr      hke_pr
 ; --- conin_line_body - the $50E0 CONIN line routine (disk/docs/bdos/BUFIN.md) ---
 ; BDOS $0A's line read, with the template keys, as the CF-3300 does it (evidence/AE_buftmpl.out, AE_buftmpl_watch.out):
 ; the template is the buffer as it arrives ([DE+1] the count, [DE+2..] the characters; a count above the length [DE+0]

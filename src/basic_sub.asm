@@ -98,23 +98,32 @@ bas_illegal:
 bas_missing:
                 ld      e,24
 bas_error:
+                push    de
+                ld      a,(EXPTBL)
+                ld      h,$40
+                call    enaslt                  ; BASIC in page 1, where X-BASIC can be
+                pop     de
                 ld      ix,BAS_ERROR
                 jr      bas_main
 
 ; "(number)": DE = the number, HL behind it, A and F as CHRGTR's. bas_index_word: HL is on the word in front of it.
+; The number has to be good before the ")" is looked for, so most check it between bas_index_open and bas_index_close.
 bas_index_word:
                 call    bas_next
-bas_index:
-                cp      '('
-                jr      nz,bas_syntax
-                call    bas_next
-                call    bas_integer
+                call    bas_index_open
+bas_index_close:                                ; DE is kept
+                ld      a,(hl)
                 cp      ')'
                 jr      nz,bas_syntax
                 push    de
                 call    bas_next
                 pop     de
                 ret
+bas_index_open:
+                cp      '('
+                jr      nz,bas_syntax
+                call    bas_next
+                jr      bas_integer
 
 ; "=" at HL, and something behind it: HL there
 bas_equals:
@@ -300,8 +309,17 @@ bas_palette_set:
                 pop     bc
                 pop     de                      ; D = the colour
                 ld      e,c
+                call    wait_retrace            ; the colour changes between two pictures: before the interrupt,
+                ld      a,d                     ; which can take long with music
+                out     (VDP_ADDR),a
+                ld      a,$80 + 16
+                out     (VDP_ADDR),a
                 ld      a,b
-                jp      setplt
+                out     (VDP_PALT),a
+                ld      a,e
+                out     (VDP_PALT),a
+                ld      a,b
+                jp      setplt                  ; and its copy in VRAM
 bas_rgb:                                        ; A = E = 0-7
                 call    bas_byte
                 cp      8
@@ -356,10 +374,12 @@ bas_color_sprites_next:
 
 ; "(plane)" at HL: E = 0-31, HL behind it
 bas_plane_index:
-                call    bas_index
+                call    bas_index_open
                 ld      a,d
                 or      a
                 jr      nz,bas_plane_illegal
+                call    bas_plane_check
+                jp      bas_index_close
 bas_plane_check:
                 ld      a,e
                 cp      32
@@ -742,8 +762,10 @@ bas_argument:
 ;            From 40 to 80 columns or back the mode is set again and the palette becomes the standard one, else the text is cleared.
 bas_width:
         IF VDP = V9958
-                call    kanji_on
+                call    kanji_mode
                 jr      z,bas_width_normal
+                call    kanji_on                ; on a graphics screen the kanji mode has no WIDTH
+                jp      z,bas_illegal
                 push    hl
                 ld      ix,$4016
                 call    kanji_call
@@ -811,10 +833,14 @@ bas_width_clear:                                ; prints a CLS, which sets POS(0
 ; $0161 VDP
 ; VDP(number)=byte: 0-7 are the registers R#0-R#7, 9 and up R#8 and up. There is no 8, that is the status when read.
 bas_vdp:
-                call    bas_index
+                call    bas_index_open
                 ld      a,d
                 or      a
                 jp      nz,bas_illegal
+                ld      a,e
+                cp      48
+                jr      nc,bas_vdp_illegal
+                call    bas_index_close                 ; the numbers below 48 that are no register are refused behind it
                 ld      a,e
                 cp      8
                 jr      c,bas_vdp_register
@@ -829,8 +855,6 @@ bas_vdp:
         ENDIF
                 cp      32                      ; R#32-R#46: the VDP's commands
                 jr      c,bas_vdp_illegal
-                cp      47
-                jr      nc,bas_vdp_illegal
 bas_vdp_register:
                 push    af                      ; [the register]
                 call    bas_equals
@@ -893,7 +917,7 @@ bas_value_byte:                                 ; the function's value is the by
 ; BASE(number)=address: the table of addresses of SCREEN 0-3, five a mode: names, colours, patterns, sprite attributes,
 ; sprite patterns. The address has to be one the table can be at. If the mode is on the screen, it uses it at once.
 bas_base:
-                call    bas_index
+                call    bas_index_open
                 ld      a,d
                 or      a
                 jr      nz,bas_base_illegal
@@ -901,6 +925,7 @@ bas_base:
                 cp      4*5
                 jr      nc,bas_base_illegal
                 push    de                      ; [the number]
+                call    bas_index_close
                 call    bas_equals
                 call    bas_integer
                 pop     bc
@@ -965,15 +990,22 @@ bas_base_steps_sc2:
 ; $016D BASEF
 ; BASE(number): of SCREEN 0-3 from the table, SCREEN 4 has SCREEN 2's; of SCREEN 5 and up they are fixed.
 bas_basef:
-                call    bas_index_word
-                push    hl
+                call    bas_next
+                call    bas_index_open
                 ld      a,d
                 or      a
                 jr      nz,bas_base_illegal
                 ld      a,e
         IF VDP = V9958
                 cp      13*5                    ; SCREEN 10-12 have SCREEN 8's
+        ELSE
+                cp      9*5
+        ENDIF
                 jr      nc,bas_base_illegal
+                call    bas_index_close
+                push    hl
+                ld      a,e
+        IF VDP = V9958
                 cp      10*5
                 jr      c,bas_basef_mode
 bas_basef_sc8:
@@ -1195,55 +1227,15 @@ bas_set_words:
                 db      0
                 dw      bas_syntax
 
-; A = the slot of page 1. Changes: DE, HL, F
-bas_page1:
-                in      a,(PSL_STAT)
-                rrca
-                rrca
-                and     3
-                ld      e,a
-                ld      d,0
-                ld      hl,EXPTBL
-                add     hl,de
-                ld      a,(hl)
-                and     $80
-                or      e
-                ld      e,a
-                ld      a,l
-                add     a,SLTTBL - EXPTBL       ; the same 256 bytes
-                ld      l,a
-                ld      a,(hl)
-                and     $0C                     ; counts only with bit 7
-                or      e
-                ret
-
 ; $266E PAINT for SCREEN 5 and up, not a BIOS call: X-BASIC comes here through EXTROM, with itself in page 1.
-; Input    : BC = X, DE = Y, ATRBYT = the colour, BRDATR = the border's. HL is kept
+; Input    : BC = X, DE = Y, ATRBYT = the colour, BRDATR = the border's: 0 to 255 in every mode. HL is kept
 ; Evidence: evidence/msx2calls_probe.out
                 ds      $266E - $,$C9
 bas_paint_at:
-                push    hl
-                push    bc
-                push    de
-                call    bas_page1
-                pop     de
-                pop     bc
-                push    af
-                push    bc
-                push    de
-                ld      a,(EXPTBL)
-                ld      h,$40
-                call    enaslt                  ; BASIC in page 1
-                pop     de
-                pop     bc
-                ld      ix,$59E3                ; the same for the other modes, in BASIC
-                call    bas_main
-                pop     af
-                ld      h,$40
-                call    enaslt
-                pop     hl
-                ei
-                ret
+                ld      (GXPOS),bc
+                ld      (GYPOS),de
+                ld      a,(BRDATR)
+                jp      bas_paint_from
 
         IF VDP = V9958
 ; SET SCROLL [x][,[y][,[mask][,two pages]]]: x 0-511, y 0-255, the others 0 or 1. What is left out stays. The registers are
@@ -2435,11 +2427,19 @@ bas_copy_string:
                 jr      c,bas_copy_string_length
                 ld      a,64
 bas_copy_string_length:
-                ld      c,a
-                ld      b,0
                 or      a
                 jr      z,bas_copy_string_end
-                ldir
+                ld      b,a
+bas_copy_string_letter:
+                ld      a,(hl)
+                cp      '"'
+                jr      nz,bas_copy_string_store
+                ld      a,';'                   ; it would end the string; this is refused in the same way
+bas_copy_string_store:
+                ld      (de),a
+                inc     hl
+                inc     de
+                djnz    bas_copy_string_letter
 bas_copy_string_end:
                 xor     a
                 ld      (de),a

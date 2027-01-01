@@ -29,11 +29,16 @@ h_getp: dec hl
         jp chret
 
 ; H.NOFO: what follows AS n in OPEN: LEN = n for a random file. C = the mode, A is kept.
-h_nofo: push af
+h_nofo: ld iy,0
+        call chtop
+        push af
         ld a,c
         cp 4
         ld bc,0100h
         jr nz,no_x
+        ld a,(ix+3)             ; the device: with one of BASIC's the word LEN is a syntax error
+        cp 9
+        jr nc,no_x
         ei
         ld de,256
         call blanks
@@ -46,7 +51,8 @@ h_nofo: push af
         inc hl
         ld a,0EFh               ; =
         call expect
-        call frmqnt
+        ld ix,B_INTIDX
+        call calb
         dec de
         ld a,d
         inc de
@@ -99,16 +105,14 @@ nu_open:
         call dosq
         jr z,nu_got
         cp E_NOFIL
-        jp nz,raise1
+        jp nz,dos_e
         pop af
         push af
         cp 4
         jr z,nu_new             ; a random file is made
         ld a,E_NOFIL
-        jp raise1
+        jp dos_e
 nu_got: ld (ix+1),b
-        ld de,CV_H1             ; until all is well
-        call keephandle
         xor a
         ld (ix+3),a
         ld (ix+5),a
@@ -118,6 +122,12 @@ nu_got: ld (ix+1),b
         ld iy,(SECBUF)
         ld a,(iy-NV_RL)
         ld (ix+2),a
+        call isown
+        jr z,nu_own             ; file 0: an error in what follows closes the handle
+        ld (ix+0),1             ; another file stays open then, for input, also with APPEND
+        ld b,0FFh
+nu_own: ld de,CV_H1
+        call keephandle
         pop af
         push af
         cp 8
@@ -184,13 +194,13 @@ readbuf:
         call bufadr
         ex de,hl
         ld b,(ix+1)
-        ld c,48h
+rd_48:  ld c,48h
         call dosq
         ret z
         ld hl,0
         cp E_EOF
         ret z
-        jp raise1
+        jp dos_e
 ; +3 = the next byte, from the buffer or from the file's next 256.
 nextbyte:
         inc (ix+6)
@@ -302,11 +312,30 @@ h_filo: ei
         add hl,de
         ld (hl),a
         inc (ix+6)
-        ld hl,256
-        call z,writebuf
+        call z,bufout
         pop af
         ld iy,10
         jp chretall
+; The buffer is full. An error closes file 0, that of SAVE, at once: the prompt has nothing left to write then.
+bufout: call isown
+        call z,ownit
+        ld hl,256
+        call writebuf
+        call isown
+        ret nz
+        ld (ix+0),2
+        ld b,0FFh
+        ld de,CV_H1
+        jp keephandle
+; Z: IX is the block of file 0. Keeps A.
+isown:  ld de,-BK_BUF
+        ld hl,(NULBUF)
+        add hl,de
+        push ix
+        pop de
+        or a
+        sbc hl,de
+        ret
 ; Writes HL bytes from the buffer.
 writebuf:
         ex de,hl
@@ -323,13 +352,7 @@ h_ntfl: ei
         pop ix
         ld a,(hl)
         ld (ix+0),4
-        ld de,-BK_BUF
-        ld hl,(NULBUF)
-        add hl,de
-        push ix
-        pop de
-        or a
-        sbc hl,de
+        call isown
         call z,ownit
         cp 2
         jr nz,nt_1
@@ -516,10 +539,7 @@ dg_v:
 dg_num: inc hl
         call frmevl             ; what stands behind it is wrong only when the record is read or written: BASIC sees it then
         push hl                 ; [the text]
-        call magnitude
-        jp c,overflow
-        bit 7,b
-        jp nz,fcerr
+        call recnum
         ld a,h
         or l
         or d
@@ -530,11 +550,18 @@ dg_num: inc hl
         jr nz,dg_1
         dec de
 dg_1:   dec hl
-        ld a,X_EOF
         inc d
         dec d
-        jp nz,raise             ; beyond any file
-        pop af                  ; the text
+        jr z,dg_5
+        pop bc                  ; beyond any file
+        pop bc
+        ld a,c
+        rla
+        ld a,X_EOF
+        jp c,raise
+        ld a,66                 ; Disk full
+        jp raise
+dg_5:   pop af                  ; the text
         pop bc                  ; the verb
         pop ix
         push af

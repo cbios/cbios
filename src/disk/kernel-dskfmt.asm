@@ -53,7 +53,7 @@ ftk_busy:
 ftk_loop:
                 ld      a, (FDC_STATUS)
                 bit     1, a
-                jr      nz, ftk_byte        ; DRQ: the next byte
+                jp      nz, ftk_byte        ; DRQ: the next byte
                 rrca
                 jr      c, ftk_loop         ; still BUSY
                 and     (ST_WP | ST_LOST) >> 1
@@ -67,11 +67,6 @@ ftk_done:
                 pop     de
                 ld      h, (ix+DF_IFF)
                 jp      fdc_io_done
-ftk_byte:
-                ld      a, (hl)
-                ld      (FDC_DATA), a
-                inc     hl
-                jr      ftk_loop
 ; the track: the index gap (80 x $4E), sync, the index mark ($F6 writes C2, then
 ; $FC), gap 1 -- the WD2793 data sheet's Write Track bytes
 fmt_head:
@@ -236,7 +231,6 @@ fd_one:
                 pop     hl
                 ld      e,a
                 call    img_inval
-                call    dbt_clr
                 ld      ix,$401C            ; DSKFMT of the disk ROM the drive belongs to
                 call    far_call
                 ld      hl,fmt_t_done
@@ -253,6 +247,11 @@ fmt_pr:
                 call    conout_emit_e       ; keeps HL itself
                 inc     hl
                 jr      fmt_pr
+hoc_hit:
+                pop     de
+                pop     bc
+                scf
+                ret
 fmt_t_drive:    db      "Drive name? (",0
 fmt_t_done:     db      "Format complete",0
 fmt_t_parm:     db      "Bad parameter",0
@@ -291,68 +290,66 @@ dpb_w:
                 ld      d, (hl)
                 pop     hl
                 ret
-; img_flush -- the FAT write-back, as the CF-3300. When the image is dirty (IMG_ST bit 7): for
+; img_both -- img_flush, and then the other drive's FAT when that one waits too (cur_set; with more than two drives it never does).
+; The selected drive is that one afterwards. Trashes what img_flush does.
+img_both:
+                ld      hl, (DBUF_DRV)      ; H = DBUF_HELD: a held sector's drive first, so that one question for its disk will do
+                dec     h
+                ld      a, l
+                call    z, dsel_a
+                call    img_flush
+                ld      a, (DRVCNT)
+                dec     a
+                ret     z                   ; one drive: IMG_STB's place is the program's
+                ld      a, (IMG_ST)
+                ld      hl, IMG_STB
+                or      (hl)
+                ld      a, (DSK_CURDRV)
+                ret     p
+                xor     1
+                call    dsel_a
+                jr      img_fl2
+; img_flush -- the FAT write-back, as the CF-3300. When the current drive's image is dirty (img_st): for
 ; each FAT copy k < NUMFATS, its SECPERFAT sectors written from the image to FATSTART +
-; k * SECPERFAT, then bit 7 cleared. Read back only with VERIFY on, and then by DSKIO itself, a sector
-; at a time (dskio_verify): with VERIFY off both references write the copies and read nothing back; with
-; it on they read each copy back after it (`W2 W3 W4 R2 R3 R4 W5 W6 W7 R5 R6 R7`, evidence/AE_fatdest.out,
-; a 720 KB COPY; evidence/AE_verifydefault.out) -- the same reads, in another order. Clean: nothing at all, A / F only.
+; k * SECPERFAT, then bit 7 cleared. Read back only with VERIFY on, and then by DSKIO itself, each copy after it
+; (`W2 W3 W4 R2 R3 R4 W5 W6 W7 R5 R6 R7`), as on both references (evidence/AE_fatdest.out, a 720 KB COPY;
+; evidence/AE_verifydefault.out). Clean: nothing at all, A / F only.
 ; A failure -- the write or VERIFY's read-back -- returns Cy = 1 with A / DISKOP_ERR the code
 ; (dc_result; under MSX-DOS bdos_dskio has run DISKVE's handler first). Bit 7 is cleared BEFORE the
 ; write, as the CF-3300: once its FAT write has been tried, whatever the answer, nothing is pending --
 ; after an Abort its $50A9 writes nothing (evidence/AE_wpabort_after.out, AE_wpover.out). The failed
 ; transfer has cleared bit 0 too, so the next mount reads the disk's FAT, as the CF-3300 does.
-; Drive A only: B writes through (fat_write_fat_entry's fwe_b).
 ;   out: Cy = 0 clean / written, Cy = 1 failed. Trashes AF, BC, DE, HL.
 img_flush:
-                call    dbuf_flush          ; the held WRSEQ sector first (DSKRST and the drive
-                call    c, dbuf_drop        ; (failed: the disk may be another one from here on)
-                ld      hl, IMG_ST          ; swap reach here; the read-back below goes into SECTOR_BUF)
-                ld      a, (hl)
+                call    dbuf_out            ; the held WRSEQ sector first (DSKRST reaches here)
+img_fl2:                                    ; a drive change leaves that one where it is (cur_set)
+                call    img_st              ; Cy = bit 7, dirty
                 res     7, (hl)             ; clean before the write
-                add     a, a                ; Cy = bit 7, dirty
                 ret     nc                  ; clean: nothing to write (Cy = 0)
+                inc     hl                  ; HL = the image, kept by dpb_w
                 ld      e, DPB_FATSIZ
                 call    dpb_w
-                ld      b, e                ; B = sectors per copy (1..3: img_load's refusal)
-                inc     hl                  ; FAT_IMG, the whole image
-                ld      de, 0               ; from the FAT's first sector
-                ; falls into img_wr: Cy = 0 written (its `or a`), Cy = 1 failed
-; img_wr -- B image sectors from HL to FAT sector DE (0-based within a copy) of every FAT
-; copy, one DSKIO call each: single sectors come too late for the next one on the track and cost a turn of the disk each. Used
-; by img_flush (the whole image) and drive B's write-through (fwe_b: an entry's one or two sectors).
-;   out: Cy = 0 done; Cy = 1 a transfer failed (A = the code, dc_result). Trashes AF, BC, DE, HL.
-img_wr:
-                push    hl
-                ex      de, hl
+                ld      b, e                ; B = sectors per copy (1..3)
                 ld      e, DPB_FATCNT
                 call    dpb_w
                 ld      c, e                ; C = copies to write
                 ld      e, DPB_FIRFAT
-                call    dpb_w
-                add     hl, de
-                ex      de, hl              ; DE = copy 0's first sector
-                pop     hl
+                call    dpb_w               ; DE = copy 0's first sector
+                ; One DSKIO call for a copy: single sectors come too late for the next one on the track and cost a turn of
+                ; the disk each.
 iw_copy:
                 push    bc
                 push    de
                 push    hl
-                ld      c, 0                ; no media ID: the one in the drive's DPB
-                xor     a
-                scf                         ; write
+                scf                         ; write; C is no media ID: the one in the drive's DPB
                 call    dskio_calslt        ; B sectors from HL to sector DE
                 pop     hl
                 pop     de
                 pop     bc
                 ret     c
-                push    hl
-                ex      de, hl
-                ld      e, DPB_FATSIZ
-                call    dpb_w
-                ld      d, 0                ; a byte
-                add     hl, de
-                ex      de, hl              ; DE = the same sector of the next copy
-                pop     hl
+                ld      a, e
+                add     a, b                ; DE = the same sector of the next copy (both copies lie in the first 256 sectors)
+                ld      e, a
                 dec     c
                 jr      nz, iw_copy
                 ret                         ; Cy = 0, the `add`'s
@@ -367,16 +364,14 @@ iw_copy:
 mnt_if:
                 ld      a, (DSK_CURDRV)
                 or      a
-                jr      nz, mi_b
+                ld      a, (DIR_LAST)
+                jr      nz, mi_b            ; B: kept unless the last mount failed
                 ld      a, (IMG_ST)
                 and     1
-                ret     nz                  ; A's image valid: kept (Cy = 0)
-                jr      mi_mount
+                dec     a                   ; A: $FF when its image is not valid
 mi_b:
-                ld      a, (DIR_LAST)
                 inc     a
-                ret     nz                  ; B: kept unless the last mount failed (Cy = 0 from the `or a`)
-mi_mount:
+                ret     nz                  ; kept (Cy = 0)
                 jp      fat_mount
 ; dbuf_chk / dbuf_flush / wrseq_flush -- a BDOS WRSEQ's sector is held in FAT_DBUF ($ED95) --
 ; DBUF_HELD / DBUF_TAG name it -- and written when a write leaves it, at FCLOSE, DSKRST (img_flush), a WRBLK
@@ -402,7 +397,7 @@ dbuf_chk:
                 pop     af                  ; read_sector_nh's return: the buffer holds it already
                 xor     a                   ; A = 0, Cy = 0: DSKIO's success
                 ret
-; dbuf_flush -- write the held sector, if any. Cy = it failed: DBUF_HELD is 2 then, the buffer still holds the sector but nothing is owed, so a
+; dbuf_flush -- write the held sector, if any, to its own drive, and come back to this one. Cy = it failed: DBUF_HELD is 2 then, the buffer still holds the sector but nothing is owed, so a
 ; program that tries again (RESUME) finds its earlier records there, as on the references. Otherwise DBUF_HELD := 0. Keeps DE, HL; clobbers AF, BC.
 ; Evidence: evidence/diskout_probe.out.
 dbuf_flush:
@@ -410,15 +405,26 @@ dbuf_flush:
                 push    de
                 push    bc                  ; WRBLK's loop keeps its chunk in BC across it
                 ld      hl, DBUF_HELD
+                or      a                   ; Cy = 0
                 dec     (hl)
                 jr      nz, dbf_none
                 ld      (hl), 2             ; before the write, which may not come back (DISKVE)
+                ld      a, (DSK_CURDRV)
+                push    af
+                dec     hl                  ; (DBUF_DRV)
+                ld      a, (hl)             ; its own drive, and the swap prompt when that one's diskette is not in
+                call    dsel_a
                 ld      de, (DBUF_TAG)
+                res     7, d                ; (img_drop's mark)
                 ld      hl, FAT_DBUF
                 call    write_sector
-                jr      c, dbf_out
+                pop     bc
+                push    af
+                ld      a, b
+                call    dsel_a              ; and back
+                pop     af
 dbf_none:
-                call    dbuf_drop
+                call    nc, dbuf_drop
 dbf_out:
                 pop     bc
                 pop     de

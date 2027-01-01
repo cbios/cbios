@@ -39,9 +39,10 @@ INLIN_OUT       MACRO
 ; Output   : See PINLIN
 ; Registers: All
 qinlin:
-        IF DEFINED KANJI_SCREEN
-        ELSE
+        IF NOT DEFINED KANJI_SCREEN
+        IF NOT DEFINED ARABIC_SCREEN
                 call    H_QINL
+        ENDIF
         ENDIF
                 ld      a,'?'
                 INLIN_OUT
@@ -56,9 +57,10 @@ qinlin:
 ; Output   : See PINLIN
 ; Registers: All
 inlin:
-        IF DEFINED KANJI_SCREEN
-        ELSE
+        IF NOT DEFINED KANJI_SCREEN
+        IF NOT DEFINED ARABIC_SCREEN
                 call    H_INLI
+        ENDIF
         ENDIF
                 ld      a,(CSRY)
                 dec     a
@@ -75,6 +77,9 @@ inlin_start:
                 ld      hl,(CSRY)       ; L = the row
                 ld      h,a             ; H = the column the line starts at
                 ld      (FSTPOS),hl
+        IF DEFINED ARABIC_SCREEN
+                call    ar_mode
+        ENDIF
                 jr      inlin_loop
 
 ; BS: one cell left within the logical line, then as DEL. At column 1 the
@@ -85,7 +90,11 @@ inlin_bs:
         ENDIF
                 ld      hl,CSRX
                 dec     (hl)
+        IF DEFINED ARABIC_SCREEN
+                jr      nz,inlin_bs_left
+        ELSE
                 jr      nz,inlin_del
+        ENDIF
                 inc     (hl)            ; column 1
                 ld      a,(CSRY)
                 dec     a
@@ -107,7 +116,16 @@ inlin_del:
         ELSE
 ; DEL: delete the character under the cursor and pull the rest of the
 ; logical line one cell left; its last cell becomes a space.
+        IF DEFINED ARABIC_SCREEN
+inlin_bs_left:
+                call    ar_back
+        ENDIF
 inlin_del:
+        IF DEFINED ARABIC_SCREEN
+                call    inlin_lastrow_cur ; E := the line's last row
+                call    ar_delete
+                jr      inlin_esc
+        ELSE
                 ld      hl,(CSRY)
                 push    hl              ; the cursor, put back at the end
                 call    inlin_lastrow_cur ; E := the line's last row
@@ -143,6 +161,7 @@ inlin_del_done:
                 call    wrtvrm
         ENDIF
         ENDIF
+        ENDIF
 inlin_setcur:
                 pop     hl
                 ld      (CSRY),hl
@@ -156,6 +175,9 @@ inlin_loop:
                 pop     af
         IF DEFINED KANJI_SCREEN
                 call    kt_key          ; with half a kanji typed
+        ENDIF
+        IF DEFINED ARABIC_SCREEN
+                call    ar_key          ; it comes back when the key is one for below
         ENDIF
                 ld      hl,INSFLG
                 cp      8
@@ -174,10 +196,14 @@ inlin_loop:
                 cp      1
                 jr      z,inlin_put     ; a graphic character's header: insert mode stays
         ENDIF
+        IF DEFINED ARABIC_SCREEN
+                call    ar_mode_end
+        ELSE
                 ld      (hl),0          ; another control code ends insert mode
                 inc     l
                 inc     l
                 ld      (hl),0          ; CSTYLE, two bytes after INSFLG
+        ENDIF
                 cp      13
                 jp      z,inlin_enter
                 cp      3
@@ -193,6 +219,10 @@ inlin_loop:
                 cp      $15
                 jr      z,inlin_clrln   ; CTRL+U
 inlin_put:
+        IF DEFINED KANJI_SCREEN
+                call    kt_left
+                jr      z,inlin_esc
+        ENDIF
                 INLIN_OUT
                 jr      inlin_loop
         IF VDP != TMS99X8
@@ -226,9 +256,10 @@ cas_readbit_0:
 ;            C-flag set when it ends with the STOP key
 ; Registers: All
 pinlin:
-        IF DEFINED KANJI_SCREEN
-        ELSE
+        IF NOT DEFINED KANJI_SCREEN
+        IF NOT DEFINED ARABIC_SCREEN
                 call    H_PINL
+        ENDIF
         ENDIF
                 ld      a,(AUTFLG)
                 or      a
@@ -245,9 +276,16 @@ inlin_char:
 ; INS: insert mode on or off; the insert cursor shows while it is on.
 inlin_ins:
                 ld      a,(hl)
+        IF DEFINED ARABIC_SCREEN
+                sub     1               ; 0 to 1, any other to 0
+                sbc     a,a
+                and     1
+                ld      (hl),a
+        ELSE
                 cpl
                 ld      (hl),a
                 and     $AF
+        ENDIF
                 inc     l
                 inc     l
                 ld      (hl),a          ; CSTYLE
@@ -344,6 +382,7 @@ inlin_startpos_col:
                 jp      chput_set_csr
 
         IF VDP = TMS99X8
+        IF NOT DEFINED ARABIC_SCREEN
 ; $268C DECSUB, the math pack's: DAC := DAC - ARG, both doubles. Evidence: evidence/dblentry_probe.py.
                 ds      $268C - $
                 call    dac_dbl
@@ -355,6 +394,7 @@ cas_readbit_0:
                 ret
                 ds      $269A - $       ; a disk ROM calls the double-precision add here
                 jp      ms_dadd
+        ENDIF
         ENDIF
 
 ; A = a row (1-24) -> D = the first row of the logical line through it.
@@ -435,9 +475,11 @@ rd_curs:
                 jp      rdvrm
 
         IF VDP = TMS99X8
+        IF NOT DEFINED ARABIC_SCREEN
 ; $26FA DECNRM, the math pack's: the number in DAC without zeros in front, rounded. Evidence: evidence/cartentry_probe.py.
                 ds      $26FA - $
                 jp      dad_norm
+        ENDIF
         ENDIF
 
 ; CTRL+STOP or CTRL+C: an empty line in BUF, C set; the screen stays as
@@ -460,7 +502,17 @@ inlin_enter:
                 ld      d,254           ; at most 254 characters
 inlin_cell:
                 call    rd_curs
+        IF DEFINED ARABIC_SCREEN
+                cp      $80
+                jr      c,inlin_cell_take
+                call    ar_run          ; Arabic letters are read from right to left
+                jr      inlin_cell_taken
+inlin_cell_take:
+        ENDIF
                 call    inlin_take
+        IF DEFINED ARABIC_SCREEN
+inlin_cell_taken:
+        ENDIF
                 jr      z,inlin_trim    ; BUF is full
                 call    inlin_next
                 jr      nz,inlin_cell
@@ -496,6 +548,9 @@ inlin_end:
                 ret
 
         IF DEFINED KANJI_SCREEN         ; (in the main ROM it is with BASIC's pieces)
+                include "inlin_take.asm"
+        ENDIF
+        IF DEFINED ARABIC_SCREEN
                 include "inlin_take.asm"
         ENDIF
 
@@ -557,7 +612,17 @@ inlin_insert:
                 push    hl              ; the cursor
                 call    inlin_lastrow_cur ; E := the line's last row
                 call    inlin_next
+        IF DEFINED ARABIC_SCREEN
+                jr      nz,inlin_insert_look
+                bit     7,c             ; C = the key
                 jr      z,inlin_insert_row
+                ld      a,(INSFLG)
+                cp      2               ; the cursor stays on an Arabic letter, so there the line needs no more room
+                jr      c,inlin_insert_row
+inlin_insert_look:
+        ELSE
+                jr      z,inlin_insert_row
+        ENDIF
                 ld      l,e
                 call    inlin_lastcol
                 call    rd_curs         ; the line's last cell
@@ -602,6 +667,13 @@ inlin_insert_link:
 inlin_insert_shift:
                 pop     hl
                 ld      (CSRY),hl
+        IF DEFINED ARABIC_SCREEN
+                pop     af
+                or      a
+                ret     z               ; only a new row
+                call    ar_insert
+                ret     c               ; an Arabic letter, and it is there
+        ELSE
                 push    hl
                 ld      d,' '           ; the cell at the cursor becomes free
 inlin_insert_lp:
@@ -615,6 +687,7 @@ inlin_insert_lp:
                 pop     hl
                 ld      (CSRY),hl
                 pop     af
+        ENDIF
         ENDIF
 inlin_out:
                 INLIN_OUT               ; the character, as typed

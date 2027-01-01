@@ -64,7 +64,17 @@
         </MSX-MUSIC>
       </secondary>
 
-      <secondary slot="3"/>
+      <secondary slot="3">
+        <ROM id="C-BIOS Kanji Dictionary">
+          <mem base="0x4000" size="0x8000"/>
+          <rom>
+            <!--sha1:cbios_kanji_dict.rom-->
+            <filename>cbios_kanji_dict.rom</filename>
+          </rom>
+          <mappertype>ASCII8SRAM8</mappertype>
+          <sramname>cbios_kanji_dict.sram</sramname>
+        </ROM>
+      </secondary>
 
     </primary>
 
@@ -105,8 +115,8 @@
         <ROM id="C-BIOS MSX-DOS 2">
           <mem base="0x4000" size="0x4000"/>
           <rom>
-            <!--sha1:cbios_dos2.rom-->
-            <filename>cbios_dos2.rom</filename>
+            <!--sha1:cbios_dos2_msxtr.rom-->
+            <filename>cbios_dos2_msxtr.rom</filename>
           </rom>
           <mappertype>MSXDOS2</mappertype>
         </ROM>

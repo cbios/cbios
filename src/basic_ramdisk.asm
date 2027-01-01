@@ -78,9 +78,10 @@ mem_call_skip:
 mem_memini:
                 ld      de,32767
                 jr      z,mem_memini_size
-                call    bas_index
+                call    bas_index_open
                 bit     7,d
                 jp      nz,bas_illegal
+                call    bas_index_close
                 ld      a,(hl)
                 cp      ':'
                 jr      z,mem_memini_size

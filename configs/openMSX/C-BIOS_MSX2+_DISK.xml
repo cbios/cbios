@@ -18,21 +18,41 @@
   <devices>
 
     <primary slot="0">
-      <ROM id="C-BIOS Main ROM">
-        <mem base="0x0000" size="0x8000"/>
-        <rom>
-          <!--sha1:cbios_main_msx2+.rom-->
-          <filename>cbios_main_msx2+.rom</filename>
-        </rom>
-      </ROM>
 
-      <ROM id="C-BIOS Logo ROM">
-        <mem base="0x8000" size="0x4000"/>
-        <rom>
-          <!--sha1:cbios_logo_msx2+.rom-->
-          <filename>cbios_logo_msx2+.rom</filename>
-        </rom>
-      </ROM>
+      <secondary slot="0">
+        <ROM id="C-BIOS Main ROM">
+          <mem base="0x0000" size="0x8000"/>
+          <rom>
+            <!--sha1:cbios_main_msx2+.rom-->
+            <filename>cbios_main_msx2+.rom</filename>
+          </rom>
+        </ROM>
+
+        <ROM id="C-BIOS Logo ROM">
+          <mem base="0x8000" size="0x4000"/>
+          <rom>
+            <!--sha1:cbios_logo_msx2+.rom-->
+            <filename>cbios_logo_msx2+.rom</filename>
+          </rom>
+        </ROM>
+      </secondary>
+
+      <secondary slot="1"/>
+
+      <secondary slot="2"/>
+
+      <secondary slot="3">
+        <ROM id="C-BIOS Kanji Dictionary">
+          <mem base="0x4000" size="0x8000"/>
+          <rom>
+            <!--sha1:cbios_kanji_dict.rom-->
+            <filename>cbios_kanji_dict.rom</filename>
+          </rom>
+          <mappertype>ASCII8SRAM8</mappertype>
+          <sramname>cbios_kanji_dict.sram</sramname>
+        </ROM>
+      </secondary>
+
     </primary>
 
     <primary external="true" slot="1"/>

@@ -9,7 +9,8 @@
 ; in: C = 0 a line, `,` a string, ` ` a number: what ends the item besides a CR (and the LF behind it).
 ; A zero byte is no data, but a file that ends behind one still gives an item, an empty one. Item 255 bytes long: the rest is the next
 ; item. The file at its end and nothing read but blanks: Input past end.
-; A string and a number: leading blanks are shed, and an LF anywhere; behind the first LF nothing is shed any more. A `"` as a string's
+; A string and a number: leading blanks are shed, behind the first LF nothing is shed any more. A string sheds an LF anywhere. A number keeps
+; it, and VAL's rules are for it: `12<LF>3` is 123, `&H1F<LF>A` is 31 (probes/basic/answers/inputlf.bas). A `"` as a string's
 ; first byte opens a quoted one, inside which every byte is data, CR and LF too, until the closing `"`; after it come the blanks and ONE
 ; comma, or ONE CR with its LF. Any other byte (`"AB"CD`) belongs to the next item. A number ends at a blank too, then what may follow
 ; it goes, as behind a quote. A CR behind an LF ends nothing: it goes with the LF.
@@ -44,10 +45,9 @@ fit_quoted:
                 jr      nz,fit_quoted
                 ret
 fit_lf:
-                inc     c
-                dec     c
+                bit     2,c                 ; `,` has it, 0 and ` ` have not
                 jr      nz,flf_behind
-                call    fit_put             ; a line keeps it
+                call    fit_put             ; a line and a number keep it
                 ret     z
 flf_behind:
                 call    ni_take

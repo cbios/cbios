@@ -52,20 +52,31 @@ fm_err: ld a,b
 fm_ram: or a
         ld a,E_IFORM
         ret z
+        ld a,E_IPARM
+        ret p
+        IF KERNEL = 0231h
+        call fm_rd0             ; the RAM disk can get a new volume id
+        call fm_id
+        call mt_new
+        xor a
+        ELSE
         ld a,E_NCOMP
+        ENDIF
         ret
+; The boot sector in bootbuf to the disk, with a new volume id when bit 0 of the code is set
+fm_id:  ld a,(fm_ch)
+        rrca
+        call c,newid
+fm_wr0: ld hl,0
+        ld a,1
+        jr fm_io
 fm_new: ld a,0FFh               ; the format's own boot sector gets a volume id
         ld (fm_ch),a
 fm_boot:
         call fm_seen
         call drvlay
         ret c
-        ld a,(fm_ch)
-        rrca
-        call c,newid
-        ld hl,0
-        ld a,1
-        call fm_io
+        call fm_id
         ret c
         call fm_seen
         xor a
@@ -95,9 +106,8 @@ drvlay: ld hl,1                 ; the media byte is the FAT's first
         cp 2
         ld a,E_NCOMP
         ret nz
-        ld hl,0
         push ix
-        call fm_rd
+        call fm_rd0
         pop ix
         ret c
         push ix
@@ -119,6 +129,7 @@ fm_seen:
         jp dropdrv
 
 ; Sector HL from (fm_rd) or to the disk of drive IY, at bootbuf. Carry, and A = the error.
+fm_rd0: ld hl,0
 fm_rd:  xor a
 fm_io:  ld (io_wr),a
         ld (io_sec),hl

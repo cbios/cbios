@@ -456,7 +456,7 @@ KEYINT_ENTRY:   equ     $0038           ; by name: no piece of BASIC may be put 
 
 ; $0114 FETCHC
                 ds      $0114 - $
-                jp      fetchc
+                jp      fetchc_entry    ; its address must be two harmless instructions: see there
 
 ; $0117 STOREC
                 ds      $0117 - $
@@ -650,7 +650,15 @@ KEYINT_ENTRY:   equ     $0038           ; by name: no piece of BASIC may be put 
         ENDIF
         ENDIF
                 include "basic/island-0160.asm" ; BASIC's code in this padding
+; The code from here on starts where it puts a RET at $0800: a cartridge returns there by mistake, with a value left on its stack.
+        IF VDP = TMS99X8
+                ds      $0215 - $
+        ELSE
                 ds      $0200 - $
+        IF MODEL_MSX = MODEL_MSX2
+                ds      42              ; less video code in front of $0800 than on an MSX2+
+        ENDIF
+        ENDIF
 
                 include "util.asm"
                 ;include "slot.asm"
@@ -1022,6 +1030,15 @@ kscan:
                 ld      c,$FF
                 ret
 
+        IF MODEL_MSX >= MODEL_MSX2P
+; $0D1F, for the kanji mode's part of H.TIMI (kanji_screen.asm), which has the keys scanned before the interrupt does
+key_tick_early:
+                jp      key_tick
+        IF key_tick_early != $0D1F
+                ERROR "kanji_screen.asm calls key_tick_early at $0D1F"
+        ENDIF
+        ENDIF
+
 ;--------------------------------
 ; $003E INIFNK
 ; Function : Writes the ten default function key texts into FNKSTR, each
@@ -1056,116 +1073,6 @@ inifnk_pad:
                 ERROR "INIFNK's address must begin with $0D"
         ENDIF
 
-chkram_done:
-;----------------------
-; User interface
-;----------------------
-
-                ; The stack starts at STKTOP for HIMEM $F380: a disk ROM's
-                ; INIT claims and clears the RAM above it.
-                ld      sp,$F0A0
-                im      1
-
-                call    init_ram
-                call    check_expanded
-        IF MODEL_MSX = MODEL_MSXTR
-                call    cpu_init        ; (reads EXPTBL)
-        ENDIF
-        IF VDP != TMS99X8
-                call    chksubpos
-        ENDIF
-
-        IF VDP = TMS99X8
-                in      a,(VDP_STAT)    ; reset latch
-                call    init32
-        ELSE
-                call    init_vdp
-        ENDIF
-
-                ei
-
-                call    initio
-        IF LOCALE_KBD = LOCAL_KBD_JP
-                ld      a,$0E           ; the sound chip's bit 6: the order of the kana keys
-                di
-                call    rdpsg
-                ei
-                and     $40
-                ld      (KANAMD),a
-        ENDIF
-                call    inifnk
-        IF VDP != TMS99X8
-                ld      a,LOCALE_CHSET  ; for the clock's defaults
-                ld      ix,SUB_START    ; the clock's settings, the AV port, the size of the video memory
-                call    extrom
-        ENDIF
-
-                ; The logo ROM, when there is one: it starts with "C-BIOS Logo ROM". It shows the logo, waits, and leaves
-                ; the screen and the cells as they were.
-                ld      hl,$8000
-                ld      a,(EXPTBL)
-                call    search_roms_read ; DE = the two bytes
-                ld      hl,'-' * 256 + 'C'
-                rst     $20
-                jr      nz,logo_none
-                ld      ix,$8010
-                ld      iy,(EXPTBL -1)
-                call    calslt
-logo_none:
-                ei
-                call    kilbuf          ; keys typed during the logo are dropped
-                call    init32
-        IF VDP != TMS99X8
-                ld      ix,$0141 ; call INIPLT: its copy in video memory is where the screen mode has it
-                call    extrom
-        ENDIF
-
-; BASIC in this ROM starts here. It looks for the other ROMs itself (search_roms_lp) and never returns.
-                ld      ix,init         ; page 1 still holds the RAM
-                jp      $0159           ; CALBAS brings BASIC there
-
-;----------------------
-; Search for any extension ROMs and initialize them.
-search_roms_lp:
-                push    hl
-                or      (hl)
-search_roms_lp_sub:
-                ld      hl,$4000
-search_roms_page:
-                call    search_roms_check
-                jr      z,search_roms_init
-search_roms_page_done:
-                bit     7,h
-                ld      hl,$8000
-                jr      z,search_roms_page
-                bit     7,a
-                jr      z,search_roms_next_slot
-                add     a,4             ; Select next subslot.
-                bit     4,a
-                jr      z,search_roms_lp_sub
-search_roms_next_slot:
-                pop     hl              ; Select next slot.
-                inc     hl
-                inc     a
-                and     $03
-                jr      nz,search_roms_lp
-                ret
-
-                ; Helper routine to read two bytes from a given slot.
-search_roms_read:
-                call    search_roms_byte
-search_roms_byte:
-                push    de
-                push    af              ; Save the input for RDSLT.
-                call    rdslt
-                inc     hl
-                pop     bc              ; B = input for RDSLT
-                pop     de
-                ld      e,d             ; the byte before this one
-                ld      d,a
-                ld      a,b
-                ret
-
                 ; Check whether the ROM is present or not.
 search_roms_check:
                 push    hl
@@ -1197,35 +1104,24 @@ search_roms_init:
                 pop     ix
                 push    af
                 pop     iy
-                ; Some cartridges have buggy initialisation code.
-                ; By postponing the interrupt as long as possible,
-                ; there is a better chance they will boot correctly.
-                ; For example the game "Koronis Rift" depends on this.
-                ; Too late is wrong as well: some games are not ready yet when
-                ; the third or fourth interrupt comes. So the ROM starts where the
-                ; real machines start it, counted from a frame's interrupt flag,
-                ; which is read away here: 11 ms on the VG-8020, 5.5 on the
-                ; FS-A1WSX. On an MSX2 (19.5 on the NMS 8250) it is the moment at
-                ; which most games run. Interrupts are off since RDSLT.
+                ; Some cartridges count on the moment at which the real machines
+                ; call INIT (Koronis Rift, for one): some break when an interrupt
+                ; comes too soon, others are not ready yet at the third or fourth.
+                ; It is counted here from a frame's interrupt flag, which is read
+                ; away. An MSX1 calls 11 ms after it, as the VG-8020, an MSX2+
+                ; and a turbo R 6 ms, as the FS-A1WSX and the FS-A1GT. An MSX2
+                ; calls two rows before the end of the next picture, as six
+                ; originals do, so the next interrupt comes right after INIT
+                ; begins.
+                ; Interrupts are off since RDSLT.
+                ; Evidence: evidence/initmoment_probe.out.
                 in      a,($99)         ; an old flag does not count
 search_roms_init_waitv:
                 in      a,($99)
                 rlca
                 jr      nc,search_roms_init_waitv
                 rrca                    ; A = $9F: 0.8 ms, then 1.3 ms for each more in B
-        IF MODEL_MSX = MODEL_MSX1
-                ld      b,9             ; 11.1 ms
-        ELSE
-        IF MODEL_MSX = MODEL_MSX2
-                ld      b,6             ; 7.2 ms
-        ELSE
-                ld      b,5             ; 6.0 ms
-        ENDIF
-        ENDIF
-search_roms_init_later:
-                dec     a
-                jr      nz,search_roms_init_later
-                djnz    search_roms_init_later
+                call    search_roms_init_wait
                 ld      a,c             ; A = the ROM's slot, too
                 push    hl
                 push    bc              ; B is 0 after the wait
@@ -1253,6 +1149,82 @@ search_roms_init_variables:
                 ld      (hl),c
                 ex      de,hl
                 jr      search_roms_page_done
+
+; FETCHC's entry jumps here. A cartridge calls $0115, one past that entry, so the CPU takes this address for instructions:
+; $85 is ADD A,L and $0D is DEC C. STOREC's entry behind them then returns. Evidence: evidence/oddcall_probe.py.
+                ds      $0D85 - $
+fetchc_entry:
+                jp      fetchc
+
+; $0D89
+; Not a documented entry, but Nextor's start calls it, to see which character a key gives. As measured on real MSX:
+; Function : Handles keys of one row as if they were just pressed, the lowest bit first
+; Input    : A  - the keys, 1 = pressed
+;            B  - 11 - the row
+; Registers: AF
+                ds      $0D89 - $
+keys_down:
+                push    bc
+                push    hl
+                ld      c,b
+                ld      b,8
+keys_down_bit:
+                rrca
+                call    c,key_store
+                djnz    keys_down_bit
+                pop     hl
+                pop     bc
+                ret
+
+; The wait before a cartridge starts, from A = $9F on
+search_roms_init_wait:
+        IF MODEL_MSX = MODEL_MSX1
+                ld      b,9             ; 11.1 ms
+        ELSE
+        IF MODEL_MSX = MODEL_MSX2
+        IF LOCALE_INT = LOCAL_INT_50HZ
+                ld      a,127           ; 19.8 ms
+                ld      b,16
+        ELSE
+                ld      a,245           ; 16.6 ms
+                ld      b,13
+        ENDIF
+        ELSE
+                ld      b,5             ; 6.0 ms
+        ENDIF
+        ENDIF
+search_roms_init_later:
+                dec     a
+                jr      nz,search_roms_init_later
+                djnz    search_roms_init_later
+                ret
+
+;----------------------
+; Search for any extension ROMs and initialize them.
+search_roms_lp:
+                push    hl
+                or      (hl)
+search_roms_lp_sub:
+                ld      hl,$4000
+search_roms_page:
+                call    search_roms_check
+                jr      z,search_roms_init
+search_roms_page_done:
+                bit     7,h
+                ld      hl,$8000
+                jr      z,search_roms_page
+                bit     7,a
+                jr      z,search_roms_next_slot
+                add     a,4             ; Select next subslot.
+                bit     4,a
+                jr      z,search_roms_lp_sub
+search_roms_next_slot:
+                pop     hl              ; Select next slot.
+                inc     hl
+                inc     a
+                and     $03
+                jr      nz,search_roms_lp
+                ret
 
                 ; HL = the entry in SLTATR of page 2 of slot A if H is $80 or more, of page 1 otherwise. B = A, which is kept.
 search_roms_entry:
@@ -1285,10 +1257,15 @@ search_roms_address:
                 pop     bc
                 ret
 
-;------------------------
-; Initialize RAM
+chkram_done:
+;----------------------
+; User interface
+;----------------------
 
-init_ram:
+                ; The stack starts at STKTOP for HIMEM $F380: a disk ROM's
+                ; INIT claims and clears the RAM above it.
+                ld      sp,$F0A0
+                im      1
 
 ; Initialize workarea
                 xor     a
@@ -1357,26 +1334,68 @@ init_ram_keys:
 
                 ld      hl,(4)          ; the font; its slot, CGPNT, is 0 from the fill
                 ld      (CGPNT+1),hl
+        IF MODEL_MSX = MODEL_MSXTR
+                call    cpu_init        ; (does check_expanded first)
+        ELSE
+                call    check_expanded
+        ENDIF
+        IF VDP != TMS99X8
+                call    chksubpos
+        ENDIF
 
-                ret
+        IF VDP = TMS99X8
+                in      a,(VDP_STAT)    ; reset latch
+                call    init32
+        ELSE
+                call    init_vdp
+        ENDIF
+
+                ei
+
+                call    initio
+        IF LOCALE_KBD = LOCAL_KBD_JP
+                ld      a,$0E           ; the sound chip's bit 6: the order of the kana keys
+                di
+                call    rdpsg
+                ei
+                and     $40
+                ld      (KANAMD),a
+        ENDIF
+                call    inifnk
+        IF VDP != TMS99X8
+                ld      a,LOCALE_CHSET  ; for the clock's defaults
+                ld      ix,SUB_START    ; the clock's settings, the AV port, the size of the video memory
+                call    extrom
+        ENDIF
+
+                ; The logo ROM, when there is one: it starts with "C-BIOS Logo ROM". It shows the logo, waits, and leaves
+                ; the screen and the cells as they were.
+                ld      hl,$8000
+                ld      a,(EXPTBL)
+                call    search_roms_read ; DE = the two bytes
+                ld      hl,'-' * 256 + 'C'
+                rst     $20
+                jr      nz,logo_none
+                ld      ix,$8010
+                ld      iy,(EXPTBL -1)
+                call    calslt
+logo_none:
+                ei
+                call    kilbuf          ; keys typed during the logo are dropped
+                call    init32
+        IF VDP != TMS99X8
+                ld      ix,$0141 ; call INIPLT: its copy in video memory is where the screen mode has it
+                call    extrom
+        ENDIF
+
+; BASIC in this ROM starts here. It looks for the other ROMs itself (search_roms_lp) and never returns.
+                ld      ix,init         ; page 1 still holds the RAM
+                jp      $0159           ; CALBAS brings BASIC there
+
 
         IF VDP = TMS99X8
                 include "init_cells.asm"        ; just fits in front of $0F36
         ENDIF
-
-;--------------------------------
-; $0020 DCOMPR
-; Function : Compared HL to DE
-; Output   : flags influenced like CP instruction
-;            A = H - D, or L - E if H = D
-; Registers: A
-dcompr:
-                ld      a,h
-                sub     d
-                ret     nz
-                ld      a,l
-                sub     e
-                ret
 
 ;--------------------------------
 ; $0F36
@@ -1735,12 +1754,13 @@ chsns_buffer:
 ; Function : One character input (waiting)
 ; Output   : A  - ASCII-code of the input character
 ; Registers: AF
-; A STOP pause (INTFLG 4) ends here.
+; A STOP (INTFLG 4), pressed before the call or while it waits, is forgotten when the key comes.
 
 chget:
                 call    H_CHGE
                 push    hl
                 push    de
+chget_stop:
                 ld      hl,INTFLG
                 ld      a,(hl)
                 sub     4
@@ -1765,7 +1785,7 @@ chget_halt:
                 pop     af
                 call    z,chput_undraw_cursor
                 pop     bc
-                jr      chget_wait
+                jr      chget_stop
 chget_char:
                 ld      d,(hl)          ; HL = (GETPNT); the code waits in D
                 call    key_next        ; F stays that of its cp $18
@@ -1846,17 +1866,6 @@ lptout_wait:
                 call    lptstt
                 jr      z,lptout_wait
                 pop     af
-                jr      lptout_write
-
-lptout_abort:
-                ld      a,13
-                call    lptout_write
-                xor     a
-                ld      (LPTPOS),a
-                pop     af
-                scf
-                ret
-
 lptout_write:
                 push    af
                 out     (PRN_DATA),a
@@ -1866,6 +1875,15 @@ lptout_write:
                 out     (PRN_STAT),a
                 pop     af
                 and     a
+                ret
+
+lptout_abort:
+                ld      a,13
+                call    lptout_write
+                xor     a
+                ld      (LPTPOS),a
+                pop     af
+                scf
                 ret
 
 ;--------------------------------
@@ -1885,6 +1903,10 @@ lptstt:
                 ret
 
                 include "cnvchr.asm"
+
+        IF VDP != TMS99X8
+                include "queue.asm"
+        ENDIF
 
 ;--------------------------------
 ; $00B7 BREAKX
@@ -2124,12 +2146,19 @@ totext:
                 ret
         ENDIF
 
+;--------------------------------
+; $0147 FORMAT
+; Initialises mass-storage media like formatting of diskettes.
+; All this routine does is call H_FORM, which should be installed by the main
+; disk ROM.
+; Changes:   all
+format:
+                call    H_FORM
+                ret
 
-
-
-
-
-
+        IF VDP = TMS99X8
+                include "queue.asm"
+        ENDIF
 
 ;--------------------------------
 ; $00C0 BEEP
@@ -2369,16 +2398,6 @@ phydio:
                 ret
 
 ;--------------------------------
-; $0147 FORMAT
-; Initialises mass-storage media like formatting of diskettes.
-; All this routine does is call H_FORM, which should be installed by the main
-; disk ROM.
-; Changes:   all
-format:
-                call    H_FORM
-                ret
-
-;--------------------------------
 ; $014A ISFLIO
 ; Function : Tests if I/O to device is taking place
 ; Output   : A  - #00 if not taking place
@@ -2516,123 +2535,6 @@ istrg_a:
                 sbc     a,a             ; pressed: A = $FF, else 0
                 ret
 
-
-;--------------------------------
-; $00F6 LFTQ
-; Give the number of bytes left in a queue.
-; In:      A  = queue number
-; Out:     HL = number of bytes left
-;          B  = the next put position, (putpos + 1) & size
-;          C  = the get position
-; Changes: AF, BC, HL
-lftq:
-                call    calc_queue_address
-                ld      a,(hl)          ; put position
-                inc     a
-                inc     hl
-                ld      c,(hl)          ; C = get position
-                inc     hl
-                inc     hl
-                and     (hl)
-                ld      b,a             ; B = (putpos + 1) & size
-                ld      a,c
-                sub     b
-                and     (hl)            ; (getpos - B) & size
-                ld      l,a
-                ld      h,$00           ; Queues are smaller than 256 bytes.
-                ret
-
-;--------------------------------
-; $00F9 PUTQ
-; Put a byte in a queue.
-; In:      A  = queue number
-;          E  = data
-; Out:     ZF = set if the queue is full; then B = the put position,
-;          C = the get position, HL = the queue's entry + 3
-; Changes: AF, BC, HL
-putq:
-                call    calc_queue_address
-                ld      b,(hl)          ; put position
-                ld      a,b
-                inc     a
-                push    hl
-                inc     hl
-                ld      c,(hl)          ; C = get position
-                inc     hl
-                inc     hl
-                and     (hl)            ; A = (putpos + 1) & size
-                cp      c
-                jr      z,putq_full     ; it would reach get: full
-                inc     hl
-                ld      c,a
-                ld      a,(hl)          ; the buffer address
-                inc     hl
-                ld      h,(hl)
-                ld      l,a
-                ld      b,0
-                add     hl,bc
-                ld      (hl),e          ; the byte goes at the new put position
-                pop     hl
-                ld      (hl),c          ; ZF is still clear from the cp
-                ret
-putq_full:
-                inc     sp              ; drop the entry: HL stays at its size
-                inc     sp
-                ret
-
-                ; Calculate the address to the start of queue control block.
-                ; A = queue number
-calc_queue_address:
-                ld      hl,(QUEUES)     ; See QUETAB in systemvars.asm.
-                ld      b,a             ; (queue number * 6)
-                rlca
-                rlca
-                add     a,b
-                add     a,b
-                ld      c,a
-                ld      b,0
-                add     hl,bc
-                ret
-
-;--------------------------------
-; $0150 GETVCP
-; Returns pointer to a variable at offset 2 in a voice structure.
-; TODO: find out the purpose of this variable.
-; Address  : #0150
-; Function : Returns pointer to play queue
-; Input    : A  - Channel number
-; Output   : HL - Pointer
-; Registers: AF
-; Remark   : Only used to play music in background
-getvcp:
-                ld      l,2
-                jr      getvc2_a
-
-;--------------------------------
-; $0153 GETVC2
-; Returns pointer to a given variable in a voice structure.
-; Input    : L        - Pointer in play buffer
-;            (VOICEN) - Voice structure number
-; Output   : HL - Pointer
-; Registers: AF
-getvc2:
-                ld      a,(VOICEN)
-getvc2_a:
-                push    de
-                ld      d,0
-                ld      e,l
-                ld      hl,VCBA
-                add     hl,de
-                ld      e,37            ; Size of a structure
-                or      a
-                jr      z,getvc2_exit
-getvc2_loop:
-                add     hl,de
-                dec     a
-                jr      nz,getvc2_loop  ; ends with the flags of the last dec a
-getvc2_exit:
-                pop     de
-                ret
 
 ;--------------------------------
 ; $0156 KILBUF
@@ -2792,7 +2694,11 @@ int_cnt:
                 dec     (hl)
                 jp      nz,int_end
                 ld      (hl),KEY_SCAN
+                ld      hl,int_end      ; at its fixed place, $0D02
+                push    hl
 
+; The triggers and the keys, once every KEY_SCAN interrupts. Changes: AF, BC, DE, HL
+key_tick:
                 ; TRGFLG: bit 0 the space bar, bits 4 and 5 port 1's
                 ; triggers A and B, bits 6 and 7 port 2's; 1 = released.
                 ; Port 2 stays selected, with R15's bit 7 (the kana lamp)
@@ -2836,10 +2742,10 @@ int_strig:
                 ; see if auto-repeating should be started.  The user program
                 ; needs to continuously read characters to allow repetition.
                 call    kscan
-                jp      nz,int_end
+                ret     nz
                 ld      hl,REPCNT
                 dec     (hl)
-                jp      nz,int_end
+                ret     nz
                 ld      hl,OLDKEY
                 ld      bc,$0BFF
 clear_oldkey:
@@ -2852,8 +2758,7 @@ clear_oldkey:
                 call    key_cmp
                 ld      a,KEY_REPEAT
                 ld      (REPCNT),a
-
-                jp      int_end         ; at its fixed place, $0D02
+                ret
 
 ;--------------------------------
 ; 0066h NMI interrupt
@@ -2880,31 +2785,39 @@ key_in_lp:
 
 key_cmp:
                 ld      de,NEWKEY
-                ld      c,11
+                ld      b,11
 key_chk_lp:
                 ld      hl,OLDKEY - NEWKEY
                 add     hl,de
                 ld      a,(de)
                 cp      (hl)
                 jr      z,key_row_next  ; Row unchanged: no new key.
-                ld      b,a
+                ld      c,a
                 ; Row changed: set the auto-repeat delay.
                 ld      a,KEY_DELAY
                 ld      (REPCNT),a
-                ld      a,b
+                ld      a,c
                 cpl
                 and     (hl)            ; the keys just pressed
-                ld      (hl),b
-                ld      b,$08
-key_bit_lp:
-                rrca
-                call    c,key_store
-                djnz    key_bit_lp
+                ld      (hl),c
+                call    keys_down
 key_row_next:
                 inc     de
-                dec     c
-                jr      nz,key_chk_lp
-                ld      b,c             ; (KSCAN gives B = 0)
+                djnz    key_chk_lp
+                ret                     ; (KSCAN gives B = 0)
+
+;--------------------------------
+; $0020 DCOMPR
+; Function : Compared HL to DE
+; Output   : flags influenced like CP instruction
+;            A = H - D, or L - E if H = D
+; Registers: A
+dcompr:
+                ld      a,h
+                sub     d
+                ret     nz
+                ld      a,l
+                sub     e
                 ret
 
 ; A key was pressed: row 11 - C, bit 8 - B. Keeps AF, BC, DE.
@@ -2920,7 +2833,9 @@ key_store:
                 add     a,a
                 add     a,b
                 cpl
-                add     a,44            ; F1-F5: 0-4
+                add     a,44 + 53       ; the key's number, 8 * row + bit
+                call    H_KEYC          ; a handler can put another number in A; 48, SHIFT, types nothing
+                sub     53              ; F1-F5: 0-4
                 cp      5
                 jr      nc,kb_other
                 ld      hl,NEWKEY+6
@@ -3320,7 +3235,10 @@ key_put_into_buf:
                 ld      (hl),a
                 call    key_next
         IF KEY_ACCENTS
-                xor     a               ; whatever was typed, no accent waits now
+                ; Whatever was typed, no accent waits now. 255 is no accent: a second alphabet is on (arabic.asm).
+                ld      a,(KANAST)
+                add     a,a
+                sbc     a,a
                 ld      (KANAST),a
         ENDIF
                 ; Check whether the buffer is full.
@@ -3352,21 +3270,6 @@ click_up:
                 djnz    click_up
                 dec     a               ; reset
                 out     (PPI_REGS),a
-                ret
-
-; HL, a place in the key buffer, goes on to the next one.
-; Changes: AF
-key_next:
-                ; Note: Ashguine 2 has a bug: it puts KEYBUF at FDF0 iso FBF0
-                ;       in the name input routine. This writes keys in memory
-                ;       reserved for hooks, but since those hooks are only used
-                ;       by BASIC, the game doesn't suffer. When PUTPNT reaches
-                ;       FE18, it wraps back to FBF0.
-                inc     hl
-                ld      a,l
-                cp      (KEYBUF + 40) % 256
-                ret     nz
-                ld      hl,KEYBUF
                 ret
 
 ; The keys with signs. On MSX2 and up they stand further on, to fill the space before the slot routines.
@@ -3568,6 +3471,36 @@ LOGO_NO_RAM:    equ     $BF00           ; logo_no_ram in the logo ROM (logo.asm)
                 include "scancodes_graph_jp.asm"
         ENDIF
         ENDIF
+
+; HL, a place in the key buffer, goes on to the next one.
+; Changes: AF
+key_next:
+                ; Note: Ashguine 2 has a bug: it puts KEYBUF at FDF0 iso FBF0
+                ;       in the name input routine. This writes keys in memory
+                ;       reserved for hooks, but since those hooks are only used
+                ;       by BASIC, the game doesn't suffer. When PUTPNT reaches
+                ;       FE18, it wraps back to FBF0.
+                inc     hl
+                ld      a,l
+                cp      (KEYBUF + 40) % 256
+                ret     nz
+                ld      hl,KEYBUF
+                ret
+
+; For search_roms_lp: reads two bytes from a given slot.
+search_roms_read:
+                call    search_roms_byte
+search_roms_byte:
+                push    de
+                push    af              ; Save the input for RDSLT.
+                call    rdslt
+                inc     hl
+                pop     bc              ; B = input for RDSLT
+                pop     de
+                ld      e,d             ; the byte before this one
+                ld      d,a
+                ld      a,b
+                ret
 
 ; BASIC has the rest of the ROM, up to $7FFF, and pieces in the padding above.
                 include "basic/main.asm"

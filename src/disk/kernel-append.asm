@@ -23,39 +23,6 @@ k_5183:
                 xor     a                   ; F = $44
                 ld      a, 10
                 ret
-ms_loc:
-                ld      a,33
-                db      $01                 ; ld bc,nn: skips ms_lof's load (BC is dead on this path)
-ms_lof:
-                ld      a,16
-                push    af
-                call    ms_chn
-                call    ms_blk              ; the file looked up again, as on the references
-                call    ms_row
-                pop     af
-                push    ix
-                pop     hl
-                ld      e,a
-                ld      d,0
-                add     hl,de
-                ld      e,(hl)
-                inc     hl
-                ld      d,(hl)
-                call    str_at
-                ex      de,hl               ; DE:HL = the value, all 32 bits (LOC after PUT #1,1E9: 999999999)
-                call    u32_dbl
-                ld      a,8
-                ld      (FACTYP),a
-ms_iy2:
-                ld      iy,2                ; BASIC's return word
-                jp      ch_drop
-; fmt_basic -- the dialogue from BASIC: the work area is ram_room's.
-fmt_basic:
-                call    ram_room            ; none: DSKFMT answers 14
-                ld      b,h
-                ld      c,l
-                ex      de,hl
-                jp      fmt_dlg
 ; ff_slot -- fat_find's free-slot note: the first $E5 or $00 entry its walk passes goes to DIR_FREE, so FMAKE writes
 ; its entry there without a second walk, as both references (evidence/AE_dirkeepdos.out, DKM). E = the entry's index.
 ; Trashes A.
@@ -137,11 +104,4 @@ cc_brk:
                 cp      $03
                 ret     nz
                 jp      cc_break
-hk_dsko:
-                call    hkd_dse             ; DE = the sector, C = the drive, HL at the statement's end
-                push    hl
-                scf                         ; a write
-                call    dsk_phyd
-                pop     hl
-                jr      stmt_ret
 

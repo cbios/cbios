@@ -306,6 +306,11 @@ fm_music_go:
                 call    fm_area
                 jr      c,fm_go_area
                 ld      de,(HIMEM)
+                ld      a,(H_PHYD)
+                cp      $C9
+                jr      z,fm_go_top     ; no disk
+                ld      (RESV_TOP),de   ; MSX-DOS stays below it
+fm_go_top:
                 push    de
                 pop     ix
                 inc     e
