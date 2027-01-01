@@ -1,4 +1,4 @@
-C-BIOS 0.39
+C-BIOS 0.40
 ===========
 
 This software is a substitute BIOS which is can be used for running MSX
@@ -309,6 +309,15 @@ ver 0.39  2026-12-31(CET) "Bugbusters"
           * The CAPS, GRAPH, CODE, KANA and accent keys work
           * C-BIOS goes straight from the logo to BASIC
           * Many more fixes; see CHANGELOG.md for the full list
+ver 0.40  2027-01-01(CET) "Bugbusters 2"
+          * Kanji can be typed by their sound on MSX2+ and turbo R, after
+            CALL KANJI with CTRL+SPACE: cbios_kanji_dict.rom
+          * Arabic MSX1 and MSX2 openMSX machines: cbios_arabic.rom
+          * MSX turbo R has an MSX-DOS 2 ROM of its own:
+            cbios_dos2_msxtr.rom
+          * Nextor starts
+          * DEL B:*.* with one disk drive could delete the files of A:;
+            see CHANGELOG.md for the full list
 
 Special Thanks
 --------------

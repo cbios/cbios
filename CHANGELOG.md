@@ -8,6 +8,8 @@ date.
 
 ## [Unreleased]
 
+## [0.40] - 2027-01-01
+
 ### Added
 - Typing kanji on the MSX2+ and turbo R machines: after CALL KANJI, CTRL+SPACE opens an input line that turns sounds into kanji, with a dictionary that remembers choices. It is a new ROM, cbios_kanji_dict.rom, in slot 0-3, and programs can use it through MSX-JE. The words are from Pubdic+
 - Arabic MSX1 and MSX2 machines: a ROM with joined Arabic letters, text from right to left, typing with the CODE key and 13 CALL statements such as ARB1 and LATIN
@@ -21,7 +23,7 @@ date.
 - Deleting several files writes each directory sector once, and a write-protected disk asks once
 
 ### Fixed
-- **One drive as A: and B:, under MSX-DOS: `DEL B:*.*` could empty the disk of A:. The Enter after "Are you sure" also answered the question for the disk of B:**
+- **One drive as A: and B:, under MSX-DOS: `DEL B:*.*` could empty the disk of A:. A Y and Enter typed ahead also answered the question for the disk of B:**
 - **Two drives: a write error on the drive that was not in use said nothing, and the data was lost**
 - **BSAVE said nothing when its first sector could not be written: the file was damaged**
 - **MSX-DOS 2: LSET and RSET on a text constant changed the program**
@@ -426,7 +428,8 @@ date.
 
 Older releases are described in `doc/cbios.txt` and `doc/changelog-old.txt`.
 
-[Unreleased]: https://github.com/cbios/cbios/compare/v0.39...master
+[Unreleased]: https://github.com/cbios/cbios/compare/v0.40...master
+[0.40]: https://github.com/cbios/cbios/compare/v0.39...v0.40
 [0.39]: https://github.com/cbios/cbios/compare/v0.38...v0.39
 [0.38]: https://github.com/cbios/cbios/compare/v0.37...v0.38
 [0.37]: https://github.com/cbios/cbios/compare/v0.36...v0.37
