@@ -1,6 +1,6 @@
 zerobas's disk ROM (BSD-2-Clause, see each file's header), built as
 cbios_disk.rom. These 28 files are a verbatim copy of zerobas tag
-cbios-handover-4 (844cf6fda); basic/ (beside disk/ in zerobas) holds disk-ROM
+cbios-handover-5 (241a36f54); basic/ (beside disk/ in zerobas) holds disk-ROM
 sources shared with zerobas's BASIC, not a BASIC. The build must give 16384
 bytes with SHA-1 48c93bdb2d618773aeebcfac2f2853ac2dfe9e85. Pasmo only.
 The disk interface is a WD2793, National style, and must answer in pages 1

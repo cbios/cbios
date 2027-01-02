@@ -8,6 +8,12 @@ date.
 
 ## [Unreleased]
 
+### Added
+- A user manual in doc/manual: machines and ROM files, BASIC, disks and drive letters, MSX-DOS, tape, music, kanji and Arabic, and known limits
+
+### Changed
+- doc/cbios.txt has the full notice of Pubdic+, the source of the kanji dictionary's words
+
 ## [0.40] - 2027-01-01
 
 ### Added

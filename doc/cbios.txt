@@ -11,6 +11,10 @@ code, and report bugs.
 
 https://cbios.github.io/
 
+The manual is in doc/manual, and on the web:
+
+https://github.com/cbios/cbios/tree/master/doc/manual
+
 
 License
 -------
