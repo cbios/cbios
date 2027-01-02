@@ -1,5 +1,5 @@
-C-BIOS 0.40
-===========
+C-BIOS 0.40a
+============
 
 This software is a substitute BIOS which is can be used for running MSX
 emulators. It has BASIC, runs cartridge images ("ROMs"), and on the machines
@@ -345,6 +345,8 @@ ver 0.40  2027-01-01(CET) "Bugbusters 2"
           * Nextor starts
           * DEL B:*.* with one disk drive could delete the files of A:;
             see CHANGELOG.md for the full list
+ver 0.40a 2027-01-02(CET)
+          * A user manual in doc/manual
 
 Special Thanks
 --------------

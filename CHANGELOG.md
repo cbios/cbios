@@ -8,6 +8,8 @@ date.
 
 ## [Unreleased]
 
+## [0.40a] - 2027-01-02
+
 ### Added
 - A user manual in doc/manual: machines and ROM files, BASIC, disks and drive letters, MSX-DOS, tape, music, kanji and Arabic, and known limits
 
@@ -434,7 +436,8 @@ date.
 
 Older releases are described in `doc/cbios.txt` and `doc/changelog-old.txt`.
 
-[Unreleased]: https://github.com/cbios/cbios/compare/v0.40...master
+[Unreleased]: https://github.com/cbios/cbios/compare/v0.40a...master
+[0.40a]: https://github.com/cbios/cbios/compare/v0.40...v0.40a
 [0.40]: https://github.com/cbios/cbios/compare/v0.39...v0.40
 [0.39]: https://github.com/cbios/cbios/compare/v0.38...v0.39
 [0.38]: https://github.com/cbios/cbios/compare/v0.37...v0.38
